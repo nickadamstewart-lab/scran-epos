@@ -132,7 +132,23 @@ function ticketsFor(st = state.screen) {
   return [...state.orders.values()]
     .filter((o) => o.status === 'new' || o.status === 'preparing')
     .filter((o) => { const v = visibleLines(o, st); return v.length && (st === 'all' || v.some((l) => !l.done)); })
-    .sort((a, b) => since(a) - since(b));
+    .sort(byGroup);
+}
+
+// ---------- Linked orders ----------
+// Separate orders for the same table are cooked and served together, so their tickets sit side by side.
+// Linked by the till (group_id), or simply sat at the same table
+const groupKey = (o) => (o.group_id ? `g:${o.group_id}` : o.table_ref ? `t:${String(o.table_ref).trim().toLowerCase()}` : null);
+function groupOf(o) {
+  const k = groupKey(o); if (!k) return [];
+  const table = o.table_ref && String(o.table_ref).trim().toLowerCase();
+  return [...state.orders.values()].filter((x) => x.id !== o.id && OPEN.includes(x.status)
+    && (groupKey(x) === k || (o.group_id && x.group_id === o.group_id) || (table && String(x.table_ref ?? '').trim().toLowerCase() === table)));
+}
+// Oldest group first; within a group, oldest order first
+function byGroup(a, b) {
+  const start = (o) => Math.min(since(o), ...groupOf(o).map(since));
+  return start(a) - start(b) || (groupKey(a) || '').localeCompare(groupKey(b) || '') || since(a) - since(b);
 }
 
 // ---------- Render ----------
@@ -183,13 +199,14 @@ function ticketHtml(o) {
   const e = elapsed(o);
   const info = [
     o.table_ref && `Table ${esc(o.table_ref)}`,
+    groupOf(o).length && `<span class="link">🔗 ${o.table_ref ? 'Same table as' : 'Linked with'} ${groupOf(o).map((x) => esc(x.customer_name || `order ${x.number}`)).join(', ')}</span>`,
     o.delivery_address && `📍 ${esc(o.delivery_address)}`,
     o.customer_phone && `☎ ${esc(o.customer_phone)}`,
     o.due_at && `Due ${esc(new Date(o.due_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }))}`,
   ].filter(Boolean);
   const allMine = state.screen === 'all';
   const worker = allMine ? null : workerOf(o);
-  return `<article class="ticket ${lateness(e.mins)} ${state.fresh.has(o.id) ? 'fresh' : ''} ${worker ? 'claimed' : ''}" data-o="${o.id}"${worker ? ` style="--c:${esc(worker.colour)}"` : ''}>
+  return `<article class="ticket ${groupOf(o).length ? 'linked' : ''} ${lateness(e.mins)} ${state.fresh.has(o.id) ? 'fresh' : ''} ${worker ? 'claimed' : ''}" data-o="${o.id}"${worker ? ` style="--c:${esc(worker.colour)}"` : ''}>
     <div class="t-head">
       <span class="t-num">${o.number}</span>
       <span class="t-who">${esc(o.customer_name || '')}</span>

@@ -149,3 +149,5 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 .add-staff { display: flex; gap: 8px; margin-top: 10px; }
 .add-staff input { flex: 1; font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; user-select: text; }
 [hidden] { display: none !important; }
+.t-info .link { display: inline-block; margin-top: 2px; padding: 2px 8px; border-radius: 8px; background: #3a2f12; color: #ffd27a; font-weight: 700; }
+.ticket.linked { box-shadow: 0 0 0 2px #ffd27a55; }

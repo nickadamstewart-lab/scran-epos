@@ -113,6 +113,8 @@ payment never show).
 - **Who's working a ticket**: each ticket goes Not started → Being worked on by (name) → Ready. Tap "Not started"
   and pick yourself, and the ticket turns your colour. If only one person is in on that screen, tickets are theirs
   (and their colour) by default. The All screen shows who has each part of the order.
+- **Linked orders**: separate orders for the same table (same `table_ref`, or linked by the till with `group_id`)
+  sit side by side with a "Same table as …" tag, so they can be cooked and served together.
 - **Tickets** run oldest first with a live timer that turns amber, then flashes red (6 and 12 minutes by default,
   change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
   show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.

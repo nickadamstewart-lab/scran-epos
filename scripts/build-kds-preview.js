@@ -47,6 +47,7 @@ const shim = `
   add({ order_type: 'takeaway', customer_name: 'Sam', lines: [line('Sausage Sandwich', 1, 'Well done'), line('Cappuccino'), line('Hash Brown', 2), line('Biscoff Cheesecake')] }, 5);
   add({ order_type: 'collection', customer_name: 'Priya', payment_method: 'unpaid', lines: [line('The Scranwich'), line('Coke')] }, 2);
   add({ order_type: 'eat_in', table_ref: '7', lines: [line('Beans on Toast'), line('Flat White')] }, 1);
+  add({ order_type: 'eat_in', table_ref: '3', customer_name: 'Bea', lines: [line('Medium Breakfast'), line('Latte')] }, 3); // same table as order 1
   const r = add({ order_type: 'takeaway', customer_name: 'Mo', lines: [line('Small Breakfast'), line('Tea')] }, 9);
   r.status = 'ready'; r.lines.forEach(l => l.done = true);
   orders[0].claims = { kitchen: 'brendan' }; orders[0].status = 'preparing'; orders[2].claims = { kitchen: 'jade' }; orders[2].status = 'preparing';
