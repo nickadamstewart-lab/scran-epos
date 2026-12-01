@@ -19,6 +19,7 @@ const state = {
   warnMins: saved.warnMins ?? 6,
   lateMins: saved.lateMins ?? 12,
   soundOn: saved.soundOn ?? true,
+  speakOn: saved.speakOn ?? true,
   railOn: saved.railOn ?? true,
   recall: [],                 // [{ id, lineIds }] most recent last
   fresh: new Set(),           // ids to flash
@@ -26,7 +27,7 @@ const state = {
 };
 const save = () => store.set(({
   screen: state.lockScreen ? saved.screen : state.screen,
-  warnMins: state.warnMins, lateMins: state.lateMins, soundOn: state.soundOn, railOn: state.railOn,
+  warnMins: state.warnMins, lateMins: state.lateMins, soundOn: state.soundOn, speakOn: state.speakOn, railOn: state.railOn,
 }));
 
 // ---------- API ----------
@@ -98,7 +99,7 @@ function upsert(order, type) {
   }
   if (!prev && order.status === 'new') {
     state.fresh.add(order.id); setTimeout(() => state.fresh.delete(order.id), 4000);
-    if (visibleLines(order).length) chime();
+    if (visibleLines(order).length) { chime(); announce(order); }
   }
   state.orders.set(order.id, order);
   if (order.status === 'ready' && prev?.status !== 'ready') loadStats();
@@ -279,7 +280,7 @@ $('#deliveryPill').onclick = async () => {
 // ---------- Settings ----------
 $('#settingsBtn').onclick = () => {
   $('#warnMins').value = state.warnMins; $('#lateMins').value = state.lateMins;
-  $('#soundOn').checked = state.soundOn; $('#railOn').checked = state.railOn;
+  $('#soundOn').checked = state.soundOn; $('#speakOn').checked = state.speakOn; $('#railOn').checked = state.railOn;
   draft = { ...state.config.assign };
   renderAssign();
   $('#settings').showModal();
@@ -300,7 +301,7 @@ $('#assign').addEventListener('click', (e) => {
 $('#settingsClose').onclick = async () => {
   state.warnMins = Math.max(1, Number($('#warnMins').value) || 6);
   state.lateMins = Math.max(state.warnMins + 1, Number($('#lateMins').value) || 12);
-  state.soundOn = $('#soundOn').checked; state.railOn = $('#railOn').checked;
+  state.soundOn = $('#soundOn').checked; state.speakOn = $('#speakOn').checked; state.railOn = $('#railOn').checked;
   save(); $('#settings').close(); render();
   const def = state.config.default;
   const same = (a, b) => state.categories.every((c) => (a[c] || def) === (b[c] || def));
@@ -322,6 +323,31 @@ function chime() {
     osc.connect(g).connect(audio.destination); osc.start(t + d); osc.stop(t + d + 0.4);
   });
 }
+// Read new orders aloud, e.g. "New eat in order for Alex, 1 Bacon and Sausage Sandwich and 1 Americano".
+// Each screen only reads out its own items. Uses the device's built-in voice (British English if it has one).
+const SPOKEN_TYPE = { eat_in: 'eat in', takeaway: 'takeaway', collection: 'collection', delivery: 'delivery' };
+const sayable = (t) => String(t).replace(/&/g, ' and ').replace(/\s+/g, ' ').trim();
+function orderSpeech(order, lines) {
+  const items = lines.map((l) => `${l.quantity} ${sayable(l.name)}${l.notes ? `, ${sayable(l.notes)}` : ''}`);
+  const list = items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0];
+  const who = order.customer_name ? `for ${sayable(order.customer_name)}` : `number ${order.number}`;
+  return `New ${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order ${who}, ${list}`;
+}
+let voice;
+function pickVoice() {
+  const vs = window.speechSynthesis?.getVoices() || [];
+  voice = vs.find((v) => v.lang === 'en-GB' && v.localService) || vs.find((v) => v.lang === 'en-GB') || vs.find((v) => v.lang?.startsWith('en'));
+}
+window.speechSynthesis?.addEventListener?.('voiceschanged', pickVoice);
+function announce(order) {
+  if (!state.speakOn || !window.speechSynthesis || !$('#start').hidden) return;
+  const u = new SpeechSynthesisUtterance(orderSpeech(order, visibleLines(order)));
+  if (!voice) pickVoice();
+  if (voice) u.voice = voice;
+  u.lang = voice?.lang || 'en-GB'; u.rate = 0.95;
+  setTimeout(() => speechSynthesis.speak(u), 600); // after the chime; queued if several orders land together
+}
+
 let wakeLock;
 async function keepAwake() {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not supported: set auto-lock to Never on the iPad */ }
@@ -330,6 +356,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 $('#start').onclick = () => {
   try { audio = new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* no sound */ }
   keepAwake();
+  try { speechSynthesis.speak(new SpeechSynthesisUtterance('')); pickVoice(); } catch { /* no speech: chime only */ } // iPad needs a tap first
   $('#start').hidden = true;
 };
 

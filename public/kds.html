@@ -33,7 +33,7 @@
   <div class="start" id="start">
     <img src="brand/scran-mark.png" alt="">
     <h1>Kitchen display</h1>
-    <p>Tap anywhere to start. This turns on the new-order chime and keeps the screen awake.</p>
+    <p>Tap anywhere to start. This turns on the new-order chime and read-aloud, and keeps the screen awake.</p>
   </div>
 
   <dialog class="sheet wide" id="settings">
@@ -42,6 +42,7 @@
       <label>Turn amber after <input type="number" id="warnMins" min="1" max="60"> minutes</label>
       <label>Turn red after <input type="number" id="lateMins" min="1" max="120"> minutes</label>
       <label class="check"><input type="checkbox" id="soundOn"> Chime on new orders</label>
+      <label class="check"><input type="checkbox" id="speakOn"> Read new orders aloud</label>
       <label class="check"><input type="checkbox" id="railOn"> Show the Ready rail (for the pass / expo screen)</label>
     </div>
     <p class="muted">The settings above are saved on this unit only. Pick which screen this unit shows with the tabs at the top,
