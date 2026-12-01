@@ -11,7 +11,7 @@ Needs Node 22.13 or newer.
     npm start            # http://localhost:3000, open on the till tablet via the machine's IP
     npm test
 
-The first run loads `data/menu.seed.json` (a placeholder menu until Scran's real one is imported).
+The first run loads `data/menu.seed.json` (Scran's menu, imported from the Square ordering site on 1 Dec 2026).
 Reload the menu at any time with `npm run seed [file.json]` or `PUT /api/menu`.
 
 `npm run preview` style demo: `node --no-warnings scripts/build-preview.js` writes `dist/preview.html`,
@@ -50,6 +50,5 @@ The server always re-prices orders from the menu and checks option rules, so the
 
 ## Not yet
 
-- Real Scran menu (waiting on the ordering-site link)
 - Kitchen display screen (phase two, reads `/ws` and `/api/orders`)
 - Staff logins, refunds, discounts, end-of-day report, receipt printer, card-reader integration

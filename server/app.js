@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, createOrder, getOrder, listOrders, setOrderStatus, londonDay } from './db.js';
+import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay } from './db.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -18,6 +18,14 @@ export function createApp(db, broadcast = () => {}) {
   // Replace the menu from JSON (same shape as data/menu.seed.json)
   app.put('/api/menu', (req, res) => {
     importMenu(db, req.body);
+    const menu = getMenu(db);
+    broadcast('menu.updated', menu);
+    res.json(menu);
+  });
+
+  // Mark an item sold out (or back in stock) from the till
+  app.patch('/api/items/:id', (req, res) => {
+    if (!setItemSoldOut(db, Number(req.params.id), !!req.body.sold_out)) return res.status(404).json({ error: 'Not found' });
     const menu = getMenu(db);
     broadcast('menu.updated', menu);
     res.json(menu);

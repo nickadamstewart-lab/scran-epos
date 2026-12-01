@@ -1,42 +1,1280 @@
 {
-  "_note": "PLACEHOLDER menu. Will be replaced with Scran's real menu from the ordering site. Prices are in pounds.",
-  "modifier_groups": {
-    "burger_extras": { "name": "Extras", "min": 0, "max": 5, "options": [
-      { "name": "Extra patty", "price": 2.5 }, { "name": "Bacon", "price": 1.5 },
-      { "name": "Extra cheese", "price": 0.8 }, { "name": "Jalapeños", "price": 0.5 },
-      { "name": "Onion rings", "price": 1.0 } ] },
-    "burger_remove": { "name": "Remove", "min": 0, "max": 4, "options": [
-      { "name": "No onion" }, { "name": "No pickles" }, { "name": "No sauce" }, { "name": "No salad" } ] },
-    "make_it_meal": { "name": "Make it a meal?", "min": 0, "max": 1, "options": [
-      { "name": "Meal: fries + can", "price": 3.5 } ] },
-    "fries_size": { "name": "Size", "min": 1, "max": 1, "options": [
-      { "name": "Regular", "default": true }, { "name": "Large", "price": 1.0 } ] },
-    "loaded_topping": { "name": "Topping", "min": 1, "max": 1, "options": [
-      { "name": "Cheese & bacon" }, { "name": "Chilli cheese" }, { "name": "Garlic parmesan" } ] },
-    "wing_sauce": { "name": "Sauce", "min": 1, "max": 1, "options": [
-      { "name": "Buffalo", "default": true }, { "name": "BBQ" }, { "name": "Honey garlic" }, { "name": "Naked" } ] },
-    "dip": { "name": "Dips", "min": 0, "max": 3, "options": [
-      { "name": "Garlic mayo", "price": 0.6 }, { "name": "Chipotle mayo", "price": 0.6 }, { "name": "Blue cheese", "price": 0.6 } ] },
-    "can_flavour": { "name": "Flavour", "min": 1, "max": 1, "options": [
-      { "name": "Coke" }, { "name": "Diet Coke" }, { "name": "Fanta" }, { "name": "Sprite" } ] }
+ "_note": "Imported from scrancomegetsome.square.site on 2026-12-01. Prices in pounds.",
+ "modifier_groups": {
+  "what_type_of_bread_would_you_like": {
+   "name": "What type of bread would you like?",
+   "min": 1,
+   "max": 1,
+   "options": [
+    {
+     "name": "Regular Breadcake"
+    },
+    {
+     "name": "Large Breadcake (Extra meat)",
+     "price": 2
+    },
+    {
+     "name": "White Sliced Bread"
+    },
+    {
+     "name": "Brown Sliced Bread"
+    },
+    {
+     "name": "Fried White Sliced Bread",
+     "price": 1
+    },
+    {
+     "name": "Eggy Sliced Bread",
+     "price": 1.25
+    },
+    {
+     "name": "Eggy Breadcake",
+     "price": 1.25
+    }
+   ]
   },
-  "categories": [
-    { "name": "Burgers", "colour": "#e4572e", "station": "grill", "items": [
-      { "name": "Classic Smash", "price": 8.5, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] },
-      { "name": "Double Smash", "price": 10.5, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] },
-      { "name": "Crispy Chicken", "price": 9.0, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] },
-      { "name": "Veggie Stack", "price": 8.5, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] } ] },
-    { "name": "Wings", "colour": "#f3a712", "station": "fryer", "items": [
-      { "name": "6 Wings", "price": 6.5, "modifiers": ["wing_sauce", "dip"] },
-      { "name": "12 Wings", "price": 11.5, "modifiers": ["wing_sauce", "dip"] } ] },
-    { "name": "Fries & Sides", "colour": "#29335c", "station": "fryer", "items": [
-      { "name": "Fries", "price": 3.0, "modifiers": ["fries_size", "dip"] },
-      { "name": "Loaded Fries", "price": 6.0, "modifiers": ["loaded_topping", "dip"] },
-      { "name": "Onion Rings", "price": 3.5, "modifiers": ["dip"] },
-      { "name": "Mac & Cheese Bites", "price": 4.5, "modifiers": ["dip"] } ] },
-    { "name": "Drinks", "colour": "#669bbc", "station": "front", "items": [
-      { "name": "Can", "price": 1.5, "modifiers": ["can_flavour"] },
-      { "name": "Bottled Water", "price": 1.2 },
-      { "name": "Milkshake", "price": 4.5 } ] }
-  ]
+  "would_you_like_lurpack_butter": {
+   "name": "Would you like Lurpack butter?",
+   "min": 1,
+   "max": 1,
+   "options": [
+    {
+     "name": "Butter"
+    },
+    {
+     "name": "No Butter"
+    }
+   ]
+  },
+  "how_would_you_like_your_bacon_cooked": {
+   "name": "How would you like your bacon cooked?",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Lightly done"
+    },
+    {
+     "name": "Well done"
+    }
+   ]
+  },
+  "do_you_want_to_add_anything": {
+   "name": "Do you want to add anything?",
+   "min": 0,
+   "max": 15,
+   "options": [
+    {
+     "name": "1 Sausage",
+     "price": 1.25
+    },
+    {
+     "name": "1 Bacon",
+     "price": 1.25
+    },
+    {
+     "name": "1 Spam Slice",
+     "price": 1.25
+    },
+    {
+     "name": "1 Black Pudding",
+     "price": 1
+    },
+    {
+     "name": "1 Egg",
+     "price": 1
+    },
+    {
+     "name": "1 Fried Bread",
+     "price": 1
+    },
+    {
+     "name": "1 Slice of Toast",
+     "price": 0.75
+    },
+    {
+     "name": "Cheese",
+     "price": 1.25
+    },
+    {
+     "name": "Hash Brown",
+     "price": 1
+    },
+    {
+     "name": "Mushrooms",
+     "price": 0.75
+    },
+    {
+     "name": "Beans",
+     "price": 0.75
+    },
+    {
+     "name": "Chopped Tomatoes",
+     "price": 0.75
+    },
+    {
+     "name": "Chopped Tomato Juice",
+     "price": 0.25
+    },
+    {
+     "name": "Salt"
+    },
+    {
+     "name": "Pepper"
+    }
+   ]
+  },
+  "would_you_like_any_sauce": {
+   "name": "Would you like any sauce?",
+   "min": 0,
+   "max": 5,
+   "options": [
+    {
+     "name": "Scran Sauce"
+    },
+    {
+     "name": "Heinz Ketchup"
+    },
+    {
+     "name": "HP Brown"
+    },
+    {
+     "name": "Heinz Mayo"
+    },
+    {
+     "name": "Heinz Salad Cream"
+    }
+   ]
+  },
+  "egg_cooked": {
+   "name": "Egg cooked",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Runny"
+    },
+    {
+     "name": "Hard"
+    },
+    {
+     "name": "Flipped"
+    }
+   ]
+  },
+  "would_you_like_scrambled_egg_instead_of_": {
+   "name": "Would you like scrambled egg instead of fried?",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Scrambled Egg"
+    }
+   ]
+  },
+  "which_toast_would_you_like": {
+   "name": "Which toast would you like?",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "White",
+     "default": true
+    },
+    {
+     "name": "Brown"
+    },
+    {
+     "name": "None"
+    }
+   ]
+  },
+  "do_you_want_to_remove_anything": {
+   "name": "Do you want to remove anything?",
+   "min": 0,
+   "max": 8,
+   "options": [
+    {
+     "name": "Sausage"
+    },
+    {
+     "name": "Bacon"
+    },
+    {
+     "name": "Beans"
+    },
+    {
+     "name": "Black Pudding"
+    },
+    {
+     "name": "Egg"
+    },
+    {
+     "name": "Hash Brown"
+    },
+    {
+     "name": "Mushrooms"
+    },
+    {
+     "name": "Chopped Tomatoes"
+    }
+   ]
+  },
+  "do_you_want_to_swap_anything": {
+   "name": "Do you want to swap anything?",
+   "min": 0,
+   "max": 11,
+   "options": [
+    {
+     "name": "Bacon for Sausage"
+    },
+    {
+     "name": "Bacon for Spam"
+    },
+    {
+     "name": "Sausage for Bacon"
+    },
+    {
+     "name": "Sausage for Spam"
+    },
+    {
+     "name": "Beans for Chopped Tomatoes"
+    },
+    {
+     "name": "Chopped Tomatoes for Beans"
+    },
+    {
+     "name": "Mushrooms for Beans"
+    },
+    {
+     "name": "Mushrooms for Chopped Tomatoes"
+    },
+    {
+     "name": "Black Pudding for Hash Brown"
+    },
+    {
+     "name": "Beans for Mushrooms"
+    },
+    {
+     "name": "Egg for Hash brown"
+    }
+   ]
+  },
+  "milk_choice": {
+   "name": "Milk Choice",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Whole"
+    },
+    {
+     "name": "Skimmed"
+    },
+    {
+     "name": "Oat"
+    },
+    {
+     "name": "Soya"
+    },
+    {
+     "name": "Almond"
+    },
+    {
+     "name": "None"
+    }
+   ]
+  },
+  "how_strong_do_you_want_your_tea": {
+   "name": "How strong do you want your tea?",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Strong"
+    },
+    {
+     "name": "Standard"
+    },
+    {
+     "name": "Milky"
+    }
+   ]
+  },
+  "do_you_want_sugar": {
+   "name": "Do you want sugar?",
+   "min": 0,
+   "max": 4,
+   "options": [
+    {
+     "name": "None"
+    },
+    {
+     "name": "1 White sugar"
+    },
+    {
+     "name": "1 Brown sugar"
+    },
+    {
+     "name": "1 Sweetner"
+    }
+   ]
+  },
+  "coffee_syrup": {
+   "name": "Coffee Syrup",
+   "min": 0,
+   "max": 4,
+   "options": [
+    {
+     "name": "Vanilla",
+     "price": 0.5
+    },
+    {
+     "name": "Hazelnut",
+     "price": 0.5
+    },
+    {
+     "name": "Caramel",
+     "price": 0.5
+    },
+    {
+     "name": "Chai",
+     "price": 0.5
+    }
+   ]
+  },
+  "extra_coffee": {
+   "name": "Extra Coffee",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Extra Shot",
+     "price": 2
+    }
+   ]
+  },
+  "decaf": {
+   "name": "Decaf?",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Decaf"
+    }
+   ]
+  },
+  "add_ons": {
+   "name": "Add-ons",
+   "min": 0,
+   "max": 2,
+   "options": [
+    {
+     "name": "Cream",
+     "price": 0.25
+    },
+    {
+     "name": "Marshmellows",
+     "price": 0.25
+    }
+   ]
+  },
+  "cream_add_on": {
+   "name": "Cream Add-on",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Squirty Cream",
+     "price": 0.5
+    }
+   ]
+  },
+  "iced_coffee_extras": {
+   "name": "Iced Coffee Extras",
+   "min": 0,
+   "max": 2,
+   "options": [
+    {
+     "name": "Cream",
+     "price": 0.25
+    },
+    {
+     "name": "Biscoff Syrup",
+     "price": 0.5
+    }
+   ]
+  },
+  "fruit_shoot_option": {
+   "name": "Flavour",
+   "min": 1,
+   "max": 1,
+   "options": [
+    {
+     "name": "Orange",
+     "default": true
+    },
+    {
+     "name": "Blackcurrant"
+    }
+   ]
+  },
+  "which_salad_would_you_like": {
+   "name": "Which salad would you like?",
+   "min": 0,
+   "max": 5,
+   "options": [
+    {
+     "name": "Red Onion",
+     "price": 0.25
+    },
+    {
+     "name": "Cucumber",
+     "price": 0.25
+    },
+    {
+     "name": "Lettuce",
+     "price": 0.25
+    },
+    {
+     "name": "Tomato",
+     "price": 0.25
+    },
+    {
+     "name": "Egg",
+     "price": 0.5
+    }
+   ]
+  },
+  "what_type_of_bread_would_you_like_2": {
+   "name": "What type of bread would you like?",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "White Bread"
+    },
+    {
+     "name": "Brown Bread"
+    },
+    {
+     "name": "Normal Breadcake"
+    },
+    {
+     "name": "Large Breadcake (More Filling)",
+     "price": 2
+    },
+    {
+     "name": "Massive Breadcake (Double Filling)",
+     "price": 3.75
+    }
+   ]
+  },
+  "would_you_like_to_add_cheese": {
+   "name": "Would you like to add cheese?",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Cheese",
+     "price": 1.25
+    }
+   ]
+  },
+  "chips_option": {
+   "name": "Portion size",
+   "min": 1,
+   "max": 1,
+   "options": [
+    {
+     "name": "Small",
+     "default": true
+    },
+    {
+     "name": "Large",
+     "price": 1.25
+    }
+   ]
+  },
+  "anything_on_them": {
+   "name": "Anything on them?",
+   "min": 0,
+   "max": 4,
+   "options": [
+    {
+     "name": "Cheese",
+     "price": 1.25
+    },
+    {
+     "name": "Gravy",
+     "price": 1
+    },
+    {
+     "name": "Fried Egg",
+     "price": 1
+    },
+    {
+     "name": "Bacon",
+     "price": 1.25
+    }
+   ]
+  },
+  "chips_salt_and_vinegar": {
+   "name": "Chips Salt and Vinegar",
+   "min": 0,
+   "max": 2,
+   "options": [
+    {
+     "name": "Salt"
+    },
+    {
+     "name": "Vinegar"
+    }
+   ]
+  },
+  "button_on_your_spud": {
+   "name": "Butter on your spud?",
+   "min": 1,
+   "max": 1,
+   "options": [
+    {
+     "name": "Butter"
+    },
+    {
+     "name": "No Butter"
+    }
+   ]
+  },
+  "which_fillings": {
+   "name": "Which fillings?",
+   "min": 0,
+   "max": 3,
+   "options": [
+    {
+     "name": "Beans",
+     "price": 0.75
+    },
+    {
+     "name": "Cheese",
+     "price": 1.25
+    },
+    {
+     "name": "Tuna",
+     "price": 1.25
+    }
+   ]
+  },
+  "toast_add_ons": {
+   "name": "Toast Add-ons",
+   "min": 0,
+   "max": 1,
+   "options": [
+    {
+     "name": "Nutella",
+     "price": 0.5
+    },
+    {
+     "name": "Strawberry Jam",
+     "price": 0.5
+    }
+   ]
+  },
+  "which_bread_would_you_like_your_toastie_": {
+   "name": "Which bread would you like your toastie on?",
+   "min": 1,
+   "max": 1,
+   "options": [
+    {
+     "name": "White",
+     "default": true
+    },
+    {
+     "name": "Brown"
+    }
+   ]
+  },
+  "what_filling_would_you_like_in_your_toas": {
+   "name": "What filling would you like in your toastie?",
+   "min": 0,
+   "max": 8,
+   "options": [
+    {
+     "name": "2 Rashers of Bacon",
+     "price": 1.5
+    },
+    {
+     "name": "1 Sausage",
+     "price": 1.25
+    },
+    {
+     "name": "1 Slice of Spam",
+     "price": 1.25
+    },
+    {
+     "name": "Fresh sliced Tomatoes",
+     "price": 0.75
+    },
+    {
+     "name": "Beans",
+     "price": 0.75
+    },
+    {
+     "name": "Mushrooms",
+     "price": 0.75
+    },
+    {
+     "name": "1 Slice of Wiltshire Ham",
+     "price": 1.25
+    },
+    {
+     "name": "Red Onion",
+     "price": 0.25
+    }
+   ]
+  }
+ },
+ "categories": [
+  {
+   "name": "Hot Sandwiches",
+   "colour": "#d9480f",
+   "station": "kitchen",
+   "items": [
+    {
+     "name": "Bacon Sandwich",
+     "description": "3 rashers of premium bacon as standard, cooked on our griddle, fresh to order",
+     "price": 3.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "how_would_you_like_your_bacon_cooked",
+      "do_you_want_to_add_anything",
+      "would_you_like_any_sauce"
+     ]
+    },
+    {
+     "name": "Sausage Sandwich",
+     "description": "2 of our fresh signature Scran sausages, the best around!",
+     "price": 3.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "do_you_want_to_add_anything",
+      "would_you_like_any_sauce"
+     ]
+    },
+    {
+     "name": "Fried Egg Sandwich",
+     "description": "2 fresh fried eggs, cooked on our griddle without loads of oil",
+     "price": 3.5,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "do_you_want_to_add_anything",
+      "would_you_like_any_sauce",
+      "egg_cooked"
+     ]
+    },
+    {
+     "name": "Spam Sandwich",
+     "description": "2 slices of griddle cooked premium Spam",
+     "price": 3.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "do_you_want_to_add_anything",
+      "would_you_like_any_sauce"
+     ]
+    },
+    {
+     "name": "BEST Sandwich",
+     "description": "2 rashers of premium bacon, 2 signature Scran sausages, egg all cooked on our griddle with chopped tomatoes, the perfect breakfast combo!",
+     "price": 5.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "do_you_want_to_add_anything",
+      "would_you_like_any_sauce",
+      "egg_cooked"
+     ]
+    },
+    {
+     "name": "Bacon & Sausage Sandwich",
+     "description": "2 rashers of premium bacon, cooked fresh to order on our griddle and 2 signature Scran sausages, banging!",
+     "price": 5.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "how_would_you_like_your_bacon_cooked",
+      "do_you_want_to_add_anything",
+      "would_you_like_any_sauce"
+     ]
+    },
+    {
+     "name": "The Scranwich",
+     "description": "Our signature sarni, an eggy breadcake packed with 2 rashers of premium bacon, 2 of our Scran sausage, and a slice of fried bread in the middle, with Scran sauce, banging!",
+     "price": 6.95
+    }
+   ]
+  },
+  {
+   "name": "Full Breakfast",
+   "colour": "#e8590c",
+   "station": "kitchen",
+   "items": [
+    {
+     "name": "Large Breakfast",
+     "description": "3 sausage, 3 bacon, 2 fried eggs, 2 hash browns, beans, tomato, mushrooms, 2 slices of toast, black pudding",
+     "price": 9.95,
+     "modifiers": [
+      "would_you_like_scrambled_egg_instead_of_",
+      "how_would_you_like_your_bacon_cooked",
+      "which_toast_would_you_like",
+      "do_you_want_to_add_anything",
+      "do_you_want_to_remove_anything",
+      "do_you_want_to_swap_anything",
+      "egg_cooked"
+     ]
+    },
+    {
+     "name": "Medium Breakfast",
+     "description": "2 sausage, 2 bacon, 2 fried eggs, 1 hash brown, beans, tomato, mushrooms, toast",
+     "price": 7.95,
+     "modifiers": [
+      "would_you_like_scrambled_egg_instead_of_",
+      "how_would_you_like_your_bacon_cooked",
+      "which_toast_would_you_like",
+      "do_you_want_to_add_anything",
+      "do_you_want_to_remove_anything",
+      "do_you_want_to_swap_anything",
+      "egg_cooked"
+     ]
+    },
+    {
+     "name": "Small Breakfast",
+     "description": "1 sausage, 1 bacon, 1 fried egg, beans, tomato, toast",
+     "price": 5.95,
+     "modifiers": [
+      "do_you_want_to_swap_anything",
+      "do_you_want_to_add_anything",
+      "do_you_want_to_remove_anything",
+      "how_would_you_like_your_bacon_cooked",
+      "which_toast_would_you_like",
+      "would_you_like_scrambled_egg_instead_of_",
+      "egg_cooked"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Hot Drinks",
+   "colour": "#8d5524",
+   "station": "drinks",
+   "items": [
+    {
+     "name": "Tea",
+     "price": 2.25,
+     "modifiers": [
+      "milk_choice",
+      "how_strong_do_you_want_your_tea",
+      "do_you_want_sugar"
+     ]
+    },
+    {
+     "name": "Cappuccino",
+     "price": 3.25,
+     "modifiers": [
+      "coffee_syrup",
+      "extra_coffee",
+      "milk_choice",
+      "do_you_want_sugar",
+      "decaf"
+     ]
+    },
+    {
+     "name": "Latte",
+     "price": 3.25,
+     "modifiers": [
+      "coffee_syrup",
+      "milk_choice",
+      "extra_coffee",
+      "do_you_want_sugar",
+      "decaf"
+     ]
+    },
+    {
+     "name": "Hot Chocolate",
+     "price": 2.95,
+     "modifiers": [
+      "add_ons",
+      "milk_choice"
+     ]
+    },
+    {
+     "name": "Americano",
+     "price": 2.95,
+     "modifiers": [
+      "coffee_syrup",
+      "milk_choice",
+      "extra_coffee",
+      "do_you_want_sugar",
+      "decaf"
+     ]
+    },
+    {
+     "name": "Mocha",
+     "price": 3.25,
+     "modifiers": [
+      "coffee_syrup",
+      "milk_choice",
+      "extra_coffee",
+      "do_you_want_sugar",
+      "decaf"
+     ]
+    },
+    {
+     "name": "Espresso",
+     "price": 2.95,
+     "modifiers": [
+      "extra_coffee",
+      "do_you_want_sugar",
+      "decaf"
+     ]
+    },
+    {
+     "name": "Flat White",
+     "price": 3.25,
+     "modifiers": [
+      "coffee_syrup",
+      "milk_choice",
+      "extra_coffee",
+      "do_you_want_sugar",
+      "decaf"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Desserts",
+   "colour": "#c2255c",
+   "station": "counter",
+   "items": [
+    {
+     "name": "Coconut Jam Drops",
+     "price": 2.95,
+     "sold_out": true
+    },
+    {
+     "name": "Caramel Shortbread",
+     "price": 3.5,
+     "sold_out": true
+    },
+    {
+     "name": "Jammy Dodger Blondie",
+     "price": 3.5,
+     "sold_out": true
+    },
+    {
+     "name": "Biscoff Cheesecake",
+     "price": 3.75,
+     "sold_out": true
+    },
+    {
+     "name": "Coconut Biscoff Drops",
+     "price": 2.95,
+     "sold_out": true
+    }
+   ]
+  },
+  {
+   "name": "Cookies",
+   "colour": "#b5651d",
+   "station": "counter",
+   "items": [
+    {
+     "name": "Biscoff Stuffed",
+     "price": 2.75,
+     "sold_out": true
+    },
+    {
+     "name": "Milk Chocolate",
+     "price": 2,
+     "sold_out": true
+    },
+    {
+     "name": "Nutella Stuffed",
+     "price": 2.75,
+     "sold_out": true
+    },
+    {
+     "name": "Smarties",
+     "price": 2.25,
+     "sold_out": true
+    },
+    {
+     "name": "Triple Chocolate",
+     "price": 2.25,
+     "sold_out": true
+    }
+   ]
+  },
+  {
+   "name": "Milkshakes",
+   "colour": "#e64980",
+   "station": "drinks",
+   "items": [
+    {
+     "name": "Chocolate Milkshake",
+     "price": 3.25,
+     "modifiers": [
+      "cream_add_on"
+     ]
+    },
+    {
+     "name": "Strawberry Milkshake",
+     "price": 3.25,
+     "modifiers": [
+      "cream_add_on"
+     ]
+    },
+    {
+     "name": "Vanilla Milkshake",
+     "price": 3.25,
+     "modifiers": [
+      "cream_add_on"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Cold Drinks",
+   "colour": "#1c7ed6",
+   "station": "drinks",
+   "items": [
+    {
+     "name": "Bottled Water",
+     "price": 1.5
+    },
+    {
+     "name": "Coke",
+     "price": 1.5
+    },
+    {
+     "name": "Diet Coke",
+     "price": 1.5
+    },
+    {
+     "name": "Can of Sprite",
+     "price": 1.5
+    },
+    {
+     "name": "Can of Fanta Orange",
+     "price": 1.5
+    },
+    {
+     "name": "Iced Latte",
+     "price": 3.25,
+     "modifiers": [
+      "coffee_syrup",
+      "iced_coffee_extras",
+      "extra_coffee"
+     ]
+    },
+    {
+     "name": "Orange Juice",
+     "price": 2
+    },
+    {
+     "name": "Glass Of Milk",
+     "price": 1.5
+    },
+    {
+     "name": "Can of Pepsi Max",
+     "price": 1.5
+    },
+    {
+     "name": "Fruit Shoot",
+     "price": 1,
+     "modifiers": [
+      "fruit_shoot_option"
+     ]
+    },
+    {
+     "name": "Oasis - Citrus Punch",
+     "price": 2.25
+    },
+    {
+     "name": "Oasis - Summer Fruits",
+     "price": 2.25
+    },
+    {
+     "name": "Lucozade Sport - Orange",
+     "price": 2
+    },
+    {
+     "name": "Red Bull",
+     "price": 2.5
+    },
+    {
+     "name": "Glass Of Tap Water",
+     "price": 0
+    }
+   ]
+  },
+  {
+   "name": "Cold Sandwiches",
+   "colour": "#2b8a3e",
+   "station": "counter",
+   "items": [
+    {
+     "name": "Cheese Sandwich",
+     "price": 3.95,
+     "modifiers": [
+      "would_you_like_lurpack_butter",
+      "which_salad_would_you_like",
+      "would_you_like_any_sauce",
+      "what_type_of_bread_would_you_like_2",
+      "would_you_like_to_add_cheese"
+     ]
+    },
+    {
+     "name": "Egg Mayo Sandwich",
+     "price": 3.95,
+     "modifiers": [
+      "would_you_like_lurpack_butter",
+      "which_salad_would_you_like",
+      "would_you_like_any_sauce",
+      "what_type_of_bread_would_you_like_2"
+     ]
+    },
+    {
+     "name": "Tuna Mayo Sandwich",
+     "price": 3.95,
+     "modifiers": [
+      "would_you_like_lurpack_butter",
+      "which_salad_would_you_like",
+      "would_you_like_any_sauce",
+      "what_type_of_bread_would_you_like_2"
+     ]
+    },
+    {
+     "name": "BLT Sandwich",
+     "price": 3.95,
+     "modifiers": [
+      "would_you_like_lurpack_butter",
+      "which_salad_would_you_like",
+      "would_you_like_any_sauce",
+      "what_type_of_bread_would_you_like_2"
+     ]
+    },
+    {
+     "name": "Wiltshire Ham Sandwich",
+     "description": "2 slices of fresh premium lean Wiltshire ham",
+     "price": 3.95,
+     "modifiers": [
+      "would_you_like_lurpack_butter",
+      "which_salad_would_you_like",
+      "would_you_like_any_sauce",
+      "do_you_want_to_add_anything",
+      "what_type_of_bread_would_you_like_2"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Chips, Jackets",
+   "colour": "#f59f00",
+   "station": "kitchen",
+   "items": [
+    {
+     "name": "Chips",
+     "price": 2.75,
+     "modifiers": [
+      "chips_option",
+      "anything_on_them",
+      "chips_salt_and_vinegar"
+     ]
+    },
+    {
+     "name": "Jacket Spud",
+     "description": "Fresh jacket spud, comes with a little side salad",
+     "price": 3.5,
+     "modifiers": [
+      "button_on_your_spud",
+      "which_fillings"
+     ],
+     "sold_out": true
+    },
+    {
+     "name": "Chip Butty",
+     "price": 4.25,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "chips_salt_and_vinegar",
+      "anything_on_them"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Toast & Light Bites",
+   "colour": "#e0a100",
+   "station": "kitchen",
+   "items": [
+    {
+     "name": "Beans on Toast",
+     "price": 2.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "do_you_want_to_add_anything"
+     ]
+    },
+    {
+     "name": "Egg on Toast",
+     "price": 2.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "would_you_like_scrambled_egg_instead_of_",
+      "do_you_want_to_add_anything",
+      "egg_cooked"
+     ]
+    },
+    {
+     "name": "Cheese on Toast",
+     "price": 2.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "do_you_want_to_add_anything"
+     ]
+    },
+    {
+     "name": "Spam on Toast",
+     "price": 2.95,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "do_you_want_to_add_anything"
+     ]
+    },
+    {
+     "name": "Toast - 2 Slices",
+     "price": 1.5,
+     "modifiers": [
+      "what_type_of_bread_would_you_like",
+      "would_you_like_lurpack_butter",
+      "toast_add_ons"
+     ]
+    },
+    {
+     "name": "Toasted Teacake",
+     "price": 1.75,
+     "modifiers": [
+      "would_you_like_lurpack_butter"
+     ],
+     "sold_out": true
+    },
+    {
+     "name": "Sausage Roll",
+     "price": 1.75,
+     "sold_out": true
+    },
+    {
+     "name": "Fried Bread - 2 Slices",
+     "price": 1.5
+    },
+    {
+     "name": "Cheese Toastie",
+     "price": 3.45,
+     "modifiers": [
+      "would_you_like_lurpack_butter",
+      "which_bread_would_you_like_your_toastie_",
+      "what_filling_would_you_like_in_your_toas"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Extras & Sides",
+   "colour": "#5c7cfa",
+   "station": "kitchen",
+   "items": [
+    {
+     "name": "Fried Egg",
+     "price": 1,
+     "modifiers": [
+      "egg_cooked"
+     ]
+    },
+    {
+     "name": "Hash Brown",
+     "price": 1
+    },
+    {
+     "name": "Black Pudding",
+     "price": 1
+    },
+    {
+     "name": "1 Slice of Spam",
+     "price": 1.25
+    },
+    {
+     "name": "Portion of Beans",
+     "price": 0.75
+    },
+    {
+     "name": "Cheese",
+     "price": 1.25
+    },
+    {
+     "name": "Portion of Chopped Tomatoes",
+     "price": 0.75
+    },
+    {
+     "name": "Ham",
+     "price": 1.25
+    },
+    {
+     "name": "Breadcake",
+     "price": 1.5,
+     "modifiers": [
+      "would_you_like_lurpack_butter"
+     ]
+    },
+    {
+     "name": "Portion of Mushrooms",
+     "price": 0.75
+    },
+    {
+     "name": "1 Rasher of Bacon",
+     "price": 1.25
+    },
+    {
+     "name": "1 Scran Sausage",
+     "price": 1.25
+    },
+    {
+     "name": "Fried Bread - 2 Slices",
+     "price": 1.5
+    },
+    {
+     "name": "2 Scran Sausages",
+     "price": 2.5
+    },
+    {
+     "name": "2 Rashers of Bacon",
+     "price": 2.5,
+     "modifiers": [
+      "how_would_you_like_your_bacon_cooked"
+     ]
+    },
+    {
+     "name": "Slice Of Toast",
+     "price": 0.75
+    }
+   ]
+  }
+ ]
 }

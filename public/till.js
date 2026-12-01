@@ -10,6 +10,7 @@ const state = {
   orderType: 'takeaway',
   orders: [],
   orderFilter: 'open',
+  soldOutMode: false,
 };
 
 // ---------- API ----------
@@ -56,7 +57,7 @@ function currentCat() { return state.menu.categories.find((c) => c.id === state.
 function renderItems() {
   const cat = currentCat();
   $('#items').innerHTML = (cat?.items || []).map((i) =>
-    `<button class="item" data-item="${i.id}" style="--c:${esc(cat.colour || '')}"><span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`).join('');
+    `<button class="item ${i.sold_out ? 'out' : ''}" data-item="${i.id}" style="--c:${esc(cat.colour || '')}"><span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`).join('');
 }
 $('#cats').addEventListener('click', (e) => {
   const b = e.target.closest('[data-cat]'); if (!b) return;
@@ -65,10 +66,23 @@ $('#cats').addEventListener('click', (e) => {
 $('#items').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item]'); if (!b) return;
   const item = currentCat().items.find((i) => i.id === Number(b.dataset.item));
+  if (state.soldOutMode) {
+    api(`/api/items/${item.id}`, { method: 'PATCH', body: JSON.stringify({ sold_out: !item.sold_out }) })
+      .then((menu) => { state.menu = menu; renderItems(); }).catch((err) => console.error(err));
+    return;
+  }
+  if (item.sold_out) return;
   // Items with no options, or only optional ones, go straight in; tap the basket line to edit later
   if (item.modifier_groups.length === 0) addToBasket(item, [], 1, '');
   else openMods(item);
 });
+
+$('#soldOutBtn').onclick = () => {
+  state.soldOutMode = !state.soldOutMode;
+  $('#soldOutBtn').classList.toggle('on', state.soldOutMode);
+  $('#soldOutBtn').textContent = state.soldOutMode ? 'Done' : 'Sold out mode';
+  document.body.classList.toggle('soldout-mode', state.soldOutMode);
+};
 
 // ---------- Options sheet ----------
 let modCtx = null; // { item, selected: Set<modId>, qty, editKey }
@@ -276,7 +290,7 @@ $('#orderList').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-o]'); if (!b) return;
   b.disabled = true;
   try { await api(`/api/orders/${b.dataset.o}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.s }) }); }
-  catch (err) { b.disabled = false; alert(err.message); }
+  catch (err) { b.disabled = false; b.textContent = err.message; }
 });
 
 // ---------- Clock ----------

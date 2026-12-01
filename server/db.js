@@ -24,8 +24,9 @@ CREATE TABLE IF NOT EXISTS items (
   price_pence INTEGER NOT NULL,
   sort INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1,
-  -- which kitchen station should see this item on the KDS (grill, fryer, drinks...)
-  station TEXT
+  -- which kitchen station should see this item on the KDS (kitchen, drinks, counter...)
+  station TEXT,
+  sold_out INTEGER NOT NULL DEFAULT 0
 );
 
 -- A group of choices, e.g. "Size" (pick exactly 1) or "Extras" (pick 0..5)
@@ -110,6 +111,9 @@ export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  // Lightweight migrations for databases created by earlier versions
+  const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
+  if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
   return db;
 }
 
@@ -156,7 +160,7 @@ export function getMenu(db) {
       id: c.id, name: c.name, colour: c.colour,
       items: items.filter((i) => i.category_id === c.id).map((i) => ({
         id: i.id, name: i.name, description: i.description,
-        price_pence: i.price_pence, station: i.station,
+        price_pence: i.price_pence, station: i.station, sold_out: !!i.sold_out,
         modifier_groups: (itemGroups.get(i.id) || []).map((gid) => groupMap.get(gid)).filter(Boolean),
       })),
     })),
@@ -180,12 +184,12 @@ export function importMenu(db, menu) {
     }
 
     const insCat = db.prepare('INSERT INTO categories (name, colour, sort) VALUES (?, ?, ?)');
-    const insItem = db.prepare('INSERT INTO items (category_id, name, description, price_pence, sort, station) VALUES (?, ?, ?, ?, ?, ?)');
+    const insItem = db.prepare('INSERT INTO items (category_id, name, description, price_pence, sort, station, sold_out) VALUES (?, ?, ?, ?, ?, ?, ?)');
     const insLink = db.prepare('INSERT INTO item_modifier_groups (item_id, group_id, sort) VALUES (?, ?, ?)');
     (menu.categories || []).forEach((c, ci) => {
       const { lastInsertRowid: cid } = insCat.run(c.name, c.colour ?? null, ci);
       (c.items || []).forEach((it, ii) => {
-        const { lastInsertRowid: iid } = insItem.run(cid, it.name, it.description ?? null, toPence(it.price), ii, it.station ?? c.station ?? null);
+        const { lastInsertRowid: iid } = insItem.run(cid, it.name, it.description ?? null, toPence(it.price), ii, it.station ?? c.station ?? null, it.sold_out ? 1 : 0);
         (it.modifiers || []).forEach((key, gi) => {
           const gid = groupIds.get(key);
           if (!gid) throw new Error(`Item "${it.name}" uses unknown modifier group "${key}"`);
@@ -198,6 +202,11 @@ export function importMenu(db, menu) {
 
 function toPence(pounds) {
   return Math.round(Number(pounds) * 100);
+}
+
+export function setItemSoldOut(db, id, soldOut) {
+  const res = db.prepare('UPDATE items SET sold_out = ? WHERE id = ? AND active = 1').run(soldOut ? 1 : 0, id);
+  return res.changes > 0;
 }
 
 // ---------- Orders ----------
@@ -224,6 +233,7 @@ export function createOrder(db, input, now = new Date()) {
   const priced = input.lines.map((line) => {
     const item = getItem.get(line.item_id);
     if (!item) throw new OrderError(`Unknown item ${line.item_id}`);
+    if (item.sold_out) throw new OrderError(`${item.name} is sold out`);
     const qty = Number(line.quantity ?? 1);
     if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${item.name}`);
 

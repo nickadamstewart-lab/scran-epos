@@ -33,6 +33,8 @@ const shim = `
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
       orders.unshift(o); setTimeout(() => emit('order.created', o)); return json(o, 201);
     }
+    const im = url.match(/^\\/api\\/items\\/(\\d+)$/);
+    if (im && opts.method === 'PATCH') { items.get(Number(im[1])).sold_out = !!body.sold_out; return json(MENU); }
     const m = url.match(/^\\/api\\/orders\\/(\\d+)$/);
     if (m && opts.method === 'PATCH') {
       const o = orders.find(x => x.id === Number(m[1])); o.status = body.status; setTimeout(() => emit('order.updated', o)); return json(o);

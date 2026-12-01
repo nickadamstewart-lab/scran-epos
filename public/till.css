@@ -104,3 +104,8 @@ dialog.done .primary { width: 100%; font-size: 20px; margin-top: 10px; }
   .till { grid-template-columns: 120px 1fr 300px; }
   .items { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 }
+
+.item.out { opacity: .35; }
+.item.out .p::after { content: ' · SOLD OUT'; color: var(--bad); font-weight: 700; }
+body.soldout-mode .items { outline: 3px dashed var(--bad); outline-offset: -6px; }
+#soldOutBtn.on { background: var(--bad); color: #fff; }
