@@ -91,6 +91,7 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 | GET/PUT | `/api/tables` | Cafe floor plan `[{label, x, y, w, h, shape, seats}]` on a 1000x600 plan; PUT broadcasts `tables.updated` |
 | POST | `/api/orders/:id/link` | `{to_order_id}` link orders; changed orders broadcast as `order.updated` |
 | DELETE | `/api/orders/:id/link` | Take an order out of its group |
+| (POST /api/orders) | `taken_by` | Optional staff id from `GET /api/kds/staff`; the till asks who is on the till and remembers it per device |
 | GET/PATCH | `/api/settings` | `{deliveries_enabled}`; PATCH broadcasts `settings.updated` |
 | POST | `/api/orders/:id/square-app` | Result from the Square app hand-off |
 | GET | `/api/config` | `{card_mode: terminal\|simulate\|manual}` |

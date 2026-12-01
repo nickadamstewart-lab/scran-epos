@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder, OrderError } from './db.js';
 
-import { mountKds } from './kds.js';
+import { mountKds, getStaff } from './kds.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -71,6 +71,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
   app.post('/api/orders', (req, res) => {
     // With a connected card reader, card orders wait for the reader before reaching the kitchen
     const awaitCard = req.body.payment_method === 'card' && reader.mode !== 'manual';
+    // Who took the order: a staff id from the team list (GET /api/kds/staff)
+    if (req.body.taken_by != null && !getStaff(db).some((p) => p.id === req.body.taken_by)) throw new OrderError('Unknown staff member');
     const order = createOrder(db, req.body, new Date(), { awaitCard });
     if (!awaitCard) broadcast('order.created', order);
     // Linking may have put an existing order into a new group

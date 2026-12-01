@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS orders (
   delivery_address TEXT,
   table_ref TEXT,                     -- floor plan table label, e.g. "4"
   group_id INTEGER,                   -- linked orders share this (id of the group's first order)
+  taken_by TEXT,                      -- staff id (KDS team list) of who took the order on the till
   notes TEXT,
   status TEXT NOT NULL DEFAULT 'new', -- new | preparing | ready | collected | cancelled
   payment_method TEXT NOT NULL,       -- card | cash | unpaid
@@ -138,7 +139,7 @@ export function openDb(file) {
   const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
   if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
-  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER']]) {
+  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER'], ['taken_by', 'TEXT']]) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
   if (db.prepare('SELECT COUNT(*) AS n FROM floor_tables').get().n === 0) setTables(db, DEFAULT_TABLES);
@@ -304,10 +305,10 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   const id = tx(db, () => {
     const { n } = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day);
     const { lastInsertRowid } = db.prepare(`INSERT INTO orders
-      (number, business_day, order_type, customer_name, customer_phone, delivery_address, table_ref, notes, status, payment_method,
+      (number, business_day, order_type, taken_by, customer_name, customer_phone, delivery_address, table_ref, notes, status, payment_method,
        subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      n, day, input.order_type, input.customer_name?.trim() || null,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      n, day, input.order_type, input.taken_by || null, input.customer_name?.trim() || null,
       input.order_type === 'delivery' ? input.customer_phone.trim() : (input.customer_phone?.trim() || null),
       input.order_type === 'delivery' ? input.delivery_address.trim() : null,
       input.table_ref != null ? (String(input.table_ref).trim() || null) : null,

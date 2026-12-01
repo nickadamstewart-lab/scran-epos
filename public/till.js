@@ -16,7 +16,11 @@ const state = {
   tables: [],          // floor plan from /api/tables
   tableRef: null,      // table chosen for the current eat-in order
   linkFrom: null,      // order id being linked from the Today's orders list
+  staff: [],           // team list from /api/kds/staff
+  takenBy: null,       // staff id on this till, remembered on this device
 };
+try { state.takenBy = localStorage.getItem('scran.takenBy'); } catch {}
+const staffById = (id) => state.staff.find((p) => p.id === id);
 // state.squareAppId is set from /api/config in square_app mode
 const TYPE_LABEL = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection', delivery: 'Delivery' };
 
@@ -47,6 +51,7 @@ function connect() {
   ws.onmessage = (e) => {
     const { type, data } = JSON.parse(e.data);
     if (type === 'menu.updated') { state.menu = data; renderCats(); renderItems(); }
+    if (type === 'kds.staff') { state.staff = data; renderWho(); renderOrders(); }
     if (type === 'tables.updated') { state.tables = data; if ($('#floorDialog').open && !floor.edit) renderFloor(); }
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; renderBasket(); }
     if (type === 'order.created' || type === 'order.updated') {
@@ -220,7 +225,29 @@ function confirmClear() { // tap twice within 2s to clear, avoids a blocking bro
 
 // ---------- Payment ----------
 let payMethod = null;
+// ---------- Who's on the till ----------
+let whoThenPay = false;
+function renderWho() {
+  if (state.takenBy && state.staff.length && !staffById(state.takenBy)) state.takenBy = null; // removed from the team
+  const p = staffById(state.takenBy);
+  $('#whoName').textContent = p ? p.name : 'choose';
+  $('#whoBtn').classList.toggle('unset', !p);
+  $('#whoList').innerHTML = state.staff.map((s) =>
+    `<button type="button" data-staff="${esc(s.id)}" class="${s.id === state.takenBy ? 'on' : ''}" style="--c:${esc(s.colour || '')}">${esc(s.name)}</button>`).join('');
+}
+$('#whoBtn').onclick = () => { whoThenPay = false; renderWho(); $('#whoDialog').showModal(); };
+$('#whoClose').onclick = () => $('#whoDialog').close();
+$('#whoList').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-staff]'); if (!b) return;
+  state.takenBy = b.dataset.staff;
+  try { localStorage.setItem('scran.takenBy', state.takenBy); } catch {}
+  renderWho(); $('#whoDialog').close();
+  if (whoThenPay) { whoThenPay = false; $('#payBtn').click(); }
+});
+
 $('#payBtn').onclick = () => {
+  // Every order records who took it: ask first if nobody is set on this till
+  if (state.staff.length && !staffById(state.takenBy)) { whoThenPay = true; renderWho(); $('#whoDialog').showModal(); return; }
   payMethod = null;
   $('#custName').value = '';
   $('#custPhone').value = ''; $('#custAddress').value = '';
@@ -274,6 +301,7 @@ $('#payConfirm').onclick = async () => {
       body: JSON.stringify({
         order_type: state.orderType,
         customer_name: $('#custName').value,
+        taken_by: staffById(state.takenBy) ? state.takenBy : undefined,
         table_ref: state.orderType === 'eat_in' ? state.tableRef : undefined,
         link_to_order_id: !$('#linkRow').hidden && $('#linkCheck').checked ? busyOn(state.tableRef)[0]?.id : undefined,
         customer_phone: state.orderType === 'delivery' ? $('#custPhone').value : undefined,
@@ -294,7 +322,8 @@ $('#payConfirm').onclick = async () => {
 function showDone(order) {
   $('#doneNumber').textContent = order.number;
   const change = order.cash_tendered_pence != null ? ` · Change ${gbp(order.cash_tendered_pence - order.total_pence)}` : '';
-  $('#doneDetail').textContent = `${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
+  const by = staffById(order.taken_by);
+  $('#doneDetail').textContent = `${by ? 'Taken by ' + by.name + ' · ' : ''}${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
   $('#doneDialog').showModal();
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
@@ -418,6 +447,7 @@ function renderOrders() {
       <div class="num">${o.number}</div>
       <div>
         <span class="status ${o.status}">${o.status}</span>
+        ${staffById(o.taken_by) ? `<span class="staff-chip" style="--c:${esc(staffById(o.taken_by).colour || '')}">${esc(staffById(o.taken_by).name)}</span>` : ''}
         ${o.table_ref ? `<span class="grp">Table ${esc(o.table_ref)}</span>` : ''}
         ${o.group_id != null ? `<span class="grp">Linked: ${state.orders.filter((x) => x.group_id === o.group_id && x.id !== o.id).map((x) => '#' + x.number).join(' ')}</span>` : ''}
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
@@ -549,6 +579,7 @@ const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString('en
 tick(); setInterval(tick, 10_000);
 
 renderBasket();
+api('/api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(); }).catch(() => {});
 api('/api/tables').then((t) => { state.tables = t; }).catch(() => {});
 api('/api/config').then((c) => {
   state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; renderBasket();

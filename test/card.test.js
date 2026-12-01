@@ -131,3 +131,14 @@ test('Square app hand-off: order waits, callback releases it to the kitchen', as
   assert.equal(t.events.filter((e) => e.type === 'order.created').length, 1);
   t.close();
 });
+
+test('orders record which staff member took them', async () => {
+  const t = await start({ mode: 'manual' });
+  const staff = (await t.call('GET', '/api/kds/staff')).body;
+  assert.ok(staff.length > 0);
+  const ok = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'cash', taken_by: staff[0].id, lines: [{ item_id: t.coke.id }] });
+  assert.equal(ok.status, 201); assert.equal(ok.body.taken_by, staff[0].id);
+  const bad = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'cash', taken_by: 'nobody', lines: [{ item_id: t.coke.id }] });
+  assert.equal(bad.status, 400); assert.match(bad.body.error, /Unknown staff/);
+  t.close();
+});

@@ -2,6 +2,7 @@
 // using an in-browser fake API. For demos only; real orders go through the server.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { openDb, importMenu, getMenu, getTables } from '../server/db.js';
+import { DEFAULT_STAFF } from '../server/kds.js';
 
 const out = process.argv[2] || 'dist/preview.html';
 const db = openDb(':memory:');
@@ -41,6 +42,7 @@ const shim = `
     if (url === '/api/settings' && method === 'PATCH') { Object.assign(settings, body); setTimeout(() => emit('settings.updated', settings)); return json(settings); }
     if (url === '/api/menu') return json(MENU);
     if (url === '/api/tables' && method === 'GET') return json(TABLES);
+    if (url === '/api/kds/staff') return json(${JSON.stringify(DEFAULT_STAFF)});
     if (url === '/api/tables' && method === 'PUT') { TABLES = body.map(t => ({ ...t, label: String(t.label).trim() })); setTimeout(() => emit('tables.updated', TABLES)); return json(TABLES); }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/link$/))) {
       const o = orders.find(x => x.id === Number(m[1]));
@@ -76,7 +78,7 @@ const shim = `
       const total = lines.reduce((s, l) => s + l.line_total_pence, 0);
       const now = new Date().toISOString();
       const card = body.payment_method === 'card';
-      const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, table_ref: body.table_ref || null, group_id: null, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
+      const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, taken_by: body.taken_by || null, table_ref: body.table_ref || null, group_id: null, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
         status: card ? 'pending_payment' : 'new', payment_method: body.payment_method, subtotal_pence: total, total_pence: total,
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
       orders.unshift(o);

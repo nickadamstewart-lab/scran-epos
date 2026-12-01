@@ -154,3 +154,11 @@ dialog.floor { width: min(1100px, 97vw); }
 .order-card .grp { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: #3d1713; color: #ff8a7a; font-size: 13px; font-weight: 700; }
 .order-card.link-target { outline: 3px dashed var(--accent); }
 .link-banner { background: #3d1713; color: #ffd2cc; padding: 12px; border-radius: 10px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+
+.who b { color: var(--text); }
+.who.unset { background: #4a1a14; }
+.who.unset b { color: #ff8a7a; }
+.who-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-top: 8px; }
+.who-list button { padding: 22px 12px; font-size: 20px; font-weight: 800; background: var(--panel2); border-left: 8px solid var(--c, var(--accent)); text-align: left; }
+.who-list button.on { outline: 3px solid var(--c, var(--accent)); }
+.staff-chip { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: 13px; font-weight: 700; color: #fff; background: var(--c, #555); }
