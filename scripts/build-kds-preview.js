@@ -1,0 +1,93 @@
+// Builds a single self-contained HTML file that runs the kitchen display in a browser with no server,
+// using an in-browser fake API and some demo orders. For demos only.
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { openDb, importMenu, getMenu } from '../server/db.js';
+
+const out = process.argv[2] || 'dist/kds-preview.html';
+const db = openDb(':memory:');
+importMenu(db, JSON.parse(readFileSync('data/menu.seed.json', 'utf8')));
+const menu = getMenu(db);
+
+const shim = `
+(() => {
+  const MENU = ${JSON.stringify(menu)};
+  const items = MENU.categories.flatMap(c => c.items);
+  const byName = (n) => items.find(i => i.name === n);
+  const listeners = new Set();
+  const emit = (type, data) => listeners.forEach(ws => ws.onmessage?.({ data: JSON.stringify({ type, data }) }));
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  let settings = { deliveries_enabled: true };
+  const orders = []; let lineId = 1; const prep = [];
+
+  // Pick the default (or first) option in each required group, like a real till order would
+  const line = (name, quantity = 1, notes = null, extra = []) => {
+    const it = byName(name);
+    const mods = it.modifier_groups.flatMap(g => {
+      const picks = g.modifiers.filter(m => extra.includes(m.name));
+      if (picks.length) return picks.map(m => ({ ...m, group_name: g.name }));
+      if (!g.min_select) return [];
+      const d = g.modifiers.find(m => m.is_default) || g.modifiers[0];
+      return [{ ...d, group_name: g.name }];
+    });
+    return { id: lineId++, name: it.name, station: it.station, quantity, notes, modifiers: mods, done: false };
+  };
+  const add = (o, minsAgo = 0) => {
+    const at = new Date(Date.now() - minsAgo * 60000).toISOString();
+    const order = { id: orders.length + 1, number: orders.length + 1, status: 'new', payment_method: 'card',
+      customer_name: null, table_ref: null, notes: null, created_at: at, paid_at: at, ...o };
+    orders.push(order); return order;
+  };
+  add({ order_type: 'eat_in', table_ref: '3', lines: [line('Large Breakfast', 2, 'No beans on one'), line('Tea', 2), line('Orange Juice')] }, 14);
+  add({ order_type: 'delivery', customer_name: 'Jo Bloggs', customer_phone: '07700 900123', delivery_address: '12 High St, Leeds LS1', notes: 'Ring the bell twice', lines: [line('Bacon Sandwich'), line('Chips'), line('Latte')] }, 8);
+  add({ order_type: 'takeaway', customer_name: 'Sam', lines: [line('Sausage Sandwich', 1, 'Well done'), line('Cappuccino'), line('Hash Brown', 2)] }, 5);
+  add({ order_type: 'collection', customer_name: 'Priya', payment_method: 'unpaid', lines: [line('The Scranwich'), line('Coke')] }, 2);
+  add({ order_type: 'eat_in', table_ref: '7', lines: [line('Beans on Toast'), line('Flat White')] }, 1);
+  const r = add({ order_type: 'takeaway', customer_name: 'Mo', lines: [line('Small Breakfast'), line('Tea')] }, 9);
+  r.status = 'ready'; r.lines.forEach(l => l.done = true);
+  prep.push(6.5, 8, 4.5, 11);
+
+  // A new order lands every 40 seconds so the chime and flash can be seen
+  const demo = [
+    () => ({ order_type: 'takeaway', customer_name: 'Alex', lines: [line('Bacon & Sausage Sandwich'), line('Americano')] }),
+    () => ({ order_type: 'eat_in', table_ref: '2', lines: [line('Medium Breakfast'), line('Hot Chocolate', 1, 'Extra cream')] }),
+    () => ({ order_type: 'delivery', customer_name: 'Chris', customer_phone: '07700 900456', delivery_address: '4 Mill Lane', lines: [line('Spam Sandwich'), line('Chips', 2), line('Can of Sprite', 2)] }),
+    () => ({ order_type: 'collection', customer_name: 'Lou', lines: [line('Cheese Toastie'), line('Latte')] }),
+  ];
+  let n = 0;
+  setInterval(() => { if (!settings.deliveries_enabled && n % demo.length === 2) n++; emit('order.created', clone(add(demo[n++ % demo.length]()))); }, 40000);
+
+  const setStatus = (o, s) => { const was = o.status; o.status = s; if (s === 'ready' && was !== 'ready') prep.push((Date.now() - Date.parse(o.paid_at)) / 60000); };
+  window.fetch = async (url, opts = {}) => {
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    const method = opts.method || 'GET';
+    let m;
+    if (url === '/api/menu') return json(MENU);
+    if (url === '/api/settings') { if (method === 'PATCH') { settings = { ...settings, ...body }; emit('settings.updated', settings); } return json(settings); }
+    if (url === '/api/kds/orders') return json(clone(orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status))));
+    if (url === '/api/kds/stats') return json({ completed: prep.length, avg_minutes: Math.round(prep.reduce((a, b) => a + b, 0) / prep.length * 10) / 10 });
+    if ((m = url.match(/^\\/api\\/kds\\/orders\\/(\\d+)\\/lines$/))) {
+      const o = orders.find(x => x.id === Number(m[1]));
+      const ids = body.line_ids || o.lines.map(l => l.id);
+      o.lines.forEach(l => { if (ids.includes(l.id)) l.done = body.done !== false; });
+      const all = o.lines.every(l => l.done), any = o.lines.some(l => l.done);
+      if (all) setStatus(o, 'ready'); else if (o.status === 'ready' || (any && o.status === 'new')) setStatus(o, 'preparing');
+      setTimeout(() => emit('kds.lines', clone(o)));
+      return json(clone(o));
+    }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'PATCH') {
+      const o = orders.find(x => x.id === Number(m[1])); setStatus(o, body.status); setTimeout(() => emit('order.updated', clone(o))); return json(clone(o));
+    }
+    return json({ error: 'Not found' }, 404);
+  };
+  window.WebSocket = class { constructor() { listeners.add(this); setTimeout(() => this.onopen?.()); } close() {} };
+})();`;
+
+const html = readFileSync('public/kds.html', 'utf8')
+  .replace('<link rel="stylesheet" href="kds.css">', `<style>${readFileSync('public/kds.css', 'utf8')}</style>`)
+  .replace('<script type="module" src="kds.js"></script>', `<script>${shim}</script>\n<script>(() => {${readFileSync('public/kds.js', 'utf8')}})();</script>`)
+  .replace('<title>Scran Kitchen</title>', '<title>Scran Kitchen (preview)</title>')
+  .replace(/(src|href)="brand\/([\w-]+\.png)"/g, (_, attr, f) => `${attr}="data:image/png;base64,${readFileSync('public/brand/' + f).toString('base64')}"`);
+mkdirSync(out.replace(/\/[^/]+$/, ''), { recursive: true });
+writeFileSync(out, html);
+console.log('Wrote', out);

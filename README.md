@@ -96,7 +96,36 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 
 The server always re-prices orders from the menu and checks option rules, so the till can't send a wrong price.
 
+## Kitchen display (KDS)
+
+Open `http://<till-machine-ip>:3000/kds.html` on any tablet or TV in the kitchen. It runs off the same
+server and live feed as the till, so orders appear the moment they're paid (card orders waiting on
+payment never show).
+
+- **Stations**: tabs for All, Kitchen, Drinks and Counter (taken from each menu item's `station`).
+  A station screen shows only its own items, with a note of what else is on the order. Fix a screen to
+  one station with `/kds.html?station=drinks`.
+- **Tickets** run oldest first with a live timer that turns amber, then red (6 and 12 minutes by default,
+  change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
+  show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.
+- **Tap an item** to tick it off. The first tick moves the order to Preparing; the last moves it to Ready,
+  which the till sees straight away. **Bump** ticks everything for that screen. **Recall** brings back the
+  last bumped order.
+- **Ready rail** along the bottom for the pass: tap an order twice once it has gone out to mark it collected.
+- **Deliveries on/off** pill in the header, shared with the till's switch (tap twice to change).
+- Chime on new orders and the screen stays awake (tap the start screen once after loading). On an iPad,
+  also set Auto-Lock to Never.
+
+KDS API (server/kds.js):
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/kds/orders` | Open kitchen orders (new, preparing, ready), oldest first, each line with `done` |
+| POST | `/api/kds/orders/:id/lines` | `{line_ids?, done}` tick or untick items (all items if `line_ids` is left out). Broadcasts `kds.lines`, plus `order.updated` when the status changes |
+| GET | `/api/kds/stats` | Today's `{completed, avg_minutes, max_minutes}` from order to ready |
+
+Demo without a server: `node --no-warnings scripts/build-kds-preview.js` writes `dist/kds-preview.html`.
+
 ## Not yet
 
-- Kitchen display screen (phase two, reads `/ws` and `/api/orders`)
 - Staff logins, refunds, discounts, end-of-day report, receipt printer

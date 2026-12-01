@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#151515">
+  <link rel="icon" href="brand/scran-mark.png">
+  <title>Scran Kitchen</title>
+  <link rel="stylesheet" href="kds.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img class="mark" src="brand/scran-mark.png" alt=""><img class="word" src="brand/scran-wordmark.png" alt="Scran"><span>kitchen</span></div>
+    <nav class="stations" id="stations" aria-label="Station"></nav>
+    <div class="topbar-right">
+      <button class="pill" id="deliveryPill" hidden title="Tap twice to switch deliveries on or off"></button>
+      <span class="stat" id="stat" title="Average time from order to ready, today"></span>
+      <button class="ghost" id="recallBtn" disabled title="Bring back the last order you bumped">↶ Recall</button>
+      <button class="ghost icon" id="settingsBtn" aria-label="Settings">⚙</button>
+      <span class="conn" id="conn" title="Live connection"></span>
+      <span class="clock" id="clock"></span>
+    </div>
+  </header>
+
+  <main class="board" id="board"></main>
+
+  <footer class="ready-rail" id="readyRail">
+    <span class="rail-label">Ready</span>
+    <div class="rail" id="rail"></div>
+  </footer>
+
+  <div class="start" id="start">
+    <img src="brand/scran-mark.png" alt="">
+    <h1>Kitchen display</h1>
+    <p>Tap anywhere to start. This turns on the new-order chime and keeps the screen awake.</p>
+  </div>
+
+  <dialog class="sheet" id="settings">
+    <header><h2>Kitchen display settings</h2><button class="ghost" id="settingsClose">Done</button></header>
+    <div class="set">
+      <label>Turn amber after <input type="number" id="warnMins" min="1" max="60"> minutes</label>
+      <label>Turn red after <input type="number" id="lateMins" min="1" max="120"> minutes</label>
+      <label class="check"><input type="checkbox" id="soundOn"> Chime on new orders</label>
+      <label class="check"><input type="checkbox" id="railOn"> Show the Ready rail (for the pass / expo screen)</label>
+    </div>
+    <p class="muted">Settings are saved on this screen only, so each station's tablet can be set up differently.
+      Tip: open <code>/kds.html?station=drinks</code> to fix a screen to one station.</p>
+  </dialog>
+
+  <script type="module" src="kds.js"></script>
+</body>
+</html>

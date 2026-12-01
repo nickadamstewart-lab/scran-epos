@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, OrderError } from './db.js';
 
+import { mountKds } from './kds.js';
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 // broadcast(type, payload) pushes events to every connected screen (till now, kitchen display later)
@@ -128,6 +130,9 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     broadcast('order.updated', o);
     res.json(o);
   });
+
+  // Kitchen display: per-item ticks and prep stats (server/kds.js)
+  mountKds(app, db, broadcast);
 
   app.use((err, _req, res, _next) => {
     if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
