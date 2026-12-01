@@ -2,7 +2,7 @@
 // using an in-browser fake API and some demo orders. For demos only.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { openDb, importMenu, getMenu } from '../server/db.js';
-import { DEFAULT_SCREENS } from '../server/kds.js';
+import { DEFAULT_SCREENS, DEFAULT_STAFF } from '../server/kds.js';
 
 const out = process.argv[2] || 'dist/kds-preview.html';
 const db = openDb(':memory:');
@@ -20,8 +20,8 @@ const shim = `
   const clone = (o) => JSON.parse(JSON.stringify(o));
   let settings = { deliveries_enabled: true };
   let screens = ${JSON.stringify(DEFAULT_SCREENS)};
-  let staff = [{ id: 'brendan', name: 'Brendan', colour: '#2f6fd6' }, { id: 'sarah', name: 'Sarah', colour: '#1f9d55' }, { id: 'jade', name: 'Jade', colour: '#d6457a' }];
-  let shift = { kitchen: ['brendan', 'jade'], foh: ['sarah'] };
+  let staff = ${JSON.stringify(DEFAULT_STAFF)};
+  let shift = { kitchen: ['brendan', 'eden'], foh: ['casey'] };
   const orders = []; let lineId = 1; const prep = [];
 
   // Pick the default (or first) option in each required group, like a real till order would
@@ -50,7 +50,7 @@ const shim = `
   add({ order_type: 'eat_in', table_ref: '3', customer_name: 'Bea', lines: [line('Medium Breakfast'), line('Latte')] }, 3); // same table as order 1
   const r = add({ order_type: 'takeaway', customer_name: 'Mo', lines: [line('Small Breakfast'), line('Tea')] }, 9);
   r.status = 'ready'; r.lines.forEach(l => l.done = true);
-  orders[0].claims = { kitchen: 'brendan' }; orders[0].status = 'preparing'; orders[2].claims = { kitchen: 'jade' }; orders[2].status = 'preparing';
+  orders[0].claims = { kitchen: 'brendan' }; orders[0].status = 'preparing'; orders[2].claims = { kitchen: 'eden' }; orders[2].status = 'preparing';
   prep.push(6.5, 8, 4.5, 11);
 
   // A new order lands every 40 seconds so the chime and flash can be seen

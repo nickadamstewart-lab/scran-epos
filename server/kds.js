@@ -65,7 +65,15 @@ const putConfig = (db, key, value) => db.prepare('INSERT INTO kds_config (key, v
 export const STAFF_COLOURS = ['#2f6fd6', '#1f9d55', '#c9861a', '#8a3fd1', '#d6457a', '#14a3a3', '#e0662a', '#6b7a2a'];
 
 /** The team: [{ id, name, colour }]. Shared by every KDS unit. */
-export const getStaff = (db) => getConfig(db, 'staff', []);
+// Scran's team to start with; edit under ⚙ on any KDS unit
+export const DEFAULT_STAFF = [
+  { id: 'brendan', name: 'Brendan', colour: '#2f6fd6' },
+  { id: 'nick', name: 'Nick', colour: '#1f9d55' },
+  { id: 'eden', name: 'Eden', colour: '#c9861a' },
+  { id: 'casey', name: 'Casey', colour: '#8a3fd1' },
+  { id: 'bella', name: 'Bella', colour: '#d6457a' },
+];
+export const getStaff = (db) => getConfig(db, 'staff', DEFAULT_STAFF);
 
 export function setStaff(db, list) {
   if (!Array.isArray(list)) throw new OrderError('Send a list of staff');

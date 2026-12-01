@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { openDb, importMenu, getMenu, createOrder, setOrderStatus } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens, setStaff, getShift, setShift, claimOrder } from '../server/kds.js';
+import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens, setStaff, getStaff, getShift, setShift, claimOrder } from '../server/kds.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); initKds(db); return db; }
@@ -104,6 +104,7 @@ test('screen assignments can be changed and are checked', () => {
 
 test('staff, shifts and claiming tickets', () => {
   const db = fresh();
+  assert.deepEqual(getStaff(db).map((p) => p.name), ['Brendan', 'Nick', 'Eden', 'Casey', 'Bella']);
   const staff = setStaff(db, [{ name: 'Brendan' }, { name: 'Sarah', colour: '#d6457a' }]);
   assert.deepEqual(staff.map((p) => p.id), ['brendan', 'sarah']);
   assert.equal(staff[1].colour, '#d6457a');
