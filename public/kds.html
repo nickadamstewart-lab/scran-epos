@@ -16,6 +16,7 @@
     <div class="topbar-right">
       <button class="pill" id="deliveryPill" hidden title="Tap twice to switch deliveries on or off"></button>
       <span class="stat" id="stat" title="Average time from order to ready, today"></span>
+      <button class="ghost team-btn" id="teamBtn" title="Who's working today"></button>
       <button class="ghost" id="recallBtn" disabled title="Bring back the last order you bumped">↶ Recall</button>
       <button class="ghost icon" id="settingsBtn" aria-label="Settings">⚙</button>
       <span class="conn" id="conn" title="Live connection"></span>
@@ -32,8 +33,15 @@
 
   <div class="start" id="start">
     <img src="brand/scran-mark.png" alt="">
-    <h1>Kitchen display</h1>
-    <p>Tap anywhere to start. This turns on the new-order chime and read-aloud, and keeps the screen awake.</p>
+    <h1 id="startTitle">Good morning</h1>
+    <p class="q">This screen shows</p>
+    <div class="seg big" id="startScreens"></div>
+    <div id="startTeamWrap">
+      <p class="q" id="startQ">Who's working today?</p>
+      <div class="team-pick" id="startTeam"></div>
+    </div>
+    <button class="primary" id="startBtn">Start</button>
+    <p class="muted">Starting turns on the new-order chime and read-aloud, and keeps the screen awake.</p>
   </div>
 
   <dialog class="sheet wide" id="settings">
@@ -47,6 +55,10 @@
     </div>
     <p class="muted">The settings above are saved on this unit only. Pick which screen this unit shows with the tabs at the top,
       or open <code>/kds.html?screen=foh</code> or <code>/kds.html?screen=kitchen</code> to set it from the address.</p>
+    <h3>Your team</h3>
+    <p class="muted">Shared by every KDS unit. Each person's colour shows on the tickets they're working.</p>
+    <div id="staffList" class="staff-list"></div>
+    <div class="add-staff"><input id="newStaff" placeholder="Add a name" maxlength="30"><button class="ghost" id="addStaff">Add</button></div>
     <h3>Which screen shows each menu category</h3>
     <p class="muted">Shared by every KDS unit. New menu categories go to the Kitchen until you move them.</p>
     <div id="assign" class="assign"></div>

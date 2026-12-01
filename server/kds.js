@@ -10,7 +10,15 @@ export function initKds(db) {
     line_id INTEGER PRIMARY KEY REFERENCES order_lines(id),
     done_at TEXT NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS kds_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  CREATE TABLE IF NOT EXISTS kds_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  -- Who is working each ticket, per screen (the kitchen and front of house can each have someone on it)
+  CREATE TABLE IF NOT EXISTS kds_claims (
+    order_id INTEGER NOT NULL REFERENCES orders(id),
+    screen TEXT NOT NULL,
+    staff_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (order_id, screen)
+  )`);
 }
 
 // ---------- Screens ----------
@@ -46,6 +54,68 @@ export function setScreens(db, input) {
   return value;
 }
 
+// ---------- Staff and shifts ----------
+const getConfig = (db, key, fallback) => {
+  const row = db.prepare('SELECT value FROM kds_config WHERE key = ?').get(key);
+  return row ? JSON.parse(row.value) : fallback;
+};
+const putConfig = (db, key, value) => db.prepare('INSERT INTO kds_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+  .run(key, JSON.stringify(value));
+
+export const STAFF_COLOURS = ['#2f6fd6', '#1f9d55', '#c9861a', '#8a3fd1', '#d6457a', '#14a3a3', '#e0662a', '#6b7a2a'];
+
+/** The team: [{ id, name, colour }]. Shared by every KDS unit. */
+export const getStaff = (db) => getConfig(db, 'staff', []);
+
+export function setStaff(db, list) {
+  if (!Array.isArray(list)) throw new OrderError('Send a list of staff');
+  const seen = new Set();
+  const staff = list.map((p, i) => {
+    const name = String(p.name || '').trim().slice(0, 30);
+    if (!name) throw new OrderError('Every staff member needs a name');
+    let id = String(p.id || '').trim() || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `staff-${i}`;
+    while (seen.has(id)) id += '-2';
+    seen.add(id);
+    const colour = /^#[0-9a-f]{6}$/i.test(p.colour || '') ? p.colour : STAFF_COLOURS[i % STAFF_COLOURS.length];
+    return { id, name, colour };
+  });
+  putConfig(db, 'staff', staff);
+  return staff;
+}
+
+/** Who is working today, per screen: { screenId: [staffId] }. Starts empty each morning. */
+export const getShift = (db, day = londonDay()) => getConfig(db, `shift:${day}`, {});
+
+export function setShift(db, screen, staffIds, day = londonDay()) {
+  if (!getScreens(db).screens.some((s) => s.id === screen)) throw new OrderError(`Unknown screen ${screen}`);
+  const known = new Set(getStaff(db).map((p) => p.id));
+  const ids = [...new Set((staffIds || []).map(String))];
+  if (ids.some((id) => !known.has(id))) throw new OrderError('Unknown staff member');
+  const shift = { ...getShift(db, day), [screen]: ids };
+  putConfig(db, `shift:${day}`, shift);
+  return shift;
+}
+
+/**
+ * "I'm working this ticket": assign a ticket on one screen to a staff member (or null to unassign).
+ * Claiming a new order moves it to preparing.
+ */
+export function claimOrder(db, orderId, screen, staffId, now = new Date()) {
+  const order = getOrder(db, orderId);
+  if (!order) return { order: null };
+  if (!KDS_STATUSES.includes(order.status)) throw new OrderError('Order is not open in the kitchen');
+  if (!getScreens(db).screens.some((s) => s.id === screen)) throw new OrderError(`Unknown screen ${screen}`);
+  if (staffId == null) {
+    db.prepare('DELETE FROM kds_claims WHERE order_id = ? AND screen = ?').run(orderId, screen);
+    return { order: withDone(db, getOrder(db, orderId)), statusChanged: false };
+  }
+  if (!getStaff(db).some((p) => p.id === staffId)) throw new OrderError('Unknown staff member');
+  db.prepare(`INSERT INTO kds_claims (order_id, screen, staff_id, at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(order_id, screen) DO UPDATE SET staff_id = excluded.staff_id, at = excluded.at`).run(orderId, screen, staffId, now.toISOString());
+  if (order.status === 'new') return { order: withDone(db, setOrderStatus(db, orderId, 'preparing', now)), statusChanged: true };
+  return { order: withDone(db, getOrder(db, orderId)), statusChanged: false };
+}
+
 /** Adds each line's menu category name, so screens can filter by category. */
 function withCategory(db, order) {
   const cats = new Map(db.prepare(`SELECT l.id, c.name FROM order_lines l JOIN items i ON i.id = l.item_id
@@ -58,7 +128,8 @@ export function withDone(db, order) {
   if (!order) return order;
   const done = new Set(db.prepare(`SELECT d.line_id FROM kds_line_done d JOIN order_lines l ON l.id = d.line_id WHERE l.order_id = ?`)
     .all(order.id).map((r) => r.line_id));
-  return withCategory(db, { ...order, lines: order.lines.map((l) => ({ ...l, done: done.has(l.id) })) });
+  const claims = Object.fromEntries(db.prepare('SELECT screen, staff_id FROM kds_claims WHERE order_id = ?').all(order.id).map((r) => [r.screen, r.staff_id]));
+  return withCategory(db, { ...order, claims, lines: order.lines.map((l) => ({ ...l, done: done.has(l.id) })) });
 }
 
 /** Open kitchen orders, oldest first. Includes yesterday's if still open (late-night shifts). */
@@ -118,6 +189,28 @@ export function mountKds(app, db, broadcast = () => {}) {
     const screens = setScreens(db, req.body);
     broadcast('kds.screens', screens);
     res.json(screens);
+  });
+  app.get('/api/kds/staff', (_req, res) => res.json(getStaff(db)));
+  // [{ id?, name, colour? }] replaces the whole team
+  app.put('/api/kds/staff', (req, res) => {
+    const staff = setStaff(db, req.body);
+    broadcast('kds.staff', staff);
+    res.json(staff);
+  });
+  app.get('/api/kds/shift', (_req, res) => res.json(getShift(db)));
+  // { screen, staff_ids: [] } who is working on that screen today
+  app.put('/api/kds/shift', (req, res) => {
+    const shift = setShift(db, req.body.screen, req.body.staff_ids);
+    broadcast('kds.shift', shift);
+    res.json(shift);
+  });
+  // { screen, staff_id } claim a ticket, or staff_id null to unassign
+  app.post('/api/kds/orders/:id/claim', (req, res) => {
+    const { order, statusChanged } = claimOrder(db, Number(req.params.id), req.body.screen, req.body.staff_id ?? null);
+    if (!order) return res.status(404).json({ error: 'Not found' });
+    if (statusChanged) broadcast('order.updated', order);
+    broadcast('kds.lines', order);
+    res.json(order);
   });
   app.get('/api/kds/stats', (_req, res) => res.json(prepStats(db)));
 

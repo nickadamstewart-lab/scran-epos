@@ -107,7 +107,13 @@ payment never show).
   Change which categories go where under ⚙; that list is saved on the server and shared by every unit.
   Set a unit's screen with the tabs, or open `/kds.html?screen=kitchen` or `/kds.html?screen=foh`.
   A screen shows only its own items, with a note of how many items on the order are for the other screen.
-- **Tickets** run oldest first with a live timer that turns amber, then red (6 and 12 minutes by default,
+- **Team and morning start**: add your team under ⚙ (name and colour, shared by every unit). When a unit is
+  started each day it asks which screen it is and who's working on it today. Change it later with the team button
+  in the header.
+- **Who's working a ticket**: each ticket goes Not started → Being worked on by (name) → Ready. Tap "Not started"
+  and pick yourself, and the ticket turns your colour. If only one person is in on that screen, tickets are theirs
+  (and their colour) by default. The All screen shows who has each part of the order.
+- **Tickets** run oldest first with a live timer that turns amber, then flashes red (6 and 12 minutes by default,
   change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
   show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.
 - **Tap an item** to tick it off. The first tick moves the order to Preparing; the last moves it to Ready,
@@ -116,7 +122,7 @@ payment never show).
 - **Ready rail** along the bottom for the pass: tap an order twice once it has gone out to mark it collected.
 - **Deliveries on/off** pill in the header, shared with the till's switch (tap twice to change).
 - **Read aloud**: each new order is announced after the chime, e.g. "New eat in order for Alex. 1 Bacon and
-  Sausage Sandwich, White, Butter. 1 Chips, Small." Options and item notes are read too. Each screen only reads out its own items. Uses the device's built-in voice; switch off under ⚙.
+  Sausage Sandwich, White, Butter. 1 Chips, Small." (the name on the order, never the number). Options and item notes are read too. Each screen only reads out its own items. Uses the device's built-in voice; switch off under ⚙.
 - Chime on new orders and the screen stays awake (tap the start screen once after loading). On an iPad,
   also set Auto-Lock to Never.
 
@@ -127,6 +133,9 @@ KDS API (server/kds.js):
 | GET | `/api/kds/orders` | Open kitchen orders (new, preparing, ready), oldest first, each line with `done` and its menu `category` |
 | POST | `/api/kds/orders/:id/lines` | `{line_ids?, done}` tick or untick items (all items if `line_ids` is left out). Broadcasts `kds.lines`, plus `order.updated` when the status changes |
 | GET / PUT | `/api/kds/screens` | `{screens:[{id,name}], default, assign:{'Category name': screen id}}`. PUT broadcasts `kds.screens` |
+| GET / PUT | `/api/kds/staff` | `[{id, name, colour}]` the team. PUT replaces it and broadcasts `kds.staff` |
+| GET / PUT | `/api/kds/shift` | Today's `{screenId: [staffId]}`. PUT `{screen, staff_ids}` broadcasts `kds.shift` |
+| POST | `/api/kds/orders/:id/claim` | `{screen, staff_id}` (null to unassign). Orders carry `claims: {screenId: staffId}` |
 | GET | `/api/kds/stats` | Today's `{completed, avg_minutes, max_minutes}` from order to ready |
 
 Demo without a server: `node --no-warnings scripts/build-kds-preview.js` writes `dist/kds-preview.html`.

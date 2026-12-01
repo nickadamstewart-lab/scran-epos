@@ -37,8 +37,14 @@ button:disabled { opacity: .4; cursor: default; }
 .ticket.fresh { animation: flash 1.2s ease-out 3; }
 @keyframes flash { 0% { border-color: #fff; } 100% { border-color: transparent; } }
 .t-head { padding: 10px 12px; background: var(--panel2); display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center; }
-.ticket.warn .t-head { background: #4a3510; }
-.ticket.late .t-head { background: var(--late); }
+.t-time { padding: 2px 8px; border-radius: 10px; }
+.ticket.warn .t-time { background: var(--warn); color: #111; }
+.ticket.late .t-time { background: var(--late); color: #fff; animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .65; } }
+/* Whoever is working the ticket colours it */
+.ticket.claimed { border-color: var(--c); }
+.ticket.claimed .t-head { background: var(--c); }
+.ticket.claimed .t-head .type { background: rgba(0,0,0,.35); color: #fff; }
 .t-num { font-size: 30px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
 .t-who { font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-time { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
@@ -116,3 +122,30 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 .seg { display: flex; gap: 4px; background: var(--panel2); border-radius: 12px; padding: 4px; flex: none; }
 .seg button { background: transparent; padding: 10px 14px; border-radius: 9px; font-weight: 600; font-size: 14px; }
 .seg button.on { background: var(--accent); color: var(--on-accent); }
+
+.claim { width: 100%; border-radius: 0; padding: 12px; background: #262626; color: var(--muted); font-weight: 600; text-align: left; border-bottom: 1px solid var(--line); }
+.claim.on { background: color-mix(in srgb, var(--c) 22%, #1f1f1f); color: #fff; }
+.picker { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px; background: #111; border-bottom: 1px solid var(--line); }
+.picker button { background: var(--c); color: #fff; font-weight: 700; padding: 12px 16px; }
+.picker .unclaim { background: var(--panel2); color: var(--muted); }
+.claims { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; }
+.who-chip { font-size: 13px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--c, var(--panel2)); color: #fff; }
+.who-chip:not([style*="--c"]) { color: var(--muted); }
+.team-btn { display: flex; align-items: center; gap: 4px; }
+.team-btn .dot { width: 22px; height: 22px; border-radius: 50%; background: var(--c); display: inline-grid; place-items: center; font-size: 11px; font-weight: 800; color: #fff; }
+.start .q { margin: 18px 0 8px; color: var(--text); font-weight: 700; font-size: 18px; }
+.start .seg.big button { padding: 14px 22px; font-size: 17px; }
+.team-pick { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; max-width: 720px; }
+.team-pick button { padding: 16px 22px; font-size: 18px; font-weight: 700; background: var(--panel2); border: 3px solid var(--c); color: var(--text); }
+.team-pick button.on { background: var(--c); color: #fff; }
+.start .primary { background: var(--accent); color: var(--on-accent); font-weight: 800; font-size: 20px; padding: 16px 48px; margin-top: 24px; }
+.start { cursor: default; overflow-y: auto; }
+.staff-list { display: grid; gap: 8px; margin-top: 8px; }
+.srow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.srow .nm { flex: 1; min-width: 120px; font-weight: 700; }
+.swatch { width: 30px; height: 30px; border-radius: 50%; background: var(--c); padding: 0; border: 3px solid transparent; }
+.swatch.on { border-color: #fff; }
+.srow .rm { background: transparent; color: var(--muted); padding: 6px 10px; }
+.add-staff { display: flex; gap: 8px; margin-top: 10px; }
+.add-staff input { flex: 1; font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; user-select: text; }
+[hidden] { display: none !important; }

@@ -20,6 +20,8 @@ const shim = `
   const clone = (o) => JSON.parse(JSON.stringify(o));
   let settings = { deliveries_enabled: true };
   let screens = ${JSON.stringify(DEFAULT_SCREENS)};
+  let staff = [{ id: 'brendan', name: 'Brendan', colour: '#2f6fd6' }, { id: 'sarah', name: 'Sarah', colour: '#1f9d55' }, { id: 'jade', name: 'Jade', colour: '#d6457a' }];
+  let shift = { kitchen: ['brendan', 'jade'], foh: ['sarah'] };
   const orders = []; let lineId = 1; const prep = [];
 
   // Pick the default (or first) option in each required group, like a real till order would
@@ -37,7 +39,7 @@ const shim = `
   const add = (o, minsAgo = 0) => {
     const at = new Date(Date.now() - minsAgo * 60000).toISOString();
     const order = { id: orders.length + 1, number: orders.length + 1, status: 'new', payment_method: 'card',
-      customer_name: null, table_ref: null, notes: null, created_at: at, paid_at: at, ...o };
+      customer_name: null, table_ref: null, notes: null, created_at: at, paid_at: at, claims: {}, ...o };
     orders.push(order); return order;
   };
   add({ order_type: 'eat_in', table_ref: '3', lines: [line('Large Breakfast', 2, 'No beans on one'), line('Tea', 2), line('Orange Juice')] }, 14);
@@ -47,6 +49,7 @@ const shim = `
   add({ order_type: 'eat_in', table_ref: '7', lines: [line('Beans on Toast'), line('Flat White')] }, 1);
   const r = add({ order_type: 'takeaway', customer_name: 'Mo', lines: [line('Small Breakfast'), line('Tea')] }, 9);
   r.status = 'ready'; r.lines.forEach(l => l.done = true);
+  orders[0].claims = { kitchen: 'brendan' }; orders[0].status = 'preparing'; orders[2].claims = { kitchen: 'jade' }; orders[2].status = 'preparing';
   prep.push(6.5, 8, 4.5, 11);
 
   // A new order lands every 40 seconds so the chime and flash can be seen
@@ -67,6 +70,13 @@ const shim = `
     if (url === '/api/menu') return json(MENU);
     if (url === '/api/settings') { if (method === 'PATCH') { settings = { ...settings, ...body }; emit('settings.updated', settings); } return json(settings); }
     if (url === '/api/kds/screens') { if (method === 'PUT') { screens = { ...body, assign: Object.fromEntries(Object.entries(body.assign).filter(([, v]) => v !== body.default)) }; setTimeout(() => emit('kds.screens', screens)); } return json(screens); }
+    if (url === '/api/kds/staff') { if (method === 'PUT') { const used = new Set(); staff = body.map((p, i) => { let id = p.id || p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'); while (used.has(id)) id += '-2'; used.add(id); return { id, name: p.name, colour: p.colour }; }); setTimeout(() => emit('kds.staff', staff)); } return json(staff); }
+    if (url === '/api/kds/shift') { if (method === 'PUT') { shift = { ...shift, [body.screen]: body.staff_ids }; setTimeout(() => emit('kds.shift', shift)); } return json(shift); }
+    if ((m = url.match(/^\\/api\\/kds\\/orders\\/(\\d+)\\/claim$/))) {
+      const o = orders.find(x => x.id === Number(m[1]));
+      if (body.staff_id) { o.claims[body.screen] = body.staff_id; if (o.status === 'new') o.status = 'preparing'; } else delete o.claims[body.screen];
+      setTimeout(() => emit('kds.lines', clone(o))); return json(clone(o));
+    }
     if (url === '/api/kds/orders') return json(clone(orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status))));
     if (url === '/api/kds/stats') return json({ completed: prep.length, avg_minutes: Math.round(prep.reduce((a, b) => a + b, 0) / prep.length * 10) / 10 });
     if ((m = url.match(/^\\/api\\/kds\\/orders\\/(\\d+)\\/lines$/))) {

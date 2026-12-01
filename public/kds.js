@@ -21,6 +21,9 @@ const state = {
   soundOn: saved.soundOn ?? true,
   speakOn: saved.speakOn ?? true,
   railOn: saved.railOn ?? true,
+  staff: [],                  // [{ id, name, colour }] the team, shared
+  shift: {},                  // { screenId: [staffId] } who is in today
+  pickerFor: null,            // ticket showing the "who's working it" picker
   recall: [],                 // [{ id, lineIds }] most recent last
   fresh: new Set(),           // ids to flash
   confirmChip: null,
@@ -61,6 +64,12 @@ function setConfig(config) {
   if (state.screen !== 'all' && !config.screens.some((s) => s.id === state.screen)) state.screen = 'all';
   render();
 }
+async function loadTeam() {
+  const [staff, shift] = await Promise.all([api('/api/kds/staff'), api('/api/kds/shift')]);
+  state.staff = staff; state.shift = shift;
+  if (!$('#start').hidden) startPick = null; // pick up today's team on the morning screen
+  render();
+}
 async function loadStats() {
   try {
     const s = await api('/api/kds/stats');
@@ -73,7 +82,7 @@ const fmtMins = (m) => (m < 1 ? `${Math.round(m * 60)}s` : `${Math.round(m)}m`);
 let lastMsg = 0;
 function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  ws.onopen = () => { $('#conn').classList.add('on'); loadOrders().catch(() => {}); loadScreens().catch(() => {}); loadStats(); loadSettings(); };
+  ws.onopen = () => { $('#conn').classList.add('on'); loadOrders().catch(() => {}); loadScreens().catch(() => {}); loadTeam().catch(() => {}); loadStats(); loadSettings(); };
   ws.onclose = () => { $('#conn').classList.remove('on'); setTimeout(connect, 2000); };
   ws.onmessage = (e) => {
     lastMsg = Date.now();
@@ -81,6 +90,8 @@ function connect() {
     if (type === 'settings.updated') { renderDelivery(data); return; }
     if (type === 'menu.updated') { loadMenu().catch(() => {}); return; }
     if (type === 'kds.screens') { setConfig(data); return; }
+    if (type === 'kds.staff') { state.staff = data; render(); return; }
+    if (type === 'kds.shift') { state.shift = data; if (!$('#start').hidden) startPick = null; render(); return; }
     if (type === 'order.created' || type === 'order.updated' || type === 'kds.lines') upsert(data, type);
   };
 }
@@ -95,7 +106,7 @@ function upsert(order, type) {
   // Till events don't carry the kitchen's ticks, so keep the ones we already know
   if (type !== 'kds.lines' && prev) {
     const done = new Map(prev.lines.map((l) => [l.id, l.done]));
-    order = { ...order, lines: order.lines.map((l) => ({ ...l, done: l.done ?? done.get(l.id) ?? false })) };
+    order = { ...order, claims: order.claims ?? prev.claims, lines: order.lines.map((l) => ({ ...l, done: l.done ?? done.get(l.id) ?? false })) };
   }
   if (!prev && order.status === 'new') {
     state.fresh.add(order.id); setTimeout(() => state.fresh.delete(order.id), 4000);
@@ -138,6 +149,32 @@ function elapsed(o) {
 }
 const lateness = (mins) => (mins >= state.lateMins ? 'late' : mins >= state.warnMins ? 'warn' : '');
 
+// ---------- Who's working a ticket ----------
+const person = (id) => state.staff.find((p) => p.id === id);
+const onShift = (sc = state.screen) => (state.shift[sc] || []).map(person).filter(Boolean);
+// The person working this ticket on a screen: whoever claimed it, or the only person in today
+function workerOf(o, sc = state.screen) {
+  const claimed = person(o.claims?.[sc]);
+  if (claimed) return claimed;
+  const team = onShift(sc);
+  return team.length === 1 ? team[0] : null;
+}
+
+function claimHtml(o) {
+  if (state.screen === 'all') {
+    const parts = state.config.screens.filter((sc) => visibleLines(o, sc.id).length).map((sc) => {
+      const w = workerOf(o, sc.id);
+      return `<span class="who-chip" style="${w ? `--c:${esc(w.colour)}` : ''}">${esc(sc.name)}: ${w ? esc(w.name) : 'not started'}</span>`;
+    });
+    return `<div class="claims">${parts.join('')}</div>`;
+  }
+  const w = workerOf(o);
+  const picker = state.pickerFor === o.id ? `<div class="picker">${(onShift().length ? onShift() : state.staff).map((p) =>
+    `<button data-claim="${esc(p.id)}" style="--c:${esc(p.colour)}">${esc(p.name)}</button>`).join('')}
+    <button data-claim="" class="unclaim">Not started</button></div>` : '';
+  return `<button class="claim ${w ? 'on' : ''}" data-pick="${o.id}">${w ? `Being worked on by <b>${esc(w.name)}</b>` : 'Not started · tap to take it'}</button>${picker}`;
+}
+
 function ticketHtml(o) {
   const lines = visibleLines(o);
   const others = o.lines.filter((l) => !onScreen(l));
@@ -151,15 +188,17 @@ function ticketHtml(o) {
     o.due_at && `Due ${esc(new Date(o.due_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }))}`,
   ].filter(Boolean);
   const allMine = state.screen === 'all';
-  return `<article class="ticket ${lateness(e.mins)} ${state.fresh.has(o.id) ? 'fresh' : ''}" data-o="${o.id}">
+  const worker = allMine ? null : workerOf(o);
+  return `<article class="ticket ${lateness(e.mins)} ${state.fresh.has(o.id) ? 'fresh' : ''} ${worker ? 'claimed' : ''}" data-o="${o.id}"${worker ? ` style="--c:${esc(worker.colour)}"` : ''}>
     <div class="t-head">
       <span class="t-num">${o.number}</span>
       <span class="t-who">${esc(o.customer_name || '')}</span>
       <span class="t-time">⏱ ${e.text}</span>
       <div class="t-meta"><span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span>
         ${o.payment_method === 'unpaid' ? '<span class="unpaid">NOT PAID</span>' : ''}
-        <span class="status">${o.status === 'new' ? 'New' : 'Preparing'}</span></div>
+</div>
     </div>
+    ${claimHtml(o)}
     ${info.length ? `<div class="t-info">${info.map((i) => `<div>${i}</div>`).join('')}</div>` : ''}
     ${o.notes ? `<div class="t-note">${esc(o.notes)}</div>` : ''}
     <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done ? 'done' : ''}" data-l="${l.id}">
@@ -169,7 +208,7 @@ function ticketHtml(o) {
         ${l.notes ? `<div class="note">⚠ ${esc(l.notes)}</div>` : ''}</div>
     </li>`).join('')}</ul>
     ${others.length ? `<div class="t-others">Also on this order: ${Object.entries(otherCounts).map(([s, n]) => `${n} for ${esc(s)}`).join(', ')}</div>` : ''}
-    <div class="t-foot"><button class="bump" data-bump="${o.id}">${allMine ? 'Bump · order ready' : 'Done'}</button></div>
+    <div class="t-foot"><button class="bump" data-bump="${o.id}">${allMine ? 'Bump · order ready' : 'Ready ✓'}</button></div>
   </article>`;
 }
 
@@ -178,6 +217,8 @@ function render() {
   $('#board').innerHTML = list.length ? list.map(ticketHtml).join('')
     : `<div class="empty">No orders waiting${state.screen === 'all' ? '' : ' for ' + esc(screenName(state.screen))}. Nice one.</div>`;
   renderScreens();
+  renderTeamBtn();
+  if (!$('#start').hidden) renderStart();
   renderRail();
   $('#recallBtn').disabled = !state.recall.length;
 }
@@ -205,6 +246,9 @@ function tick() {
 }
 
 // ---------- Actions ----------
+async function claim(order, staffId) {
+  upsert(await api(`/api/kds/orders/${order.id}/claim`, { method: 'POST', body: JSON.stringify({ screen: state.screen, staff_id: staffId }) }), 'kds.lines');
+}
 async function setDone(order, lineIds, done) {
   const updated = await api(`/api/kds/orders/${order.id}/lines`, { method: 'POST', body: JSON.stringify({ line_ids: lineIds, done }) });
   upsert(updated, 'kds.lines');
@@ -215,6 +259,16 @@ $('#board').addEventListener('click', async (e) => {
   const t = e.target.closest('.ticket'); if (!t) return;
   const o = state.orders.get(Number(t.dataset.o)); if (!o) return;
   try {
+    const pick = e.target.closest('[data-pick]');
+    if (pick) {
+      if (!state.staff.length) { toast('Add your team under ⚙ first'); return; }
+      const team = onShift();
+      // One person in and nobody has claimed it yet: tapping just confirms it's theirs
+      if (team.length === 1 && !o.claims?.[state.screen]) { await claim(o, team[0].id); return; }
+      state.pickerFor = state.pickerFor === o.id ? null : o.id; render(); return;
+    }
+    const c = e.target.closest('[data-claim]');
+    if (c) { state.pickerFor = null; await claim(o, c.dataset.claim || null); return; }
     const lineEl = e.target.closest('.t-line');
     if (lineEl) {
       const l = o.lines.find((x) => x.id === Number(lineEl.dataset.l));
@@ -255,9 +309,7 @@ $('#rail').addEventListener('click', async (e) => {
 
 $('#stations').addEventListener('click', (e) => {
   const b = e.target.closest('[data-st]'); if (!b) return;
-  state.screen = b.dataset.st; state.lockScreen = false;
-  try { history.replaceState(null, '', state.screen === 'all' ? location.pathname : `?screen=${encodeURIComponent(state.screen)}`); } catch { /* sandboxed preview */ }
-  save(); render();
+  selectScreen(b.dataset.st); render();
 });
 
 // ---------- Deliveries on/off (shared with the till) ----------
@@ -277,11 +329,18 @@ $('#deliveryPill').onclick = async () => {
   catch (err) { toast(err.message); }
 };
 
+function selectScreen(id) {
+  state.screen = id; state.lockScreen = false; state.pickerFor = null;
+  try { history.replaceState(null, '', id === 'all' ? location.pathname : `?screen=${encodeURIComponent(id)}`); } catch { /* sandboxed preview */ }
+  save();
+}
+
 // ---------- Settings ----------
 $('#settingsBtn').onclick = () => {
   $('#warnMins').value = state.warnMins; $('#lateMins').value = state.lateMins;
   $('#soundOn').checked = state.soundOn; $('#speakOn').checked = state.speakOn; $('#railOn').checked = state.railOn;
   draft = { ...state.config.assign };
+  staffDraft = state.staff.map((p) => ({ ...p })); renderStaff();
   renderAssign();
   $('#settings').showModal();
 };
@@ -303,6 +362,10 @@ $('#settingsClose').onclick = async () => {
   state.lateMins = Math.max(state.warnMins + 1, Number($('#lateMins').value) || 12);
   state.soundOn = $('#soundOn').checked; state.speakOn = $('#speakOn').checked; state.railOn = $('#railOn').checked;
   save(); $('#settings').close(); render();
+  if (JSON.stringify(staffDraft) !== JSON.stringify(state.staff)) {
+    try { state.staff = await api('/api/kds/staff', { method: 'PUT', body: JSON.stringify(staffDraft) }); render(); }
+    catch (err) { toast(err.message); }
+  }
   const def = state.config.default;
   const same = (a, b) => state.categories.every((c) => (a[c] || def) === (b[c] || def));
   if (!same(draft, state.config.assign)) {
@@ -331,8 +394,8 @@ function orderSpeech(order, lines) {
   // Each item is its own sentence so the voice pauses between them: "1 Bacon Sandwich, White, Butter."
   const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...(l.modifiers || []).map((m) => sayable(m.name)),
     ...(l.notes ? [sayable(l.notes)] : [])].join(', ') + '.');
-  const who = order.customer_name ? `for ${sayable(order.customer_name)}` : `number ${order.number}`;
-  return `New ${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order ${who}. ${items.join(' ')}`;
+  const who = order.customer_name ? ` for ${sayable(order.customer_name)}` : '';
+  return `New ${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order${who}. ${items.join(' ')}`;
 }
 let voice;
 function pickVoice() {
@@ -341,7 +404,7 @@ function pickVoice() {
 }
 window.speechSynthesis?.addEventListener?.('voiceschanged', pickVoice);
 function announce(order) {
-  if (!state.speakOn || !window.speechSynthesis || !$('#start').hidden) return;
+  if (!state.speakOn || !window.speechSynthesis || !audio) return;
   const u = new SpeechSynthesisUtterance(orderSpeech(order, visibleLines(order)));
   if (!voice) pickVoice();
   if (voice) u.voice = voice;
@@ -354,12 +417,75 @@ async function keepAwake() {
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* not supported: set auto-lock to Never on the iPad */ }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && wakeLock) keepAwake(); });
-$('#start').onclick = () => {
+function unlockSoundAndScreen() {
+  if (audio) return;
   try { audio = new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* no sound */ }
   keepAwake();
   try { speechSynthesis.speak(new SpeechSynthesisUtterance('')); pickVoice(); } catch { /* no speech: chime only */ } // iPad needs a tap first
-  $('#start').hidden = true;
+}
+
+// ---------- Morning start: this unit's screen and who's working today ----------
+let startPick = null; // staff ids being picked on the start screen
+function renderStart() {
+  const scs = [...state.config.screens, { id: 'all', name: 'All' }];
+  $('#startScreens').innerHTML = scs.map((sc) => `<button data-sc="${esc(sc.id)}" class="${sc.id === state.screen ? 'on' : ''}">${esc(sc.name)}</button>`).join('');
+  const show = state.screen !== 'all';
+  $('#startTeamWrap').hidden = !show;
+  if (!show) return;
+  if (startPick == null) startPick = new Set(state.shift[state.screen] || []);
+  $('#startQ').textContent = `Who's working on ${screenName(state.screen)} today?`;
+  $('#startTeam').innerHTML = state.staff.length ? state.staff.map((p) =>
+    `<button data-p="${esc(p.id)}" class="${startPick.has(p.id) ? 'on' : ''}" style="--c:${esc(p.colour)}">${esc(p.name)}</button>`).join('')
+    : '<p class="muted">No team set up yet. Add names under ⚙ once you start.</p>';
+}
+function openStart(title) {
+  startPick = null; $('#startTitle').textContent = title; $('#startBtn').textContent = title === 'Good morning' ? 'Start' : 'Done';
+  renderStart(); $('#start').hidden = false;
+}
+$('#startScreens').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sc]'); if (!b) return;
+  selectScreen(b.dataset.sc); startPick = null; renderStart();
+});
+$('#startTeam').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-p]'); if (!b) return;
+  startPick.has(b.dataset.p) ? startPick.delete(b.dataset.p) : startPick.add(b.dataset.p); renderStart();
+});
+$('#startBtn').onclick = async () => {
+  unlockSoundAndScreen();
+  if (state.screen !== 'all' && state.staff.length && startPick) {
+    try { state.shift = await api('/api/kds/shift', { method: 'PUT', body: JSON.stringify({ screen: state.screen, staff_ids: [...startPick] }) }); }
+    catch (err) { toast(err.message); }
+  }
+  $('#start').hidden = true; render();
 };
+$('#teamBtn').onclick = () => openStart('Who\'s in today?');
+function renderTeamBtn() {
+  const team = state.screen === 'all' ? [] : onShift();
+  $('#teamBtn').hidden = state.screen === 'all';
+  $('#teamBtn').innerHTML = team.length ? team.map((p) => `<span class="dot" style="--c:${esc(p.colour)}">${esc(p.name.slice(0, 1).toUpperCase())}</span>`).join('') : 'Who\'s in?';
+}
+
+// ---------- Team editor (in settings) ----------
+let staffDraft = [];
+const COLOURS = ['#2f6fd6', '#1f9d55', '#c9861a', '#8a3fd1', '#d6457a', '#14a3a3', '#e0662a', '#6b7a2a'];
+function renderStaff() {
+  $('#staffList').innerHTML = staffDraft.map((p, i) => `<div class="srow"><span class="nm">${esc(p.name)}</span>
+    ${COLOURS.map((c) => `<button class="swatch ${p.colour === c ? 'on' : ''}" style="--c:${c}" data-i="${i}" data-c="${c}" aria-label="Colour"></button>`).join('')}
+    <button class="rm" data-rm="${i}" aria-label="Remove ${esc(p.name)}">✕</button></div>`).join('') || '<p class="muted">No one yet.</p>';
+}
+$('#staffList').addEventListener('click', (e) => {
+  const sw = e.target.closest('[data-c]');
+  if (sw) { staffDraft[sw.dataset.i].colour = sw.dataset.c; renderStaff(); return; }
+  const rm = e.target.closest('[data-rm]');
+  if (rm) { staffDraft.splice(Number(rm.dataset.rm), 1); renderStaff(); }
+});
+$('#addStaff').onclick = () => {
+  const name = $('#newStaff').value.trim(); if (!name) return;
+  const used = new Set(staffDraft.map((p) => p.colour));
+  staffDraft.push({ name, colour: COLOURS.find((c) => !used.has(c)) || COLOURS[staffDraft.length % COLOURS.length] });
+  $('#newStaff').value = ''; renderStaff();
+};
+$('#newStaff').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#addStaff').click(); });
 
 // ---------- Start ----------
 Promise.all([loadMenu(), loadScreens()]).catch(() => {}).finally(render);

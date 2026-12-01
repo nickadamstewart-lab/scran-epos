@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { openDb, importMenu, getMenu, createOrder, setOrderStatus } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens } from '../server/kds.js';
+import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens, setStaff, getShift, setShift, claimOrder } from '../server/kds.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); initKds(db); return db; }
@@ -100,4 +100,32 @@ test('screen assignments can be changed and are checked', () => {
   assert.equal(saved.assign['Hot Drinks'], undefined); // default screen isn't stored
   assert.throws(() => setScreens(db, { ...cfg, assign: { Desserts: 'bar' } }), /Unknown screen/);
   assert.throws(() => setScreens(db, { screens: [] }), /at least one/);
+});
+
+test('staff, shifts and claiming tickets', () => {
+  const db = fresh();
+  const staff = setStaff(db, [{ name: 'Brendan' }, { name: 'Sarah', colour: '#d6457a' }]);
+  assert.deepEqual(staff.map((p) => p.id), ['brendan', 'sarah']);
+  assert.equal(staff[1].colour, '#d6457a');
+  assert.ok(/^#/.test(staff[0].colour));
+  assert.throws(() => setStaff(db, [{ name: ' ' }]), /needs a name/);
+
+  assert.deepEqual(getShift(db), {});
+  setShift(db, 'kitchen', ['brendan']);
+  assert.deepEqual(setShift(db, 'foh', ['sarah']), { kitchen: ['brendan'], foh: ['sarah'] });
+  assert.throws(() => setShift(db, 'kitchen', ['nobody']), /Unknown staff/);
+  assert.throws(() => setShift(db, 'bar', []), /Unknown screen/);
+
+  const o = twoStation(db);
+  let r = claimOrder(db, o.id, 'kitchen', 'brendan');
+  assert.equal(r.order.status, 'preparing'); assert.equal(r.statusChanged, true);
+  assert.deepEqual(r.order.claims, { kitchen: 'brendan' });
+  r = claimOrder(db, o.id, 'foh', 'sarah');
+  assert.deepEqual(r.order.claims, { kitchen: 'brendan', foh: 'sarah' });
+  r = claimOrder(db, o.id, 'kitchen', 'sarah'); // hand it over
+  assert.equal(r.order.claims.kitchen, 'sarah');
+  r = claimOrder(db, o.id, 'kitchen', null);
+  assert.deepEqual(r.order.claims, { foh: 'sarah' });
+  assert.deepEqual(kdsOrders(db)[0].claims, { foh: 'sarah' });
+  assert.throws(() => claimOrder(db, o.id, 'kitchen', 'nobody'), /Unknown staff/);
 });
