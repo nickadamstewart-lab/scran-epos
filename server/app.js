@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, popularItems, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, popularItems, customerInsight, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -128,7 +128,10 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     let order = o;
     if (checkout.status === 'completed') {
       if (checkout.amount_pence != null && checkout.amount_pence > o.total_pence) throw new Error('Card amount is more than the order total');
-      const r = markCardPaid(db, o.id, checkout.payment_id, new Date(), checkout.amount_pence ?? null);
+      // Which card paid (Square's card fingerprint), so we can recognise returning customers
+      const card = o.payments.some((p) => p.card_payment_id === checkout.payment_id) ? null
+        : await reader.cardOf?.(checkout.payment_id).catch(() => null);
+      const r = markCardPaid(db, o.id, checkout.payment_id, new Date(), checkout.amount_pence ?? null, card);
       order = r.order;
       if (r.changed) broadcast('order.created', order);
     }
@@ -142,13 +145,14 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
   });
 
   // Result handed back by the Square Point of Sale app (see public/square-callback.html)
-  app.post('/api/orders/:id/square-app', (req, res) => {
+  app.post('/api/orders/:id/square-app', async (req, res) => {
     if (reader.mode !== 'square_app') throw new OrderError('Square app payments are not switched on');
     const o = pendingOrder(Number(req.params.id));
     const { status, transaction_id, client_transaction_id, error_code, amount_pence } = req.body || {};
     if (status !== 'ok') return res.json({ paid: false, error_code: error_code || 'unknown', order: o });
     const amount = amount_pence == null || amount_pence === '' ? null : Number(amount_pence);
-    const r = markCardPaid(db, o.id, transaction_id || client_transaction_id || 'square-app', new Date(), amount);
+    const card = transaction_id ? await reader.cardOf?.(transaction_id).catch(() => null) : null;
+    const r = markCardPaid(db, o.id, transaction_id || client_transaction_id || 'square-app', new Date(), amount, card);
     broadcast(r.changed ? 'order.created' : 'order.updated', r.order);
     res.json({ paid: true, order: r.order });
   });
@@ -192,6 +196,13 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
 
   // Most ordered items, for the till's Popular tab
   app.get('/api/popular', (req, res) => res.json(popularItems(db, { days: Number(req.query.days) || 28, limit: req.query.limit })));
+
+  // After payment: first visit or returning, last visit, their usual
+  app.get('/api/orders/:id/customer', (req, res) => {
+    const r = customerInsight(db, Number(req.params.id));
+    if (!r) return res.status(404).json({ error: 'Not found' });
+    res.json(r);
+  });
 
   // End-of-day takings
   app.get('/api/reports/day', (req, res) => res.json(dayReport(db, req.query.day || londonDay())));

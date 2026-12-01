@@ -120,6 +120,9 @@ CREATE TABLE IF NOT EXISTS order_payments (
   amount_pence INTEGER NOT NULL,
   cash_tendered_pence INTEGER,
   card_payment_id TEXT,
+  card_fingerprint TEXT,              -- Square's id for the card (same card = same fingerprint); never the card number
+  card_brand TEXT,
+  card_last4 TEXT,
   taken_by TEXT,
   at TEXT NOT NULL
 );
@@ -178,6 +181,9 @@ export function openDb(file) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id)');
+  const payCols = db.prepare('PRAGMA table_info(order_payments)').all().map((c) => c.name);
+  for (const col of ['card_fingerprint', 'card_brand', 'card_last4']) if (!payCols.includes(col)) db.exec(`ALTER TABLE order_payments ADD COLUMN ${col} TEXT`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_payments_card ON order_payments(card_fingerprint)');
   if (db.prepare('SELECT COUNT(*) AS n FROM floor_tables').get().n === 0) setTables(db, DEFAULT_TABLES);
   return db;
 }
@@ -400,7 +406,8 @@ export function getOrder(db, id) {
   if (!o) return null;
   const lines = db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY id').all(id);
   const mods = db.prepare(`SELECT m.* FROM order_line_modifiers m JOIN order_lines l ON l.id = m.line_id WHERE l.order_id = ? ORDER BY m.id`).all(id);
-  const payments = db.prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY id').all(id).map((p) => ({ ...p }));
+  // The card fingerprint stays on the server: screens only get the brand and last 4 digits
+  const payments = db.prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY id').all(id).map(({ card_fingerprint, ...p }) => ({ ...p }));
   const paid = payments.reduce((t, p) => t + p.amount_pence, 0);
   return {
     ...o,
@@ -444,7 +451,7 @@ export function setCardCheckout(db, id, checkoutId) {
  * Take one payment against an order that is waiting to be paid (card reader, split bill).
  * When the order is fully paid it is released to the kitchen. Returns { order, released }.
  */
-export function recordPayment(db, id, { method, amount_pence, cash_tendered_pence, card_payment_id, taken_by } = {}, now = new Date()) {
+export function recordPayment(db, id, { method, amount_pence, cash_tendered_pence, card_payment_id, taken_by, card } = {}, now = new Date()) {
   if (!['cash', 'card'].includes(method)) throw new OrderError('Payment must be cash or card');
   return tx(db, () => {
     const o = getOrder(db, id);
@@ -456,8 +463,17 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
     if (amount > o.remaining_pence) throw new OrderError(`Only ${(o.remaining_pence / 100).toFixed(2)} is left to pay`);
     if (method === 'cash' && cash_tendered_pence != null && cash_tendered_pence < amount) throw new OrderError('Cash tendered is less than the total');
     const ts = now.toISOString();
-    db.prepare(`INSERT INTO order_payments (order_id, method, amount_pence, cash_tendered_pence, card_payment_id, taken_by, at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, method, amount, method === 'cash' ? (cash_tendered_pence ?? null) : null, card_payment_id ?? null, taken_by ?? null, ts);
+    const fp = method === 'card' && card?.fingerprint ? String(card.fingerprint) : null;
+    db.prepare(`INSERT INTO order_payments (order_id, method, amount_pence, cash_tendered_pence, card_payment_id, card_fingerprint, card_brand, card_last4, taken_by, at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, method, amount, method === 'cash' ? (cash_tendered_pence ?? null) : null, card_payment_id ?? null,
+        fp, fp ? (card.brand ?? null) : null, fp ? (card.last4 ?? null) : null, taken_by ?? null, ts);
+    if (fp && o.customer_id == null) {
+      // A card we've seen on a loyalty member's order before: put this order on their loyalty too
+      const owners = db.prepare(`SELECT DISTINCT o.customer_id FROM order_payments p JOIN orders o ON o.id = p.order_id
+        WHERE p.card_fingerprint = ? AND o.customer_id IS NOT NULL AND o.status != 'cancelled'`).all(fp);
+      if (owners.length === 1) db.prepare('UPDATE orders SET customer_id = ? WHERE id = ?').run(owners[0].customer_id, id);
+    }
     if (amount < o.remaining_pence) {
       db.prepare('UPDATE orders SET updated_at = ? WHERE id = ?').run(ts, id);
       return { order: getOrder(db, id), released: false };
@@ -474,10 +490,10 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
 }
 
 /** Card approved on the reader. amount defaults to whatever is left to pay. */
-export function markCardPaid(db, id, paymentId, now = new Date(), amountPence = null) {
+export function markCardPaid(db, id, paymentId, now = new Date(), amountPence = null, card = null) {
   const o = getOrder(db, id);
   if (o && o.status !== 'pending_payment') return { order: o, changed: false };
-  const r = recordPayment(db, id, { method: 'card', amount_pence: amountPence, card_payment_id: paymentId || `card-${Date.now()}` }, now);
+  const r = recordPayment(db, id, { method: 'card', amount_pence: amountPence, card_payment_id: paymentId || `card-${Date.now()}`, card }, now);
   return { order: r.order, changed: r.released };
 }
 
@@ -634,6 +650,45 @@ function orderLoyalty(db, o) {
   const per = LOYALTY.spend_per_sausage_pence;
   return { customer_id: c.id, name: c.name, sausages: c.sausages, to_next_pence: c.to_next_pence, reward_ready: c.reward_ready,
     earned: counts ? Math.floor((before + o.total_pence) / per) - Math.floor(before / per) : 0, used: o.loyalty_sausages_used };
+}
+
+// ---------- Who is this customer? ----------
+
+/**
+ * Shown after payment: first visit or returning, last visit, how often, their usual.
+ * Recognised by the loyalty member on the order and/or the card's fingerprint (Square gives the same
+ * fingerprint every time the same card is used; we never see or store the card number).
+ */
+export function customerInsight(db, id) {
+  const o = getOrder(db, id);
+  if (!o) return null;
+  const cards = db.prepare('SELECT * FROM order_payments WHERE order_id = ? AND card_fingerprint IS NOT NULL ORDER BY id').all(o.id);
+  const fps = [...new Set(cards.map((p) => p.card_fingerprint))];
+  const card = cards[0] ? { brand: cards[0].card_brand, last4: cards[0].card_last4 } : null;
+  const member = o.customer_id != null ? getCustomer(db, o.customer_id) : null;
+  if (!member && !fps.length) return { known: false, paid_by: o.payments.some((p) => p.method === 'card') ? 'card' : (o.payments[0]?.method || o.payment_method) };
+  const conds = []; const args = [];
+  if (member) { conds.push('o.customer_id = ?'); args.push(member.id); }
+  if (fps.length) { conds.push(`o.id IN (SELECT order_id FROM order_payments WHERE card_fingerprint IN (${fps.map(() => '?').join(',')}))`); args.push(...fps); }
+  const past = db.prepare(`SELECT o.id, o.created_at, o.total_pence FROM orders o
+    WHERE o.id != ? AND o.created_at <= ? AND o.status NOT IN ('cancelled', 'pending_payment') AND (${conds.join(' OR ')})
+    ORDER BY o.created_at DESC`).all(o.id, o.created_at, ...args);
+  const ids = [o.id, ...past.map((p) => p.id)];
+  const fav = db.prepare(`SELECT name, SUM(quantity) AS n FROM order_lines WHERE item_id IS NOT NULL AND order_id IN (${ids.map(() => '?').join(',')})
+    GROUP BY item_id ORDER BY n DESC, MAX(id) DESC LIMIT 1`).get(...ids);
+  const since30 = new Date(new Date(o.created_at).getTime() - 30 * 86400000).toISOString();
+  return {
+    known: true,
+    recognised_by: member && fps.length ? 'loyalty and card' : member ? 'loyalty' : 'card',
+    first_visit: past.length === 0,
+    visits: past.length + 1,
+    visits_last_30_days: past.filter((p) => p.created_at >= since30).length + 1,
+    last_visit_at: past[0]?.created_at ?? null,
+    spent_pence: past.reduce((t, p) => t + p.total_pence, 0) + o.total_pence,
+    usual: past.length && fav ? fav.name : null,
+    card,
+    member: member ? { id: member.id, name: member.name, sausages: member.sausages, reward_ready: member.reward_ready } : null,
+  };
 }
 
 // ---------- Most popular ----------

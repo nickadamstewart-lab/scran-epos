@@ -396,7 +396,43 @@ function showDone(order) {
   const l = order.loyalty;
   const loyal = !l ? '' : ` · ${order.loyalty_reward_pence ? `${gbp(order.loyalty_reward_pence)} loyalty reward used · ` : ''}${l.earned ? `+${l.earned} sausage${l.earned > 1 ? 's' : ''}, ` : ''}${l.name.split(' ')[0]} has ${l.sausages} of ${state.loyalty.sausages_for_reward}`;
   $('#doneDetail').textContent = `${by ? 'Taken by ' + by.name + ' · ' : ''}${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}${loyal}`;
+  $('#doneCustomer').hidden = true;
   $('#doneDialog').showModal();
+  showCustomer(order).catch(() => {});
+}
+// Who is this? First visit or returning, from their loyalty membership and/or the card they paid with
+const BRAND = { VISA: 'Visa', MASTERCARD: 'Mastercard', AMERICAN_EXPRESS: 'Amex', MAESTRO: 'Maestro', DISCOVER: 'Discover', JCB: 'JCB' };
+function daysAgo(iso) {
+  const day = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+  const n = Math.round((new Date(day(new Date())) - new Date(day(iso))) / 86400000);
+  return n <= 0 ? 'earlier today' : n === 1 ? 'yesterday' : `${n} days ago`;
+}
+const ordinal = (n) => { const sfx = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (sfx[(v - 20) % 10] || sfx[v] || sfx[0]); };
+async function showCustomer(order) {
+  const i = await api(`/api/orders/${order.id}/customer`);
+  if ($('#doneNumber').textContent !== String(order.number)) return; // moved on already
+  const el = $('#doneCustomer');
+  if (!i.known) {
+    if (!['cash', 'card'].includes(i.paid_by)) return;
+    el.className = 'cust-card unknown';
+    el.innerHTML = i.paid_by === 'cash' ? 'Paid cash, so we can’t tell if they’ve been before. Use Loyalty search to start their history.'
+      : 'Card taken on a standalone machine, so we can’t recognise the card.';
+    el.hidden = false; return;
+  }
+  const card = i.card ? `${BRAND[i.card.brand] || esc(i.card.brand || 'Card')} •••• ${esc(i.card.last4 || '')}` : '';
+  const facts = i.first_visit ? [] : [
+    `${ordinal(i.visits)} visit`,
+    `last here ${new Date(i.last_visit_at).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/London' })} (${daysAgo(i.last_visit_at)})`,
+    i.visits_last_30_days > 1 ? `${i.visits_last_30_days} visits in the last 30 days` : null,
+    i.usual ? `usually has ${esc(i.usual)}` : null,
+    `${gbp(i.spent_pence)} spent in total`,
+  ].filter(Boolean);
+  el.className = `cust-card ${i.first_visit ? 'first' : 'back'}`;
+  el.innerHTML = `<div class="cust-head"><span class="badge">${i.first_visit ? 'First visit' : 'Welcome back'}</span>`
+    + `${i.member ? `<b>${esc(i.member.name)}</b> <span class="sausages">${sausages(i.member.sausages)}</span>` : ''}<span class="card-id">${card}</span></div>`
+    + (facts.length ? `<p>${facts.join(' · ')}</p>` : '')
+    + (!i.member ? '<p class="hint">Not on loyalty yet. Ask if they’d like to join next time.</p>' : '');
+  el.hidden = false;
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
 

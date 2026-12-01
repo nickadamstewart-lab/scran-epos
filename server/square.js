@@ -18,18 +18,51 @@ export function createCardReader(env = process.env, fetchImpl = globalThis.fetch
   if (env.SQUARE_MODE === 'simulate') return simulatedReader(Number(env.SIMULATE_DELAY_MS ?? 4000));
   if (env.SQUARE_MODE === 'square_app') {
     if (!env.SQUARE_APPLICATION_ID) throw new Error('SQUARE_MODE=square_app needs SQUARE_APPLICATION_ID');
-    return { mode: 'square_app', applicationId: env.SQUARE_APPLICATION_ID };
+    const app = { mode: 'square_app', applicationId: env.SQUARE_APPLICATION_ID };
+    // Optional: with an access token we can look up which card paid, to recognise returning customers
+    if (env.SQUARE_ACCESS_TOKEN) {
+      const api = squareApi({ token: env.SQUARE_ACCESS_TOKEN, version: env.SQUARE_VERSION, base: baseUrl(env), fetchImpl });
+      // The Point of Sale app returns a transaction id, which is the Square order id; its card tender has the card
+      app.cardOf = async (transactionId) => {
+        const { order } = await api('GET', `/v2/orders/${encodeURIComponent(transactionId)}`);
+        const tender = order?.tenders?.find((t) => t.card_details?.card);
+        return tender ? cardFrom(tender.card_details.card) : null;
+      };
+    }
+    return app;
   }
   if (env.SQUARE_ACCESS_TOKEN && env.SQUARE_DEVICE_ID) {
     return squareTerminal({
       token: env.SQUARE_ACCESS_TOKEN,
       deviceId: env.SQUARE_DEVICE_ID,
       version: env.SQUARE_VERSION, // optional; Square uses the app's default API version if unset
-      base: env.SQUARE_ENVIRONMENT === 'production' ? 'https://connect.squareup.com' : 'https://connect.squareupsandbox.com',
+      base: baseUrl(env),
       fetchImpl,
     });
   }
   return { mode: 'manual' };
+}
+
+const baseUrl = (env) => (env.SQUARE_ENVIRONMENT === 'production' ? 'https://connect.squareup.com' : 'https://connect.squareupsandbox.com');
+// Square's card object → what we keep. fingerprint is the same every time the same card is used.
+const cardFrom = (c) => (c?.fingerprint ? { fingerprint: c.fingerprint, brand: c.card_brand ?? null, last4: c.last_4 ?? null } : null);
+
+function squareApi({ token, base, fetchImpl, version }) {
+  return async function call(method, path, body) {
+    const res = await fetchImpl(base + path, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(version ? { 'Square-Version': version } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = json.errors?.map((e) => e.detail || e.code).join('; ') || `HTTP ${res.status}`;
+      const err = new Error(`Square: ${detail}`);
+      err.status = 502;
+      throw err;
+    }
+    return json;
+  };
 }
 
 // Normalised checkout: { id, status: 'pending' | 'in_progress' | 'completed' | 'cancelled', payment_id?, reason? }
@@ -45,23 +78,15 @@ function normalise(c) {
 }
 
 export function squareTerminal({ token, deviceId, base, fetchImpl, version }) {
-  async function call(method, path, body) {
-    const res = await fetchImpl(base + path, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(version ? { 'Square-Version': version } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const detail = json.errors?.map((e) => e.detail || e.code).join('; ') || `HTTP ${res.status}`;
-      const err = new Error(`Square: ${detail}`);
-      err.status = 502;
-      throw err;
-    }
-    return json;
-  }
+  const call = squareApi({ token, base, fetchImpl, version });
   return {
     mode: 'terminal',
+    // Which card paid: GET /v2/payments/{id} → card_details.card (fingerprint, brand, last 4)
+    async cardOf(paymentId) {
+      if (!paymentId) return null;
+      const { payment } = await call('GET', `/v2/payments/${encodeURIComponent(paymentId)}`);
+      return cardFrom(payment?.card_details?.card);
+    },
     async start(order) {
       const { checkout } = await call('POST', '/v2/terminals/checkouts', {
         idempotency_key: randomUUID(),
@@ -85,12 +110,23 @@ export function squareTerminal({ token, deviceId, base, fetchImpl, version }) {
   };
 }
 
+// Three pretend cards, so the demo shows returning customers
+export const DEMO_CARDS = [
+  { fingerprint: 'sq-0-demo-visa', brand: 'VISA', last4: '4242' },
+  { fingerprint: 'sq-0-demo-mc', brand: 'MASTERCARD', last4: '5100' },
+  { fingerprint: 'sq-0-demo-amex', brand: 'AMERICAN_EXPRESS', last4: '0005' },
+];
 export function simulatedReader(delayMs) {
   const checkouts = new Map();
   return {
     mode: 'simulate',
+    async cardOf(paymentId) {
+      const c = [...checkouts.values()].find((x) => `simpay_${x.id.slice(4, 12)}` === paymentId);
+      return c ? c.card : null;
+    },
     async start(order) {
-      const c = { id: `sim_${randomUUID()}`, startedAt: Date.now(), amount_pence: order.total_pence, cancelled: false };
+      const c = { id: `sim_${randomUUID()}`, startedAt: Date.now(), amount_pence: order.total_pence, cancelled: false,
+        card: DEMO_CARDS[Math.floor(Math.random() * DEMO_CARDS.length)] };
       checkouts.set(c.id, c);
       return this.get(c.id);
     },

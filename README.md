@@ -122,6 +122,19 @@ The server always re-prices orders from the menu and checks option rules, so the
 - Balances are worked out from orders, so they never drift: voided orders take back their sausages, and voiding or comping an order that used the reward gives the 5 sausages back. Unpaid, pay-later and split bills still being paid don't earn sausages yet.
 - API: `GET /api/customers?q=`, `POST /api/customers`, `GET/PATCH /api/customers/:id`. Orders take `customer_id` and `use_loyalty_reward`, and return `loyalty` (balance, earned, used) and `loyalty_reward_pence`.
 
+## Who's this customer? (after payment)
+
+When an order is paid, the done screen shows a customer card. It says **First visit** or **Welcome back**, then the visit number, their last visit, visits in the last 30 days, their usual order and their total spend.
+
+- **Card payments** are recognised by Square's **card fingerprint**. This is an id Square gives a card that stays the same every time that card is used. It's how Square recognises returning customers too. We never see or store the card number, only the fingerprint, brand and last 4 digits, and the fingerprint never leaves the server.
+  - Terminal mode reads it from `GET /v2/payments/{id}`.
+  - Square app mode reads it from `GET /v2/orders/{transaction_id}`, and only if `SQUARE_ACCESS_TOKEN` is also set.
+  - Simulate mode picks one of three pretend cards.
+- **Loyalty members** are recognised by their membership, whatever way they pay.
+- If a card has been used before on a loyalty member's order, a later payment with that card is put on their loyalty automatically, so they earn sausages without staff searching.
+- Cash with no loyalty member can't be recognised, and the card says so.
+- API: `GET /api/orders/:id/customer`.
+
 ## Popular tab
 
 The first tab on the till, "★ Popular", lists the most ordered items from the last 4 weeks, highest first, counted by quantity (`GET /api/popular`). Voided and unpaid orders and custom items don't count. It updates by itself after each order, and the till opens on it once at least 4 items have history.

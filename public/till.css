@@ -225,3 +225,13 @@ dialog.floor { width: min(1100px, 97vw); }
 [hidden] { display: none !important; }
 input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
 .member-row .reward { padding: 6px 10px; background: var(--panel); border-radius: 10px; }
+
+/* Customer card on the order-done screen */
+.cust-card { margin: 4px auto 18px; max-width: 560px; text-align: left; padding: 14px 16px; border-radius: 12px; background: var(--panel2); border-left: 5px solid var(--accent); }
+.cust-card p { margin: 8px 0 0; color: var(--text); }
+.cust-card .hint { color: var(--muted); font-size: 15px; }
+.cust-card.unknown { border-left-color: var(--line); color: var(--muted); font-size: 15px; }
+.cust-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cust-head .card-id { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cust-card .badge { background: var(--accent); color: #fff; font-weight: 800; border-radius: 999px; padding: 4px 12px; font-size: 14px; text-transform: uppercase; letter-spacing: .5px; }
+.cust-card.back .badge { background: #2f7d4f; }

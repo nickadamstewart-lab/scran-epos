@@ -28,6 +28,26 @@ const shim = `
     orders.filter(x => x.group_id === g).forEach(x => setTimeout(() => emit('order.updated', x)));
   };
   let pid = 0;
+  // Pretend cards so the preview shows returning customers (the real reader gives Square's card fingerprint)
+  const DEMO_CARDS = [{ fingerprint: 'visa', brand: 'VISA', last4: '4242' }, { fingerprint: 'mc', brand: 'MASTERCARD', last4: '5100' }, { fingerprint: 'amex', brand: 'AMERICAN_EXPRESS', last4: '0005' }];
+  const fingerprints = new Map(); // payment id → card fingerprint (kept off the order, like the server)
+  const insight = (o) => {
+    const fps = new Set(o.payments.map(p => fingerprints.get(p.id)).filter(Boolean));
+    const cardPay = o.payments.find(p => fingerprints.get(p.id));
+    const m = o.customer_id != null ? member(o.customer_id) : null;
+    if (!m && !fps.size) return { known: false, paid_by: o.payments.some(p => p.method === 'card') ? 'card' : (o.payments[0]?.method || o.payment_method) };
+    const past = orders.filter(x => x.id !== o.id && x.created_at <= o.created_at && !['cancelled', 'pending_payment'].includes(x.status)
+      && ((m && x.customer_id === m.id) || x.payments.some(p => fps.has(fingerprints.get(p.id))))).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const qty = new Map();
+    for (const x of [o, ...past]) for (const l of x.lines) if (l.item_id) qty.set(l.name, (qty.get(l.name) || 0) + l.quantity);
+    const since30 = new Date(Date.now() - 30 * 86400000).toISOString();
+    return { known: true, recognised_by: m && fps.size ? 'loyalty and card' : m ? 'loyalty' : 'card', first_visit: !past.length, visits: past.length + 1,
+      visits_last_30_days: past.filter(x => x.created_at >= since30).length + 1, last_visit_at: past[0]?.created_at ?? null,
+      spent_pence: past.reduce((t, x) => t + x.total_pence, 0) + o.total_pence,
+      usual: past.length ? [...qty].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null : null,
+      card: cardPay ? { brand: cardPay.card_brand, last4: cardPay.card_last4 } : null,
+      member: m ? { id: m.id, name: m.name, sausages: m.sausages, reward_ready: m.reward_ready } : null };
+  };
   // Loyalty: 1 sausage per £10 spent, 5 sausages = £5 off (balances worked out from orders, like the server)
   const LOYALTY = { spend_per_sausage_pence: 1000, sausages_for_reward: 5, reward_pence: 500 };
   const customers = [];
@@ -56,7 +76,16 @@ const shim = `
     const amt = amount == null ? o.remaining_pence : Number(amount);
     if (!(amt > 0)) throw new Error('Enter an amount to pay');
     if (amt > o.remaining_pence) throw new Error('Only ' + (o.remaining_pence / 100).toFixed(2) + ' is left to pay');
-    o.payments.push({ id: ++pid, method, amount_pence: amt, cash_tendered_pence: extra.cash ?? null, taken_by: extra.by ?? null, at: new Date().toISOString() });
+    const card = method === 'card' ? extra.card : null;
+    o.payments.push({ id: ++pid, method, amount_pence: amt, cash_tendered_pence: extra.cash ?? null, taken_by: extra.by ?? null, at: new Date().toISOString(),
+      card_brand: card?.brand ?? null, card_last4: card?.last4 ?? null });
+    if (card) {
+      fingerprints.set(o.payments[o.payments.length - 1].id, card.fingerprint);
+      if (o.customer_id == null) {
+        const owners = new Set(orders.filter(x => x.customer_id != null && x.status !== 'cancelled' && x.payments.some(p => fingerprints.get(p.id) === card.fingerprint)).map(x => x.customer_id));
+        if (owners.size === 1) o.customer_id = [...owners][0];
+      }
+    }
     refresh(o);
     if (o.remaining_pence > 0) { setTimeout(() => emit('order.updated', o)); return false; }
     const methods = new Set(o.payments.map(p => p.method));
@@ -67,7 +96,7 @@ const shim = `
     const c = checkouts.get(o.card_checkout_id);
     if (c.cancelled) return { id: c.id, status: 'cancelled', reason: 'SELLER_CANCELED' };
     const done = Date.now() - c.at >= 4000;
-    if (done && !c.paid && o.status === 'pending_payment') { c.paid = true; pay(o, 'card', c.amount); }
+    if (done && !c.paid && o.status === 'pending_payment') { c.paid = true; pay(o, 'card', c.amount, { card: c.card }); }
     return { id: c.id, status: done ? 'completed' : 'in_progress', payment_id: done ? 'demo' : null, amount_pence: c.amount };
   };
   const dayReport = () => {
@@ -127,6 +156,7 @@ const shim = `
     }
     if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && method === 'PATCH') { items.get(Number(m[1])).sold_out = !!body.sold_out; return json(MENU); }
     if (url.startsWith('/api/reports/day')) return json(dayReport());
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/customer$/))) return json(insight(orders.find(x => x.id === Number(m[1]))));
     if (url.startsWith('/api/popular')) {
       const counts = new Map();
       for (const o of orders) if (o.status !== 'cancelled' && o.status !== 'pending_payment') for (const l of o.lines) if (l.item_id) counts.set(l.item_id, (counts.get(l.item_id) || 0) + l.quantity);
@@ -148,7 +178,7 @@ const shim = `
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(card|card\\/cancel|cash)$/))) {
       const o = orders.find(x => x.id === Number(m[1]));
-      if (m[2] === 'card' && method === 'POST') { const id = 'sim' + Math.random(); checkouts.set(id, { id, at: Date.now(), amount: body?.amount_pence ?? o.remaining_pence }); o.card_checkout_id = id; return json({ checkout: cardState(o), order: o }); }
+      if (m[2] === 'card' && method === 'POST') { const id = 'sim' + Math.random(); checkouts.set(id, { id, at: Date.now(), amount: body?.amount_pence ?? o.remaining_pence, card: DEMO_CARDS[Math.floor(Math.random() * DEMO_CARDS.length)] }); o.card_checkout_id = id; return json({ checkout: cardState(o), order: o }); }
       if (m[2] === 'card') return json({ checkout: cardState(o), order: o });
       if (m[2] === 'card/cancel') { const c = checkouts.get(o.card_checkout_id); if (Date.now() - c.at < 4000) c.cancelled = true; return json({ checkout: cardState(o), order: o }); }
       if (m[2] === 'cash') { pay(o, 'cash', null, { cash: body.cash_tendered_pence }); return json(o); }
