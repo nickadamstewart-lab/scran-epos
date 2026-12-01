@@ -19,7 +19,7 @@ button:disabled { opacity: .4; cursor: default; }
 .brand .word { height: 22px; }
 .brand span { color: var(--muted); font-size: 15px; margin-left: 2px; }
 .stations { display: flex; gap: 8px; flex: 1; justify-content: center; }
-.stations button { background: var(--panel); padding: 10px 18px; font-weight: 700; text-transform: capitalize; }
+.stations button { background: var(--panel); padding: 10px 18px; font-weight: 700; }
 .stations button.on { background: var(--accent); color: var(--on-accent); }
 .stations .n { display: inline-block; min-width: 22px; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: rgba(255,255,255,.15); font-size: 14px; }
 .topbar-right { display: flex; gap: 12px; align-items: center; }
@@ -60,7 +60,6 @@ button:disabled { opacity: .4; cursor: default; }
 .t-line:active { background: var(--panel2); }
 .t-line .q { font-weight: 900; font-size: 19px; }
 .t-line .n { font-weight: 700; font-size: 18px; }
-.t-line .st { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; vertical-align: 2px; }
 .t-line .m { color: #cfcfcf; font-size: 15px; margin-top: 3px; }
 .t-line .m div::before { content: "– "; color: var(--muted); }
 .t-line .note { color: #ff8a7a; font-size: 15px; font-weight: 700; margin-top: 3px; }
@@ -109,3 +108,11 @@ code { background: var(--panel2); padding: 1px 6px; border-radius: 6px; }
 .pill { padding: 8px 14px; border-radius: 999px; font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; background: #2a1d3a; color: #d6b6ff; border: 2px solid #8a3fd1; }
 .pill.off { background: var(--panel2); color: var(--muted); border-color: var(--line); }
 .pill.confirm { background: #fff; color: #111; }
+
+dialog.sheet.wide { width: min(680px, 96vw); max-height: 92vh; overflow-y: auto; }
+dialog h3 { margin: 20px 0 4px; font-size: 16px; }
+.assign { display: grid; gap: 6px; margin-top: 10px; }
+.arow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.seg { display: flex; gap: 4px; background: var(--panel2); border-radius: 12px; padding: 4px; flex: none; }
+.seg button { background: transparent; padding: 10px 14px; border-radius: 9px; font-weight: 600; font-size: 14px; }
+.seg button.on { background: var(--accent); color: var(--on-accent); }

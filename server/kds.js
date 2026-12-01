@@ -9,7 +9,48 @@ export function initKds(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS kds_line_done (
     line_id INTEGER PRIMARY KEY REFERENCES order_lines(id),
     done_at TEXT NOT NULL
-  )`);
+  );
+  CREATE TABLE IF NOT EXISTS kds_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+}
+
+// ---------- Screens ----------
+// Each KDS unit shows one screen. Menu categories are assigned to a screen by name (names survive a
+// menu reload, ids don't). Any category not assigned, including new ones, goes to the default screen.
+export const DEFAULT_SCREENS = {
+  screens: [{ id: 'kitchen', name: 'Kitchen' }, { id: 'foh', name: 'Front of house' }],
+  default: 'kitchen',
+  assign: { 'Hot Drinks': 'foh', 'Cold Drinks': 'foh', 'Milkshakes': 'foh', 'Desserts': 'foh', 'Cookies': 'foh' },
+};
+
+export function getScreens(db) {
+  const row = db.prepare("SELECT value FROM kds_config WHERE key = 'screens'").get();
+  return row ? JSON.parse(row.value) : structuredClone(DEFAULT_SCREENS);
+}
+
+export function setScreens(db, input) {
+  const screens = (input?.screens || []).map((s) => ({ id: String(s.id || '').trim(), name: String(s.name || '').trim() }));
+  if (!screens.length) throw new OrderError('Add at least one screen');
+  const ids = new Set(screens.map((s) => s.id));
+  if (screens.some((s) => !/^[a-z0-9-]{1,30}$/.test(s.id) || !s.name) || ids.size !== screens.length) {
+    throw new OrderError('Each screen needs a name and a unique id (lower case letters, numbers and dashes)');
+  }
+  const def = ids.has(input.default) ? input.default : screens[0].id;
+  const assign = {};
+  for (const [cat, id] of Object.entries(input.assign || {})) {
+    if (!ids.has(id)) throw new OrderError(`Unknown screen ${id} for ${cat}`);
+    if (id !== def) assign[cat] = id;
+  }
+  const value = { screens, default: def, assign };
+  db.prepare("INSERT INTO kds_config (key, value) VALUES ('screens', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .run(JSON.stringify(value));
+  return value;
+}
+
+/** Adds each line's menu category name, so screens can filter by category. */
+function withCategory(db, order) {
+  const cats = new Map(db.prepare(`SELECT l.id, c.name FROM order_lines l JOIN items i ON i.id = l.item_id
+    JOIN categories c ON c.id = i.category_id WHERE l.order_id = ?`).all(order.id).map((r) => [r.id, r.name]));
+  return { ...order, lines: order.lines.map((l) => ({ ...l, category: cats.get(l.id) ?? null })) };
 }
 
 /** Adds `done` (true/false) to every line of an order. */
@@ -17,7 +58,7 @@ export function withDone(db, order) {
   if (!order) return order;
   const done = new Set(db.prepare(`SELECT d.line_id FROM kds_line_done d JOIN order_lines l ON l.id = d.line_id WHERE l.order_id = ?`)
     .all(order.id).map((r) => r.line_id));
-  return { ...order, lines: order.lines.map((l) => ({ ...l, done: done.has(l.id) })) };
+  return withCategory(db, { ...order, lines: order.lines.map((l) => ({ ...l, done: done.has(l.id) })) });
 }
 
 /** Open kitchen orders, oldest first. Includes yesterday's if still open (late-night shifts). */
@@ -71,6 +112,13 @@ export function mountKds(app, db, broadcast = () => {}) {
   initKds(db);
 
   app.get('/api/kds/orders', (_req, res) => res.json(kdsOrders(db)));
+  app.get('/api/kds/screens', (_req, res) => res.json(getScreens(db)));
+  // { screens: [{id, name}], default: screen id, assign: { 'Category name': screen id } }
+  app.put('/api/kds/screens', (req, res) => {
+    const screens = setScreens(db, req.body);
+    broadcast('kds.screens', screens);
+    res.json(screens);
+  });
   app.get('/api/kds/stats', (_req, res) => res.json(prepStats(db)));
 
   // { line_ids?: number[] (all items if left out), done: boolean }

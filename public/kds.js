@@ -8,12 +8,14 @@ const OPEN = ['new', 'preparing', 'ready'];
 const store = { get() { try { return JSON.parse(localStorage.getItem('scran.kds') || '{}'); } catch { return {}; } },
   set(v) { try { localStorage.setItem('scran.kds', JSON.stringify(v)); } catch { /* private mode */ } } };
 const saved = store.get();
-const urlStation = new URLSearchParams(location.search).get('station');
+const urlScreen = new URLSearchParams(location.search).get('screen');
 const state = {
   orders: new Map(),          // id -> order (lines carry .done)
-  stations: [],               // from the menu, e.g. kitchen, drinks, counter
-  station: urlStation || saved.station || 'all',
-  lockStation: !!urlStation,
+  config: { screens: [], default: null, assign: {} }, // which categories each KDS screen shows (server)
+  categories: [],             // menu category names, in menu order
+  catOfItem: new Map(),       // item id -> category name, for orders pushed straight from the till
+  screen: urlScreen || saved.screen || 'all',
+  lockScreen: !!urlScreen,
   warnMins: saved.warnMins ?? 6,
   lateMins: saved.lateMins ?? 12,
   soundOn: saved.soundOn ?? true,
@@ -23,7 +25,7 @@ const state = {
   confirmChip: null,
 };
 const save = () => store.set(({
-  station: state.lockStation ? saved.station : state.station,
+  screen: state.lockScreen ? saved.screen : state.screen,
   warnMins: state.warnMins, lateMins: state.lateMins, soundOn: state.soundOn, railOn: state.railOn,
 }));
 
@@ -44,13 +46,19 @@ async function loadOrders() {
   state.orders = new Map(list.map((o) => [o.id, o]));
   render();
 }
-async function loadStations() {
+async function loadMenu() {
   const menu = await api('/api/menu');
-  const found = new Set(menu.categories.flatMap((c) => c.items.map((i) => i.station)).filter(Boolean));
-  const order = ['kitchen', 'grill', 'fryer', 'drinks', 'counter'];
-  state.stations = [...found].sort((a, b) => ((order.indexOf(a) + 1) || 99) - ((order.indexOf(b) + 1) || 99) || a.localeCompare(b));
-  if (state.station !== 'all' && !state.stations.includes(state.station)) state.station = 'all';
-  renderStations();
+  state.categories = menu.categories.map((c) => c.name);
+  state.catOfItem = new Map(menu.categories.flatMap((c) => c.items.map((i) => [i.id, c.name])));
+  render();
+}
+async function loadScreens() {
+  setConfig(await api('/api/kds/screens'));
+}
+function setConfig(config) {
+  state.config = config;
+  if (state.screen !== 'all' && !config.screens.some((s) => s.id === state.screen)) state.screen = 'all';
+  render();
 }
 async function loadStats() {
   try {
@@ -64,13 +72,14 @@ const fmtMins = (m) => (m < 1 ? `${Math.round(m * 60)}s` : `${Math.round(m)}m`);
 let lastMsg = 0;
 function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  ws.onopen = () => { $('#conn').classList.add('on'); loadOrders().catch(() => {}); loadStats(); loadSettings(); };
+  ws.onopen = () => { $('#conn').classList.add('on'); loadOrders().catch(() => {}); loadScreens().catch(() => {}); loadStats(); loadSettings(); };
   ws.onclose = () => { $('#conn').classList.remove('on'); setTimeout(connect, 2000); };
   ws.onmessage = (e) => {
     lastMsg = Date.now();
     const { type, data } = JSON.parse(e.data);
     if (type === 'settings.updated') { renderDelivery(data); return; }
-    if (type === 'menu.updated') { state.stations = []; loadStations().catch(() => {}); return; }
+    if (type === 'menu.updated') { loadMenu().catch(() => {}); return; }
+    if (type === 'kds.screens') { setConfig(data); return; }
     if (type === 'order.created' || type === 'order.updated' || type === 'kds.lines') upsert(data, type);
   };
 }
@@ -97,12 +106,17 @@ function upsert(order, type) {
 }
 
 // ---------- Which items does this screen see? ----------
-// Items with no station show on every screen, so nothing is ever missed.
-const onStation = (line, st = state.station) => st === 'all' || !line.station || line.station === st;
-const visibleLines = (o, st) => o.lines.filter((l) => onStation(l, st));
+// Each item goes to the screen its menu category is assigned to; anything unassigned goes to the default screen.
+const screenOf = (line) => {
+  const cat = line.category ?? state.catOfItem.get(line.item_id);
+  return state.config.assign[cat] || state.config.default;
+};
+const screenName = (id) => state.config.screens.find((s) => s.id === id)?.name || id;
+const onScreen = (line, sc = state.screen) => sc === 'all' || !state.config.default || screenOf(line) === sc;
+const visibleLines = (o, sc) => o.lines.filter((l) => onScreen(l, sc));
 const since = (o) => Date.parse(o.paid_at || o.created_at);
 
-function ticketsFor(st = state.station) {
+function ticketsFor(st = state.screen) {
   return [...state.orders.values()]
     .filter((o) => o.status === 'new' || o.status === 'preparing')
     .filter((o) => { const v = visibleLines(o, st); return v.length && (st === 'all' || v.some((l) => !l.done)); })
@@ -110,10 +124,10 @@ function ticketsFor(st = state.station) {
 }
 
 // ---------- Render ----------
-function renderStations() {
-  const tabs = ['all', ...state.stations];
+function renderScreens() {
+  const tabs = [...state.config.screens, { id: 'all', name: 'All' }];
   $('#stations').innerHTML = tabs.map((s) =>
-    `<button data-st="${esc(s)}" class="${s === state.station ? 'on' : ''}">${s === 'all' ? 'All' : esc(s)}<span class="n">${ticketsFor(s).length}</span></button>`).join('');
+    `<button data-st="${esc(s.id)}" class="${s.id === state.screen ? 'on' : ''}">${esc(s.name)}<span class="n">${ticketsFor(s.id).length}</span></button>`).join('');
 }
 
 function elapsed(o) {
@@ -125,9 +139,9 @@ const lateness = (mins) => (mins >= state.lateMins ? 'late' : mins >= state.warn
 
 function ticketHtml(o) {
   const lines = visibleLines(o);
-  const others = o.lines.filter((l) => !onStation(l));
+  const others = o.lines.filter((l) => !onScreen(l));
   const otherCounts = {};
-  for (const l of others) otherCounts[l.station] = (otherCounts[l.station] || 0) + l.quantity;
+  for (const l of others) { const n = screenName(screenOf(l)); otherCounts[n] = (otherCounts[n] || 0) + l.quantity; }
   const e = elapsed(o);
   const info = [
     o.table_ref && `Table ${esc(o.table_ref)}`,
@@ -135,8 +149,7 @@ function ticketHtml(o) {
     o.customer_phone && `☎ ${esc(o.customer_phone)}`,
     o.due_at && `Due ${esc(new Date(o.due_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }))}`,
   ].filter(Boolean);
-  const allMine = state.station === 'all';
-  const left = lines.filter((l) => !l.done).length;
+  const allMine = state.screen === 'all';
   return `<article class="ticket ${lateness(e.mins)} ${state.fresh.has(o.id) ? 'fresh' : ''}" data-o="${o.id}">
     <div class="t-head">
       <span class="t-num">${o.number}</span>
@@ -150,20 +163,20 @@ function ticketHtml(o) {
     ${o.notes ? `<div class="t-note">${esc(o.notes)}</div>` : ''}
     <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done ? 'done' : ''}" data-l="${l.id}">
       <span class="q">${l.quantity}×</span>
-      <div><span class="n">${esc(l.name)}</span>${allMine && l.station && state.stations.length > 1 ? `<span class="st">${esc(l.station)}</span>` : ''}
+      <div><span class="n">${esc(l.name)}</span>
         ${l.modifiers?.length ? `<div class="m">${l.modifiers.map((m) => `<div>${esc(m.name)}</div>`).join('')}</div>` : ''}
         ${l.notes ? `<div class="note">⚠ ${esc(l.notes)}</div>` : ''}</div>
     </li>`).join('')}</ul>
-    ${others.length ? `<div class="t-others">Also on this order: ${Object.entries(otherCounts).map(([s, n]) => `${n} ${esc(s || 'other')}`).join(', ')}</div>` : ''}
-    <div class="t-foot"><button class="bump" data-bump="${o.id}">${allMine ? 'Bump · order ready' : left ? `Done · ${esc(state.station)}` : 'Done'}</button></div>
+    ${others.length ? `<div class="t-others">Also on this order: ${Object.entries(otherCounts).map(([s, n]) => `${n} for ${esc(s)}`).join(', ')}</div>` : ''}
+    <div class="t-foot"><button class="bump" data-bump="${o.id}">${allMine ? 'Bump · order ready' : 'Done'}</button></div>
   </article>`;
 }
 
 function render() {
   const list = ticketsFor();
   $('#board').innerHTML = list.length ? list.map(ticketHtml).join('')
-    : `<div class="empty">No ${state.station === 'all' ? '' : esc(state.station) + ' '}orders waiting. Nice one.</div>`;
-  renderStations();
+    : `<div class="empty">No orders waiting${state.screen === 'all' ? '' : ' for ' + esc(screenName(state.screen))}. Nice one.</div>`;
+  renderScreens();
   renderRail();
   $('#recallBtn').disabled = !state.recall.length;
 }
@@ -209,7 +222,7 @@ $('#board').addEventListener('click', async (e) => {
     }
     if (e.target.closest('.bump')) {
       const ids = visibleLines(o).filter((l) => !l.done).map((l) => l.id);
-      const all = state.station === 'all' ? o.lines.filter((l) => !l.done).map((l) => l.id) : ids;
+      const all = state.screen === 'all' ? o.lines.filter((l) => !l.done).map((l) => l.id) : ids;
       if (!all.length) return;
       await setDone(o, all, true);
       state.recall.push({ id: o.id, lineIds: all }); state.recall = state.recall.slice(-10);
@@ -241,8 +254,8 @@ $('#rail').addEventListener('click', async (e) => {
 
 $('#stations').addEventListener('click', (e) => {
   const b = e.target.closest('[data-st]'); if (!b) return;
-  state.station = b.dataset.st; state.lockStation = false;
-  try { history.replaceState(null, '', state.station === 'all' ? location.pathname : `?station=${encodeURIComponent(state.station)}`); } catch { /* sandboxed preview */ }
+  state.screen = b.dataset.st; state.lockScreen = false;
+  try { history.replaceState(null, '', state.screen === 'all' ? location.pathname : `?screen=${encodeURIComponent(state.screen)}`); } catch { /* sandboxed preview */ }
   save(); render();
 });
 
@@ -267,13 +280,34 @@ $('#deliveryPill').onclick = async () => {
 $('#settingsBtn').onclick = () => {
   $('#warnMins').value = state.warnMins; $('#lateMins').value = state.lateMins;
   $('#soundOn').checked = state.soundOn; $('#railOn').checked = state.railOn;
+  draft = { ...state.config.assign };
+  renderAssign();
   $('#settings').showModal();
 };
-$('#settingsClose').onclick = () => {
+// Which categories go to which screen. Shared by every KDS unit, saved on the server.
+let draft = {};
+function renderAssign() {
+  const { screens, default: def } = state.config;
+  const cats = [...new Set([...state.categories, ...Object.keys(draft)])];
+  $('#assign').innerHTML = cats.map((c) => `<div class="arow"><span>${esc(c)}</span><div class="seg">${screens.map((s) =>
+    `<button data-cat="${esc(c)}" data-sc="${esc(s.id)}" class="${(draft[c] || def) === s.id ? 'on' : ''}">${esc(s.name)}</button>`).join('')}</div></div>`).join('')
+    || '<p class="muted">The menu has not loaded yet.</p>';
+}
+$('#assign').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cat]'); if (!b) return;
+  draft[b.dataset.cat] = b.dataset.sc; renderAssign();
+});
+$('#settingsClose').onclick = async () => {
   state.warnMins = Math.max(1, Number($('#warnMins').value) || 6);
   state.lateMins = Math.max(state.warnMins + 1, Number($('#lateMins').value) || 12);
   state.soundOn = $('#soundOn').checked; state.railOn = $('#railOn').checked;
   save(); $('#settings').close(); render();
+  const def = state.config.default;
+  const same = (a, b) => state.categories.every((c) => (a[c] || def) === (b[c] || def));
+  if (!same(draft, state.config.assign)) {
+    try { setConfig(await api('/api/kds/screens', { method: 'PUT', body: JSON.stringify({ ...state.config, assign: draft }) })); }
+    catch (err) { toast(err.message); }
+  }
 };
 
 // ---------- Chime and screen wake ----------
@@ -300,7 +334,7 @@ $('#start').onclick = () => {
 };
 
 // ---------- Start ----------
-loadStations().catch(() => {}).finally(render);
+Promise.all([loadMenu(), loadScreens()]).catch(() => {}).finally(render);
 connect();
 setInterval(tick, 1000); tick();
 // Safety net: if the feed has been quiet for a while, re-read the orders

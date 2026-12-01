@@ -2,6 +2,7 @@
 // using an in-browser fake API and some demo orders. For demos only.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { openDb, importMenu, getMenu } from '../server/db.js';
+import { DEFAULT_SCREENS } from '../server/kds.js';
 
 const out = process.argv[2] || 'dist/kds-preview.html';
 const db = openDb(':memory:');
@@ -11,13 +12,14 @@ const menu = getMenu(db);
 const shim = `
 (() => {
   const MENU = ${JSON.stringify(menu)};
-  const items = MENU.categories.flatMap(c => c.items);
+  const items = MENU.categories.flatMap(c => c.items.map(i => ({ ...i, category: c.name })));
   const byName = (n) => items.find(i => i.name === n);
   const listeners = new Set();
   const emit = (type, data) => listeners.forEach(ws => ws.onmessage?.({ data: JSON.stringify({ type, data }) }));
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const clone = (o) => JSON.parse(JSON.stringify(o));
   let settings = { deliveries_enabled: true };
+  let screens = ${JSON.stringify(DEFAULT_SCREENS)};
   const orders = []; let lineId = 1; const prep = [];
 
   // Pick the default (or first) option in each required group, like a real till order would
@@ -30,7 +32,7 @@ const shim = `
       const d = g.modifiers.find(m => m.is_default) || g.modifiers[0];
       return [{ ...d, group_name: g.name }];
     });
-    return { id: lineId++, name: it.name, station: it.station, quantity, notes, modifiers: mods, done: false };
+    return { id: lineId++, item_id: it.id, category: it.category, name: it.name, station: it.station, quantity, notes, modifiers: mods, done: false };
   };
   const add = (o, minsAgo = 0) => {
     const at = new Date(Date.now() - minsAgo * 60000).toISOString();
@@ -40,7 +42,7 @@ const shim = `
   };
   add({ order_type: 'eat_in', table_ref: '3', lines: [line('Large Breakfast', 2, 'No beans on one'), line('Tea', 2), line('Orange Juice')] }, 14);
   add({ order_type: 'delivery', customer_name: 'Jo Bloggs', customer_phone: '07700 900123', delivery_address: '12 High St, Leeds LS1', notes: 'Ring the bell twice', lines: [line('Bacon Sandwich'), line('Chips'), line('Latte')] }, 8);
-  add({ order_type: 'takeaway', customer_name: 'Sam', lines: [line('Sausage Sandwich', 1, 'Well done'), line('Cappuccino'), line('Hash Brown', 2)] }, 5);
+  add({ order_type: 'takeaway', customer_name: 'Sam', lines: [line('Sausage Sandwich', 1, 'Well done'), line('Cappuccino'), line('Hash Brown', 2), line('Biscoff Cheesecake')] }, 5);
   add({ order_type: 'collection', customer_name: 'Priya', payment_method: 'unpaid', lines: [line('The Scranwich'), line('Coke')] }, 2);
   add({ order_type: 'eat_in', table_ref: '7', lines: [line('Beans on Toast'), line('Flat White')] }, 1);
   const r = add({ order_type: 'takeaway', customer_name: 'Mo', lines: [line('Small Breakfast'), line('Tea')] }, 9);
@@ -64,6 +66,7 @@ const shim = `
     let m;
     if (url === '/api/menu') return json(MENU);
     if (url === '/api/settings') { if (method === 'PATCH') { settings = { ...settings, ...body }; emit('settings.updated', settings); } return json(settings); }
+    if (url === '/api/kds/screens') { if (method === 'PUT') { screens = { ...body, assign: Object.fromEntries(Object.entries(body.assign).filter(([, v]) => v !== body.default)) }; setTimeout(() => emit('kds.screens', screens)); } return json(screens); }
     if (url === '/api/kds/orders') return json(clone(orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status))));
     if (url === '/api/kds/stats') return json({ completed: prep.length, avg_minutes: Math.round(prep.reduce((a, b) => a + b, 0) / prep.length * 10) / 10 });
     if ((m = url.match(/^\\/api\\/kds\\/orders\\/(\\d+)\\/lines$/))) {

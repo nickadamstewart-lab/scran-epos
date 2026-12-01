@@ -102,9 +102,11 @@ Open `http://<till-machine-ip>:3000/kds.html` on any tablet or TV in the kitchen
 server and live feed as the till, so orders appear the moment they're paid (card orders waiting on
 payment never show).
 
-- **Stations**: tabs for All, Kitchen, Drinks and Counter (taken from each menu item's `station`).
-  A station screen shows only its own items, with a note of what else is on the order. Fix a screen to
-  one station with `/kds.html?station=drinks`.
+- **Screens**: each KDS unit shows one screen. Out of the box, **Front of house** shows Hot Drinks, Cold Drinks,
+  Milkshakes, Desserts and Cookies, and **Kitchen** shows everything else (including any new category).
+  Change which categories go where under ⚙; that list is saved on the server and shared by every unit.
+  Set a unit's screen with the tabs, or open `/kds.html?screen=kitchen` or `/kds.html?screen=foh`.
+  A screen shows only its own items, with a note of how many items on the order are for the other screen.
 - **Tickets** run oldest first with a live timer that turns amber, then red (6 and 12 minutes by default,
   change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
   show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.
@@ -120,8 +122,9 @@ KDS API (server/kds.js):
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/kds/orders` | Open kitchen orders (new, preparing, ready), oldest first, each line with `done` |
+| GET | `/api/kds/orders` | Open kitchen orders (new, preparing, ready), oldest first, each line with `done` and its menu `category` |
 | POST | `/api/kds/orders/:id/lines` | `{line_ids?, done}` tick or untick items (all items if `line_ids` is left out). Broadcasts `kds.lines`, plus `order.updated` when the status changes |
+| GET / PUT | `/api/kds/screens` | `{screens:[{id,name}], default, assign:{'Category name': screen id}}`. PUT broadcasts `kds.screens` |
 | GET | `/api/kds/stats` | Today's `{completed, avg_minutes, max_minutes}` from order to ready |
 
 Demo without a server: `node --no-warnings scripts/build-kds-preview.js` writes `dist/kds-preview.html`.

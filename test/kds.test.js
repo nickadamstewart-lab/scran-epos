@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { openDb, importMenu, getMenu, createOrder, setOrderStatus } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { initKds, kdsOrders, setLinesDone, prepStats } from '../server/kds.js';
+import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens } from '../server/kds.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); initKds(db); return db; }
@@ -79,4 +79,25 @@ test('KDS API ticks items and broadcasts to the till and other screens', async (
     const stats = (await call('GET', '/api/kds/stats')).body;
     assert.equal(stats.completed, 1);
   } finally { server.close(); }
+});
+
+test('screens: drinks and desserts go to front of house, everything else to the kitchen', () => {
+  const db = fresh();
+  const cfg = getScreens(db);
+  assert.deepEqual(cfg.screens.map((s) => s.id), ['kitchen', 'foh']);
+  assert.equal(cfg.default, 'kitchen');
+  const o = kdsOrders((twoStation(db), db))[0];
+  assert.deepEqual(o.lines.map((l) => l.category), ['Extras & Sides', 'Hot Drinks']);
+  assert.equal(cfg.assign['Hot Drinks'], 'foh');
+  assert.equal(cfg.assign['Extras & Sides'], undefined);
+});
+
+test('screen assignments can be changed and are checked', () => {
+  const db = fresh();
+  const cfg = getScreens(db);
+  const saved = setScreens(db, { ...cfg, assign: { ...cfg.assign, 'Cold Sandwiches': 'foh', 'Hot Drinks': 'kitchen' } });
+  assert.equal(getScreens(db).assign['Cold Sandwiches'], 'foh');
+  assert.equal(saved.assign['Hot Drinks'], undefined); // default screen isn't stored
+  assert.throws(() => setScreens(db, { ...cfg, assign: { Desserts: 'bar' } }), /Unknown screen/);
+  assert.throws(() => setScreens(db, { screens: [] }), /at least one/);
 });

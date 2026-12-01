@@ -36,7 +36,7 @@
     <p>Tap anywhere to start. This turns on the new-order chime and keeps the screen awake.</p>
   </div>
 
-  <dialog class="sheet" id="settings">
+  <dialog class="sheet wide" id="settings">
     <header><h2>Kitchen display settings</h2><button class="ghost" id="settingsClose">Done</button></header>
     <div class="set">
       <label>Turn amber after <input type="number" id="warnMins" min="1" max="60"> minutes</label>
@@ -44,8 +44,11 @@
       <label class="check"><input type="checkbox" id="soundOn"> Chime on new orders</label>
       <label class="check"><input type="checkbox" id="railOn"> Show the Ready rail (for the pass / expo screen)</label>
     </div>
-    <p class="muted">Settings are saved on this screen only, so each station's tablet can be set up differently.
-      Tip: open <code>/kds.html?station=drinks</code> to fix a screen to one station.</p>
+    <p class="muted">The settings above are saved on this unit only. Pick which screen this unit shows with the tabs at the top,
+      or open <code>/kds.html?screen=foh</code> or <code>/kds.html?screen=kitchen</code> to set it from the address.</p>
+    <h3>Which screen shows each menu category</h3>
+    <p class="muted">Shared by every KDS unit. New menu categories go to the Kitchen until you move them.</p>
+    <div id="assign" class="assign"></div>
   </dialog>
 
   <script type="module" src="kds.js"></script>
