@@ -47,7 +47,8 @@ const shim = `
 const html = readFileSync('public/index.html', 'utf8')
   .replace('<link rel="stylesheet" href="till.css">', `<style>${readFileSync('public/till.css', 'utf8')}</style>`)
   .replace('<script type="module" src="till.js"></script>', `<script>${shim}</script>\n<script>(() => {${readFileSync('public/till.js', 'utf8')}})();</script>`)
-  .replace('<title>Scran Till</title>', '<title>Scran Till (preview)</title>');
+  .replace('<title>Scran Till</title>', '<title>Scran Till (preview)</title>')
+  .replace(/(src|href)="brand\/([\w-]+\.png)"/g, (_, attr, f) => `${attr}="data:image/png;base64,${readFileSync('public/brand/' + f).toString('base64')}"`);
 mkdirSync(out.replace(/\/[^/]+$/, ''), { recursive: true });
 writeFileSync(out, html);
 console.log('Wrote', out);

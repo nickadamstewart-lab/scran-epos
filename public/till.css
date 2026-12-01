@@ -1,6 +1,6 @@
 :root {
   --bg: #151515; --panel: #1f1f1f; --panel2: #2a2a2a; --line: #333;
-  --text: #f4f4f4; --muted: #9a9a9a; --accent: #ffcc00; --ok: #3ecf6e; --bad: #ff5a5a;
+  --text: #f4f4f4; --muted: #9a9a9a; --accent: #B81B0E; --on-accent: #fff; --ok: #3ecf6e; --bad: #ff5a5a;
   --radius: 14px; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -8,17 +8,19 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 button { font: inherit; color: inherit; border: 0; border-radius: var(--radius); cursor: pointer; touch-action: manipulation; }
 button:disabled { opacity: .4; cursor: default; }
 input { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; width: 100%; margin-top: 6px; }
-.primary { background: var(--accent); color: #111; font-weight: 700; padding: 16px 22px; }
+.primary { background: var(--accent); color: var(--on-accent); font-weight: 700; padding: 16px 22px; }
 .ghost { background: var(--panel2); padding: 12px 18px; }
 
 .topbar { height: 56px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; border-bottom: 1px solid var(--line); }
-.brand { font-weight: 900; font-size: 22px; letter-spacing: 2px; color: var(--accent); }
-.brand span { color: var(--muted); font-weight: 400; letter-spacing: 0; font-size: 15px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand .mark { height: 40px; }
+.brand .word { height: 22px; }
+.brand span { color: var(--muted); font-size: 15px; margin-left: 2px; }
 .topbar-right { display: flex; gap: 14px; align-items: center; }
 .clock { font-variant-numeric: tabular-nums; color: var(--muted); }
 .conn { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
 .conn.on { background: var(--ok); }
-.badge { background: var(--accent); color: #111; border-radius: 999px; padding: 1px 8px; font-weight: 700; margin-left: 6px; }
+.badge { background: var(--accent); color: var(--on-accent); border-radius: 999px; padding: 1px 8px; font-weight: 700; margin-left: 6px; }
 
 .till { display: grid; grid-template-columns: 170px 1fr 360px; height: calc(100% - 56px); }
 .cats { display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow-y: auto; border-right: 1px solid var(--line); }
@@ -34,7 +36,7 @@ input { font: inherit; color: var(--text); background: var(--panel2); border: 1p
 .basket { display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); min-height: 0; }
 .order-type { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px; }
 .order-type button { padding: 14px; background: var(--panel2); font-weight: 600; }
-.order-type button.on { background: var(--accent); color: #111; }
+.order-type button.on { background: var(--accent); color: var(--on-accent); }
 .lines { list-style: none; margin: 0; padding: 0 12px; flex: 1; overflow-y: auto; }
 .lines .empty { color: var(--muted); text-align: center; padding: 40px 0; }
 .line { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: start; }
@@ -43,7 +45,7 @@ input { font: inherit; color: var(--text); background: var(--panel2); border: 1p
 .line .q span { text-align: center; font-weight: 700; }
 .line .n { font-weight: 600; }
 .line .m { color: var(--muted); font-size: 14px; margin-top: 3px; }
-.line .note { color: var(--accent); font-size: 14px; margin-top: 3px; }
+.line .note { color: #ff8a7a; font-size: 14px; margin-top: 3px; }
 .line .lp { font-variant-numeric: tabular-nums; }
 .totals { padding: 12px; border-top: 1px solid var(--line); }
 .row { display: flex; justify-content: space-between; }
@@ -61,10 +63,10 @@ dialog footer { display: flex; gap: 10px; justify-content: flex-end; align-items
 .price.big { font-size: 30px; color: var(--accent); }
 .group { margin: 14px 0; }
 .group h3 { margin: 0 0 8px; font-size: 15px; color: var(--muted); font-weight: 600; }
-.group h3 .req { color: var(--accent); }
+.group h3 .req { color: #ff8a7a; }
 .opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .opt { background: var(--panel2); padding: 14px 12px; text-align: left; display: flex; justify-content: space-between; gap: 6px; border: 2px solid transparent; }
-.opt.on { border-color: var(--accent); background: #3a3420; }
+.opt.on { border-color: var(--accent); background: #3d1713; }
 .opt small { color: var(--muted); }
 .notes { display: block; color: var(--muted); font-size: 14px; margin-top: 12px; }
 .qty { display: flex; align-items: center; gap: 12px; margin-right: auto; }
@@ -88,7 +90,7 @@ dialog.done .primary { width: 100%; font-size: 20px; margin-top: 10px; }
 
 .order-filter { display: flex; gap: 8px; margin-bottom: 10px; }
 .order-filter button { background: var(--panel2); padding: 10px 16px; }
-.order-filter button.on { background: var(--accent); color: #111; }
+.order-filter button.on { background: var(--accent); color: var(--on-accent); }
 .order-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
 .order-card { background: var(--panel2); border-radius: var(--radius); padding: 14px; display: grid; grid-template-columns: 70px 1fr auto; gap: 14px; align-items: start; }
 .order-card .num { font-size: 34px; font-weight: 900; color: var(--accent); }
@@ -98,7 +100,7 @@ dialog.done .primary { width: 100%; font-size: 20px; margin-top: 10px; }
 .order-card .acts button { padding: 10px 14px; background: var(--panel); }
 .status { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; text-transform: uppercase; }
 .status.new { background: #3b82f6; } .status.preparing { background: #f59e0b; color: #111; }
-.status.ready { background: var(--ok); color: #111; } .status.collected { background: #555; } .status.cancelled { background: var(--bad); }
+.status.ready { background: var(--ok); color: #111; } .status.collected { background: #555; } .status.cancelled { background: #555; text-decoration: line-through; }
 
 @media (max-width: 900px) {
   .till { grid-template-columns: 120px 1fr 300px; }
