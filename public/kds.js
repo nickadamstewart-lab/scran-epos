@@ -323,15 +323,16 @@ function chime() {
     osc.connect(g).connect(audio.destination); osc.start(t + d); osc.stop(t + d + 0.4);
   });
 }
-// Read new orders aloud, e.g. "New eat in order for Alex, 1 Bacon and Sausage Sandwich and 1 Americano".
+// Read new orders aloud, e.g. "New eat in order for Alex. 1 Bacon and Sausage Sandwich, White, Butter. 1 Americano."
 // Each screen only reads out its own items. Uses the device's built-in voice (British English if it has one).
 const SPOKEN_TYPE = { eat_in: 'eat in', takeaway: 'takeaway', collection: 'collection', delivery: 'delivery' };
 const sayable = (t) => String(t).replace(/&/g, ' and ').replace(/\s+/g, ' ').trim();
 function orderSpeech(order, lines) {
-  const items = lines.map((l) => `${l.quantity} ${sayable(l.name)}${l.notes ? `, ${sayable(l.notes)}` : ''}`);
-  const list = items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0];
+  // Each item is its own sentence so the voice pauses between them: "1 Bacon Sandwich, White, Butter."
+  const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...(l.modifiers || []).map((m) => sayable(m.name)),
+    ...(l.notes ? [sayable(l.notes)] : [])].join(', ') + '.');
   const who = order.customer_name ? `for ${sayable(order.customer_name)}` : `number ${order.number}`;
-  return `New ${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order ${who}, ${list}`;
+  return `New ${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order ${who}. ${items.join(' ')}`;
 }
 let voice;
 function pickVoice() {
