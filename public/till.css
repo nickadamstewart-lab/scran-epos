@@ -129,3 +129,4 @@ dialog.card-wait footer { justify-content: center; flex-wrap: wrap; }
 .delivery-toggle.off { background: #4a1a14; }
 .delivery-toggle.off b { color: #ff8a7a; }
 .order-card .addr { color: var(--text); font-size: 14px; margin-top: 4px; }
+.kitchen-link { text-decoration: none; display: inline-flex; align-items: center; border-radius: var(--radius); font-weight: 600; }
