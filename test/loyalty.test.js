@@ -32,18 +32,18 @@ test('search finds members by phone, name or email', () => {
   assert.deepEqual(searchCustomers(db, 'x'), []);
 });
 
-test('1 sausage for each single order of £10 or more; spend does not add up across orders', () => {
+test('1 sausage per full £10 in a single order; nothing carries over between orders', () => {
   const db = fresh();
   const c = createCustomer(db, { name: 'Dave', phone: '07700900123' });
   const o1 = buy(db, c.id, 6); // £9
-  const o2 = buy(db, c.id, 6); // £9 again: still nothing, £18 in total doesn't count
+  const o2 = buy(db, c.id, 6); // £9 again: £18 across two orders still earns nothing
   assert.deepEqual([o1.loyalty.earned, o2.loyalty.earned, o2.loyalty.sausages], [0, 0, 0]);
   const o3 = buy(db, c.id, 7); // £10.50
   assert.deepEqual([o3.loyalty.earned, o3.loyalty.sausages], [1, 1]);
-  const o4 = buy(db, c.id, 20); // £30 is still 1 sausage
-  assert.deepEqual([o4.loyalty.earned, getCustomer(db, c.id).sausages], [1, 2]);
-  const exact = buy(db, c.id, 8, { discount: { kind: 'amount', value: 200, reason: 'Staff' } }); // £12 - £2 = exactly £10
-  assert.equal(exact.loyalty.earned, 1);
+  const o4 = buy(db, c.id, 20); // £30 = 3
+  assert.deepEqual([o4.loyalty.earned, getCustomer(db, c.id).sausages], [3, 4]);
+  const o5 = buy(db, c.id, 13); // £19.50 = 1, the £9.50 over doesn't carry
+  assert.deepEqual([o5.loyalty.earned, getCustomer(db, c.id).sausages], [1, 5]);
   const under = buy(db, c.id, 7, { discount: { kind: 'amount', value: 100, reason: 'Staff' } }); // £10.50 - £1 = £9.50
   assert.equal(under.loyalty.earned, 0);
 });
@@ -65,7 +65,7 @@ test('5 sausages gives £5 off, uses them up, and a void gives them back', () =>
   const db = fresh();
   const c = createCustomer(db, { name: 'Dave', phone: '07700900123' });
   assert.throws(() => buy(db, c.id, 1, { use_loyalty_reward: true }), /0 of 5 sausages/);
-  for (let i = 0; i < 5; i++) buy(db, c.id, 7); // five £10.50 orders → 5 sausages
+  buy(db, c.id, 34); // £51 in one order → 5 sausages
   assert.equal(getCustomer(db, c.id).reward_ready, true);
   const r = buy(db, c.id, 4, { use_loyalty_reward: true }); // £6 - £5 = £1
   assert.deepEqual([r.subtotal_pence, r.loyalty_reward_pence, r.total_pence, r.loyalty.used, r.loyalty.sausages], [600, 500, 100, 5, 0]);
@@ -79,7 +79,7 @@ test('5 sausages gives £5 off, uses them up, and a void gives them back', () =>
 test('comping a bill hands back any loyalty reward it used', () => {
   const db = fresh();
   const c = createCustomer(db, { name: 'Dave', phone: '07700900123' });
-  for (let i = 0; i < 5; i++) buy(db, c.id, 7);
+  buy(db, c.id, 34);
   const r = buy(db, c.id, 4, { use_loyalty_reward: true, payment_method: 'split' });
   assert.equal(getCustomer(db, c.id).sausages, 0);
   compOrder(db, r.id, { reason: 'Long wait' });

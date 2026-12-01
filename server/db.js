@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
--- Loyalty members: 1 sausage per order of £10 or more, 5 sausages = £5 off. Balances are worked out from orders.
+-- Loyalty members: 1 sausage per full £10 in one order, 5 sausages = £5 off. Balances are worked out from orders.
 CREATE TABLE IF NOT EXISTS customers (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL,
@@ -564,7 +564,7 @@ export function voidOrder(db, id, { reason, by } = {}, now = new Date()) {
 
 // ---------- Loyalty ----------
 
-// One sausage for each single order of £10 or more (spend is not added up across orders)
+// One sausage for every full £10 in a single order (£30 = 3); spend is not carried over between orders
 export const LOYALTY = { min_spend_pence: 1000, sausages_for_reward: 5, reward_pence: 500 };
 
 /** UK phone to digits starting 0 (07700 900123, +44 7700 900123 and 447700900123 all match). */
@@ -578,7 +578,7 @@ const COUNTS = `status NOT IN ('cancelled', 'pending_payment') AND payment_metho
 
 function balance(db, customerId) {
   const { spend, visits, earned } = db.prepare(`SELECT COALESCE(SUM(total_pence), 0) AS spend, COUNT(*) AS visits,
-    COALESCE(SUM(total_pence >= ?), 0) AS earned FROM orders WHERE customer_id = ? AND ${COUNTS}`).get(LOYALTY.min_spend_pence, customerId);
+    COALESCE(SUM(total_pence / CAST(? AS INTEGER)), 0) AS earned FROM orders WHERE customer_id = ? AND ${COUNTS}`).get(LOYALTY.min_spend_pence, customerId);
   const { used } = db.prepare(`SELECT COALESCE(SUM(loyalty_sausages_used), 0) AS used FROM orders WHERE customer_id = ? AND status != 'cancelled'`).get(customerId);
   return { spend_pence: spend, visits, sausages_earned: earned, sausages: earned - used };
 }
@@ -647,7 +647,7 @@ function orderLoyalty(db, o) {
   if (!c) return null;
   const counts = !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
   return { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready,
-    earned: counts && o.total_pence >= LOYALTY.min_spend_pence ? 1 : 0, used: o.loyalty_sausages_used };
+    earned: counts ? Math.floor(o.total_pence / LOYALTY.min_spend_pence) : 0, used: o.loyalty_sausages_used };
 }
 
 // ---------- Who is this customer? ----------

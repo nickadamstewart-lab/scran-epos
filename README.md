@@ -115,7 +115,7 @@ The server always re-prices orders from the menu and checks option rules, so the
 
 ## Loyalty (sausages)
 
-- Customers earn **1 sausage when a single order comes to £10 or more**. Spend is not added up across orders, and a £25 order still earns 1 sausage. It's based on what they actually paid, after any discount or reward.
+- Customers earn **1 sausage for every full £10 in a single order**: £10 earns 1, £25 earns 2 and £30 earns 3. Nothing carries over between orders, so £9 one day and £9 the next earns nothing. It's based on what they actually paid, after any discount or reward.
 - **5 sausages = £5 off** an order. When a member has 5, the till ticks "Use 5 sausages: £5 off" for you. Untick it if they want to save it for another time.
 - Members are found with **Loyalty search** next to the customer name, by phone number, name or email. New members need a name and a UK phone number. Email is optional, and there's a separate tick box for whether they agree to marketing emails.
 - The customer name stays free text. Picking a member fills it in, and you can still change it.

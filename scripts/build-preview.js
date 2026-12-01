@@ -57,7 +57,7 @@ const shim = `
     const mine = orders.filter(o => o.customer_id === id);
     const spend = mine.filter(counts).reduce((t, o) => t + o.total_pence, 0);
     const used = mine.filter(o => o.status !== 'cancelled').reduce((t, o) => t + (o.loyalty_sausages_used || 0), 0);
-    const sausages = mine.filter(o => counts(o) && o.total_pence >= 1000).length - used;
+    const sausages = mine.filter(counts).reduce((t, o) => t + Math.floor(o.total_pence / 1000), 0) - used;
     return { ...c, spend_pence: spend, sausages, reward_ready: sausages >= 5 };
   };
   const phoneOf = (raw) => { let d = String(raw || '').replace(/\\D/g, ''); if (d.startsWith('44')) d = '0' + d.slice(2); return d; };
@@ -65,7 +65,7 @@ const shim = `
     if (o.customer_id == null) return o;
     const c = member(o.customer_id);
     o.loyalty = { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready,
-      earned: counts(o) && o.total_pence >= 1000 ? 1 : 0, used: o.loyalty_sausages_used };
+      earned: counts(o) ? Math.floor(o.total_pence / 1000) : 0, used: o.loyalty_sausages_used };
     return o;
   };
   const refresh = (o) => { withLoyalty(o); o.paid_pence = o.payments.reduce((s, p) => s + p.amount_pence, 0); o.remaining_pence = o.status === 'pending_payment' ? Math.max(0, o.total_pence - o.paid_pence) : 0; return o; };

@@ -180,7 +180,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     res.json(order);
   });
 
-  // Loyalty members: 1 sausage per order of £10 or more, 5 sausages = £5 off
+  // Loyalty members: 1 sausage per full £10 in one order, 5 sausages = £5 off
   app.get('/api/customers', (req, res) => res.json(searchCustomers(db, req.query.q)));
   app.get('/api/customers/:id', (req, res) => {
     const c = getCustomer(db, Number(req.params.id));
