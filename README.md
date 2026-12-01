@@ -131,6 +131,8 @@ payment never show).
   collect, with ticket number and first name only (from `/api/board`, which leaves out addresses, phones and delivery
   orders). A chime plays when an order becomes ready; it leaves the board once marked collected.
 - **Who took the order**: tickets show "Taken by Casey" in her colour when the till sends `taken_by` (a staff id).
+- **Just Eat orders** (`source: 'just_eat'`, keyed in on the till) carry an orange JUST EAT badge with the Just Eat
+  order number, and are read aloud as "New Just Eat delivery order for …".
 - **Tickets** run oldest first with a live timer that turns amber, then flashes red (6 and 12 minutes by default,
   change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
   show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.

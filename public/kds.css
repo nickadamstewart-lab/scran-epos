@@ -192,3 +192,4 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 @media (prefers-reduced-motion: reduce) { .notice { animation: none; } }
 .t-others .ok { color: var(--ok); }
 .taker { padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 12px; background: #111; color: #fff; border: 2px solid var(--c); }
+.je { padding: 2px 9px; border-radius: 999px; font-weight: 800; font-size: 12px; background: #ff8000; color: #111; }

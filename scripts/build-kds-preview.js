@@ -48,6 +48,7 @@ const shim = `
   add({ order_type: 'eat_in', table_ref: '3', lines: [line('Large Breakfast', 2, 'No beans on one'), line('Tea', 2), line('Orange Juice')] }, 14);
   add({ order_type: 'delivery', customer_name: 'Jo Bloggs', customer_phone: '07700 900123', delivery_address: '12 High St, Leeds LS1', notes: 'Ring the bell twice', lines: [line('Bacon Sandwich'), line('Chips'), line('Latte')] }, 8);
   add({ order_type: 'takeaway', customer_name: 'Sam', lines: [line('Sausage Sandwich', 1, 'Well done'), line('Cappuccino'), line('Hash Brown', 2), line('Biscoff Cheesecake')] }, 5);
+  add({ order_type: 'delivery', source: 'just_eat', external_ref: '58213907', payment_method: 'just_eat', customer_name: 'Tom', taken_by: null, lines: [line('Bacon & Sausage Sandwich'), line('Chips'), line('Can of Pepsi Max')] }, 4);
   add({ order_type: 'collection', customer_name: 'Priya', payment_method: 'unpaid', lines: [line('The Scranwich'), line('Coke')] }, 2);
   add({ order_type: 'eat_in', table_ref: '7', lines: [line('Beans on Toast'), line('Flat White')] }, 1);
   add({ order_type: 'eat_in', table_ref: '3', customer_name: 'Bea', lines: [line('Medium Breakfast'), line('Latte')] }, 3); // same table as order 1

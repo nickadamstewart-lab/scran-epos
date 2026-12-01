@@ -263,6 +263,7 @@ function ticketHtml(o) {
       <span class="t-who">${esc(o.customer_name || '')}</span>
       <span class="t-time">⏱ ${e.text}</span>
       <div class="t-meta"><span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span>
+        ${o.source === 'just_eat' ? `<span class="je">JUST EAT${o.external_ref ? ' #' + esc(o.external_ref) : ''}</span>` : ''}
         ${o.payment_method === 'unpaid' ? '<span class="unpaid">NOT PAID</span>' : ''}
         ${person(o.taken_by) ? `<span class="taker" style="--c:${esc(person(o.taken_by).colour)}">Taken by ${esc(person(o.taken_by).name)}</span>` : ''}
 </div>
@@ -471,7 +472,8 @@ function orderSpeech(order, lines) {
   const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...(l.modifiers || []).map((m) => sayable(m.name)),
     ...(l.notes ? [sayable(l.notes)] : [])].join(', ') + '.');
   const who = order.customer_name ? ` for ${sayable(order.customer_name)}` : '';
-  return `New ${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order${who}. ${items.join(' ')}`;
+  const via = order.source === 'just_eat' ? 'Just Eat ' : '';
+  return `New ${via}${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order${who}. ${items.join(' ')}`;
 }
 let voice;
 function pickVoice() {
