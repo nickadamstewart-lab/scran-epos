@@ -557,8 +557,10 @@ $('#cardDialog').addEventListener('cancel', (e) => e.preventDefault()); // Esc m
 // ---------- Today's orders ----------
 const OPEN = ['new', 'preparing', 'ready'];
 const SHOWN_OPEN = ['pending_payment', ...OPEN]; // unpaid split bills stay on the list until paid
-const NEXT = { new: 'preparing', preparing: 'ready', ready: 'collected' };
-const NEXT_LABEL = { new: 'Start', preparing: 'Mark ready', ready: 'Collected' };
+// The kitchen screen moves orders through preparing and ready; the till only hands them over
+const NEXT = { ready: 'collected' };
+const NEXT_LABEL = { ready: 'Handed over' };
+const STATUS_LABEL = { pending_payment: 'To pay', new: 'In kitchen', preparing: 'Being made', ready: 'Ready', collected: 'Collected', cancelled: 'Voided' };
 const todayLondon = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
 const FILTERS = { open: SHOWN_OPEN, done: ['collected'], void: ['cancelled'] };
 const cardName = (brand, last4) => `${BRAND[brand] || (brand ? esc(brand) : 'Card')}${last4 ? ' •••• ' + esc(last4) : ''}`;
@@ -608,7 +610,7 @@ function renderOrders() {
     <li class="order-card ${state.linkFrom && state.linkFrom !== o.id ? 'link-target' : ''}">
       <div class="num">${o.number}</div>
       <div>
-        <span class="status ${o.status}">${o.status}</span>
+        <span class="status ${o.status}">${STATUS_LABEL[o.status] || o.status}</span>
         ${staffById(o.taken_by) ? `<span class="staff-chip" style="--c:${esc(staffById(o.taken_by).colour || '')}">${esc(staffById(o.taken_by).name)}</span>` : ''}
         ${o.table_ref ? `<span class="grp">Table ${esc(o.table_ref)}</span>` : ''}
         ${o.group_id != null ? `<span class="grp">Linked: ${state.orders.filter((x) => x.group_id === o.group_id && x.id !== o.id).map((x) => '#' + x.number).join(' ')}</span>` : ''}
@@ -621,7 +623,7 @@ function renderOrders() {
         ${o.status === 'cancelled' && o.void_reason ? `<div class="meta">Void · ${esc(o.void_reason)}</div>` : ''}
         ${o.refunded_pence ? `<div class="meta refunded">Refunded ${gbp(o.refunded_pence)} · ${o.refunds.map((r) => esc(r.reason)).filter((v, i, a) => a.indexOf(v) === i).join(', ')}</div>` : ''}
         ${o.status === 'cancelled' && o.refundable_pence > 0 ? `<div class="meta refund-due">Refund due ${gbp(o.refundable_pence)}</div>` : ''}
-        <ul>${o.lines.map((l) => `<li>${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}</li>`).join('')}</ul>
+        <div class="items-line">${o.lines.map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}`).join(' · ')}</div>
       </div>
       <div class="acts">
         ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}

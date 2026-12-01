@@ -256,3 +256,16 @@ input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex:
 .refund-done { margin-top: 12px; padding: 12px 14px; background: var(--panel2); border-left: 4px solid var(--ok); border-radius: 10px; }
 .refund-done ul { margin: 6px 0 0; padding-left: 18px; }
 .split-grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; }
+
+/* Compact order cards: one block of text, small buttons in a row */
+.order-list { gap: 6px; }
+.order-card { grid-template-columns: 44px 1fr auto; gap: 10px; padding: 10px 12px; align-items: center; }
+.order-card .num { font-size: 24px; line-height: 1; }
+.order-card .status { font-size: 12px; padding: 2px 8px; }
+.order-card .items-line { margin-top: 3px; font-size: 15px; }
+.order-card .meta, .order-card .addr { font-size: 13px; }
+.order-card div.meta { margin-top: 1px; }
+.order-card .acts { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 380px; }
+.order-card .acts button { padding: 8px 12px; font-size: 14px; }
+.order-card .acts button[data-o] { background: var(--ok); color: #111; font-weight: 700; }
+.order-card .acts button[data-pay-order] { background: var(--accent); color: #fff; font-weight: 700; }
