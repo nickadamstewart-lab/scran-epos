@@ -3,8 +3,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export const ORDER_STATUSES = ['new', 'preparing', 'ready', 'collected', 'cancelled'];
-export const ORDER_TYPES = ['eat_in', 'takeaway'];
+// pending_payment: waiting on the card reader; the kitchen never sees these
+export const ORDER_STATUSES = ['pending_payment', 'new', 'preparing', 'ready', 'collected', 'cancelled'];
+export const ORDER_TYPES = ['eat_in', 'takeaway', 'collection'];
 export const PAYMENT_METHODS = ['card', 'cash', 'unpaid'];
 
 const SCHEMA = `
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY,
   number INTEGER NOT NULL,            -- ticket number shown to customer, resets daily
   business_day TEXT NOT NULL,         -- YYYY-MM-DD (Europe/London)
-  order_type TEXT NOT NULL,           -- eat_in | takeaway
+  order_type TEXT NOT NULL,           -- eat_in | takeaway | collection
   customer_name TEXT,
   table_ref TEXT,
   notes TEXT,
@@ -67,6 +68,9 @@ CREATE TABLE IF NOT EXISTS orders (
   subtotal_pence INTEGER NOT NULL,
   total_pence INTEGER NOT NULL,
   cash_tendered_pence INTEGER,
+  card_checkout_id TEXT,              -- Square Terminal checkout
+  card_payment_id TEXT,               -- Square payment id once approved
+  paid_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE (business_day, number)
@@ -114,6 +118,10 @@ export function openDb(file) {
   // Lightweight migrations for databases created by earlier versions
   const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
   if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
+  const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT']]) {
+    if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
+  }
   return db;
 }
 
@@ -221,8 +229,9 @@ export class OrderError extends Error {
  * input: { order_type, customer_name?, table_ref?, notes?, payment_method, cash_tendered_pence?,
  *          lines: [{ item_id, quantity, modifier_ids: [], notes? }] }
  */
-export function createOrder(db, input, now = new Date()) {
-  if (!ORDER_TYPES.includes(input.order_type)) throw new OrderError('order_type must be eat_in or takeaway');
+export function createOrder(db, input, now = new Date(), { awaitCard = false } = {}) {
+  if (!ORDER_TYPES.includes(input.order_type)) throw new OrderError('order_type must be eat_in, takeaway or collection');
+  if (input.order_type === 'collection' && !input.customer_name?.trim()) throw new OrderError('Collection orders need a customer name');
   if (!PAYMENT_METHODS.includes(input.payment_method)) throw new OrderError('payment_method must be card, cash or unpaid');
   if (!Array.isArray(input.lines) || input.lines.length === 0) throw new OrderError('Order has no items');
 
@@ -266,11 +275,12 @@ export function createOrder(db, input, now = new Date()) {
     const { n } = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day);
     const { lastInsertRowid } = db.prepare(`INSERT INTO orders
       (number, business_day, order_type, customer_name, table_ref, notes, status, payment_method,
-       subtotal_pence, total_pence, cash_tendered_pence, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?)`).run(
+       subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       n, day, input.order_type, input.customer_name?.trim() || null, input.table_ref?.trim() || null,
-      input.notes?.trim() || null, input.payment_method, subtotal, total,
-      input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null, ts, ts,
+      input.notes?.trim() || null, awaitCard ? 'pending_payment' : 'new', input.payment_method, subtotal, total,
+      input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null,
+      awaitCard || input.payment_method === 'unpaid' ? null : ts, ts, ts,
     );
     const orderId = Number(lastInsertRowid);
     const insLine = db.prepare(`INSERT INTO order_lines
@@ -280,7 +290,7 @@ export function createOrder(db, input, now = new Date()) {
       const { lastInsertRowid: lineId } = insLine.run(orderId, l.item.id, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes);
       for (const m of l.mods) insMod.run(lineId, m.id, m.group_name, m.name, m.price_pence);
     }
-    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, 'new', ts);
+    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitCard ? 'pending_payment' : 'new', ts);
     return orderId;
   });
   return getOrder(db, id);
@@ -315,5 +325,33 @@ export function setOrderStatus(db, id, status, now = new Date()) {
   const res = db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(status, ts, id);
   if (res.changes === 0) return null;
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, status, ts);
+  return getOrder(db, id);
+}
+
+// ---------- Card payments ----------
+
+export function setCardCheckout(db, id, checkoutId) {
+  db.prepare('UPDATE orders SET card_checkout_id = ?, updated_at = ? WHERE id = ?').run(checkoutId, new Date().toISOString(), id);
+  return getOrder(db, id);
+}
+
+/** Card approved on the reader: record it and release the order to the kitchen. */
+export function markCardPaid(db, id, paymentId, now = new Date()) {
+  const ts = now.toISOString();
+  const res = db.prepare(`UPDATE orders SET status = 'new', payment_method = 'card', card_payment_id = ?, paid_at = ?, updated_at = ?
+    WHERE id = ? AND status = 'pending_payment'`).run(paymentId, ts, ts, id);
+  if (res.changes) db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
+  return { order: getOrder(db, id), changed: res.changes > 0 };
+}
+
+/** Card failed and the customer pays cash instead. */
+export function payPendingWithCash(db, id, cashTenderedPence, now = new Date()) {
+  const o = getOrder(db, id);
+  if (!o || o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
+  if (cashTenderedPence != null && cashTenderedPence < o.total_pence) throw new OrderError('Cash tendered is less than the total');
+  const ts = now.toISOString();
+  db.prepare(`UPDATE orders SET status = 'new', payment_method = 'cash', cash_tendered_pence = ?, paid_at = ?, updated_at = ? WHERE id = ?`)
+    .run(cashTenderedPence ?? null, ts, ts, id);
+  db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
   return getOrder(db, id);
 }

@@ -27,6 +27,7 @@
       <div class="order-type" role="group" aria-label="Order type">
         <button data-type="eat_in">Eat in</button>
         <button data-type="takeaway">Takeaway</button>
+        <button data-type="collection">Collection</button>
       </div>
       <ul class="lines" id="lines"></ul>
       <div class="totals">
@@ -57,9 +58,9 @@
   <dialog id="payDialog" class="sheet">
     <form method="dialog" id="payForm">
       <header><h2>Take payment</h2><span class="price big" id="payTotal"></span></header>
-      <label class="notes">Customer name (optional) <input id="custName" maxlength="40" autocomplete="off"></label>
+      <label class="notes"><span id="custLabel">Customer name (optional)</span> <input id="custName" maxlength="40" autocomplete="off"></label>
       <div class="pay-methods">
-        <button type="button" data-pay="card" class="pay-card">Card<small>on the card reader</small></button>
+        <button type="button" data-pay="card" class="pay-card">Card<small id="cardHint">on the card machine</small></button>
         <button type="button" data-pay="cash" class="pay-cash">Cash</button>
       </div>
       <div class="cash" id="cashPanel" hidden>
@@ -73,6 +74,20 @@
         <button type="button" class="primary" id="payConfirm" disabled>Confirm order</button>
       </footer>
     </form>
+  </dialog>
+
+  <!-- Card reader -->
+  <dialog id="cardDialog" class="sheet card-wait">
+    <p class="cw-label">Card payment</p>
+    <div class="price big" id="cardAmount"></div>
+    <div class="cw-spinner" id="cardSpinner" aria-hidden="true"></div>
+    <p class="cw-status" id="cardStatus">Sending to the card reader…</p>
+    <div class="cw-cash" id="cardCash" hidden>
+      <div class="quick" id="cardQuickCash"></div>
+      <label class="notes">Cash given <input id="cardCashGiven" inputmode="decimal" placeholder="0.00"></label>
+      <div class="change">Change: <strong id="cardChange">£0.00</strong></div>
+    </div>
+    <footer id="cardActions"></footer>
   </dialog>
 
   <!-- Done -->

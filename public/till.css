@@ -34,7 +34,7 @@ input { font: inherit; color: var(--text); background: var(--panel2); border: 1p
 .item .p { color: var(--muted); }
 
 .basket { display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); min-height: 0; }
-.order-type { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px; }
+.order-type { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 12px; }
 .order-type button { padding: 14px; background: var(--panel2); font-weight: 600; }
 .order-type button.on { background: var(--accent); color: var(--on-accent); }
 .lines { list-style: none; margin: 0; padding: 0 12px; flex: 1; overflow-y: auto; }
@@ -111,3 +111,15 @@ dialog.done .primary { width: 100%; font-size: 20px; margin-top: 10px; }
 .item.out .p::after { content: ' · SOLD OUT'; color: var(--bad); font-weight: 700; }
 body.soldout-mode .items { outline: 3px dashed var(--bad); outline-offset: -6px; }
 #soldOutBtn.on { background: var(--bad); color: #fff; }
+
+dialog.card-wait { text-align: center; width: min(480px, 92vw); }
+.cw-label { color: var(--muted); margin: 0 0 6px; }
+.cw-status { font-size: 20px; font-weight: 700; margin: 14px 0 0; }
+.cw-status.bad { color: var(--bad); }
+.cw-spinner { width: 56px; height: 56px; margin: 18px auto 0; border: 6px solid var(--panel2); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; }
+.cw-spinner[hidden] { display: none; }
+.cw-cash { text-align: left; margin-top: 16px; }
+dialog.card-wait footer { justify-content: center; flex-wrap: wrap; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .cw-spinner { animation-duration: 3s; } }
+.status.pending_payment { background: #6b21a8; }

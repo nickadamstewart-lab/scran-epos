@@ -17,6 +17,31 @@ Reload the menu at any time with `npm run seed [file.json]` or `PUT /api/menu`.
 `npm run preview` style demo: `node --no-warnings scripts/build-preview.js` writes `dist/preview.html`,
 a single file that runs the till in a browser with a fake in-memory backend.
 
+## Card payments (Square Terminal)
+
+Card payments go through a **Square Terminal** using Square's Terminal API. The till sends the
+order total to the Terminal, the customer taps or inserts their card, and the order only reaches
+the kitchen once Square says the payment went through. If the card fails, staff can retry, take
+cash instead, or cancel the order.
+
+Set these environment variables (see `.env.example`):
+
+| Variable | |
+|---|---|
+| `SQUARE_ACCESS_TOKEN` | From the Square Developer dashboard (sandbox or production) |
+| `SQUARE_ENVIRONMENT` | `sandbox` (default) or `production` |
+| `SQUARE_DEVICE_ID` | From pairing, below |
+| `SQUARE_MODE=simulate` | Optional: fake reader that approves after 4 seconds, for demos |
+
+With none set, the till runs in **manual** mode: staff key the amount into the card machine
+and press Confirm, as before.
+
+Pair a Terminal once: `SQUARE_ACCESS_TOKEN=... node scripts/square-pair.js`, then on the
+Terminal sign in with "device code" and type the code it prints. It prints the `SQUARE_DEVICE_ID`.
+
+Sandbox testing: Square provides test device IDs that approve or decline without hardware
+(see "Terminal API sandbox testing" in Square's docs).
+
 ## How it fits together
 
 - `server/db.js`: SQLite (built into Node) schema and all business rules. Prices are stored in pence.
@@ -33,7 +58,9 @@ a single file that runs the till in a browser with a fake in-memory backend.
   so menu changes never alter past orders
 - **order_events**: status history (lets the KDS measure prep times)
 
-Order status flow: `new → preparing → ready → collected` (or `cancelled`).
+Order types: eat in, takeaway, collection (collection needs a name).
+
+Order status flow: `pending_payment` (card reader orders only) `→ new → preparing → ready → collected` (or `cancelled`).
 
 ### API
 
@@ -44,6 +71,11 @@ Order status flow: `new → preparing → ready → collected` (or `cancelled`).
 | GET | `/api/orders?status=new,preparing&day=YYYY-MM-DD\|all` | Orders, today by default |
 | POST | `/api/orders` | `{order_type, payment_method, customer_name?, cash_tendered_pence?, lines:[{item_id, quantity, modifier_ids, notes}]}` |
 | PATCH | `/api/orders/:id` | `{status}` |
+| GET | `/api/config` | `{card_mode: terminal\|simulate\|manual}` |
+| POST | `/api/orders/:id/card` | Send the order total to the card reader |
+| GET | `/api/orders/:id/card` | Poll the reader; on approval the order goes to the kitchen |
+| POST | `/api/orders/:id/card/cancel` | Cancel on the reader |
+| POST | `/api/orders/:id/cash` | `{cash_tendered_pence}` pay a pending order with cash instead |
 | WS | `/ws` | Pushes `order.created`, `order.updated`, `menu.updated` |
 
 The server always re-prices orders from the menu and checks option rules, so the till can't send a wrong price.
@@ -51,4 +83,4 @@ The server always re-prices orders from the menu and checks option rules, so the
 ## Not yet
 
 - Kitchen display screen (phase two, reads `/ws` and `/api/orders`)
-- Staff logins, refunds, discounts, end-of-day report, receipt printer, card-reader integration
+- Staff logins, refunds, discounts, end-of-day report, receipt printer

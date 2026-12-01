@@ -11,7 +11,9 @@ const state = {
   orders: [],
   orderFilter: 'open',
   soldOutMode: false,
+  cardMode: 'manual', // terminal | simulate | manual, from /api/config
 };
+const TYPE_LABEL = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection' };
 
 // ---------- API ----------
 async function api(path, opts = {}) {
@@ -202,6 +204,8 @@ $('#payBtn').onclick = () => {
   $('#payError').hidden = true;
   const total = basketTotal();
   $('#payTotal').textContent = gbp(total);
+  $('#custLabel').textContent = state.orderType === 'collection' ? 'Customer name (needed for collection)' : 'Customer name (optional)';
+  $('#cardHint').textContent = { terminal: 'sent to the card reader', simulate: 'test reader', manual: 'on the card machine' }[state.cardMode];
   const notes = [500, 1000, 2000, 5000].filter((n) => n >= total).slice(0, 3);
   $('#quickCash').innerHTML = [`<button type="button" data-cash="${total}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
   renderPay();
@@ -217,8 +221,11 @@ function renderPay() {
   const total = basketTotal();
   const given = cashGivenPence();
   $('#changeDue').textContent = gbp(given != null && given >= total ? given - total : 0);
-  $('#payConfirm').disabled = !payMethod || (payMethod === 'cash' && (given == null || given < total));
+  const needsName = state.orderType === 'collection' && !$('#custName').value.trim();
+  $('#payConfirm').disabled = !payMethod || needsName || (payMethod === 'cash' && (given == null || given < total));
+  $('#payConfirm').textContent = needsName ? 'Name needed' : (payMethod === 'card' && state.cardMode !== 'manual' ? 'Send to card reader' : 'Confirm order');
 }
+$('#custName').addEventListener('input', renderPay);
 document.querySelector('.pay-methods').addEventListener('click', (e) => {
   const b = e.target.closest('[data-pay]'); if (!b) return;
   payMethod = b.dataset.pay; renderPay();
@@ -243,8 +250,9 @@ $('#payConfirm').onclick = async () => {
       }),
     });
     $('#payDialog').close();
-    showDone(order);
     state.basket = []; renderBasket();
+    if (order.status === 'pending_payment') startCard(order);
+    else showDone(order);
   } catch (err) {
     $('#payError').textContent = err.message; $('#payError').hidden = false; $('#payConfirm').disabled = false;
   }
@@ -252,10 +260,93 @@ $('#payConfirm').onclick = async () => {
 function showDone(order) {
   $('#doneNumber').textContent = order.number;
   const change = order.cash_tendered_pence != null ? ` · Change ${gbp(order.cash_tendered_pence - order.total_pence)}` : '';
-  $('#doneDetail').textContent = `${order.customer_name ? order.customer_name + ' · ' : ''}${order.order_type === 'eat_in' ? 'Eat in' : 'Takeaway'} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
+  $('#doneDetail').textContent = `${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
   $('#doneDialog').showModal();
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
+
+// ---------- Card reader ----------
+// The order is saved as pending_payment, the total is sent to the Square Terminal, and we poll
+// until the customer has paid. Only then does the order go to the kitchen.
+const card = { order: null, timer: null };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function cardView(status, { spinning = true, bad = false, actions = [] } = {}) {
+  $('#cardStatus').textContent = status;
+  $('#cardStatus').classList.toggle('bad', bad);
+  $('#cardSpinner').hidden = !spinning;
+  $('#cardActions').innerHTML = actions.map(([id, label, cls]) => `<button type="button" class="${cls || 'ghost'}" data-card="${id}">${label}</button>`).join('');
+}
+async function startCard(order) {
+  card.order = order;
+  $('#cardAmount').textContent = gbp(order.total_pence);
+  $('#cardCash').hidden = true;
+  cardView('Sending to the card reader…');
+  if (!$('#cardDialog').open) $('#cardDialog').showModal();
+  try {
+    await api(`/api/orders/${order.id}/card`, { method: 'POST' });
+    pollCard();
+  } catch (err) {
+    cardFailed(err.message);
+  }
+}
+async function pollCard() {
+  cardView('Customer to tap, insert or swipe their card', { actions: [['cancel', 'Cancel card payment']] });
+  for (;;) {
+    await sleep(1500);
+    if (!card.order) return;
+    let r;
+    try { r = await api(`/api/orders/${card.order.id}/card`); }
+    catch (err) { cardFailed(err.message); return; }
+    if (r.checkout.status === 'completed') { $('#cardDialog').close(); card.order = null; showDone(r.order); return; }
+    if (r.checkout.status === 'cancelled') {
+      const why = { BUYER_CANCELED: 'Customer cancelled on the reader', SELLER_CANCELED: 'Card payment cancelled', TIMED_OUT: 'Reader timed out' }[r.checkout.reason] || 'Card was not taken';
+      cardFailed(why); return;
+    }
+  }
+}
+function cardFailed(message) {
+  cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['cash', 'Take cash instead'], ['void', 'Cancel order']] });
+}
+$('#cardActions').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-card]'); if (!b || !card.order) return;
+  const o = card.order;
+  b.disabled = true;
+  try {
+    if (b.dataset.card === 'cancel') {
+      await api(`/api/orders/${o.id}/card/cancel`, { method: 'POST' }); // the poll loop reports the outcome
+    } else if (b.dataset.card === 'retry') {
+      startCard(o);
+    } else if (b.dataset.card === 'cash') {
+      const notes = [500, 1000, 2000, 5000].filter((n) => n >= o.total_pence).slice(0, 3);
+      $('#cardQuickCash').innerHTML = [`<button type="button" data-cash="${o.total_pence}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
+      $('#cardCashGiven').value = '';
+      $('#cardCash').hidden = false;
+      cardView('Take cash', { spinning: false, actions: [['void', 'Cancel order'], ['cashdone', 'Confirm cash', 'primary']] });
+      renderCardCash();
+    } else if (b.dataset.card === 'cashdone') {
+      const given = cardCashPence();
+      const order = await api(`/api/orders/${o.id}/cash`, { method: 'POST', body: JSON.stringify({ cash_tendered_pence: given }) });
+      card.order = null; $('#cardDialog').close(); showDone(order);
+    } else if (b.dataset.card === 'void') {
+      await api(`/api/orders/${o.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'cancelled' }) });
+      card.order = null; $('#cardDialog').close();
+    }
+  } catch (err) {
+    cardFailed(err.message);
+  }
+});
+function cardCashPence() { const v = parseFloat($('#cardCashGiven').value); return Number.isFinite(v) ? Math.round(v * 100) : null; }
+function renderCardCash() {
+  const given = cardCashPence(); const total = card.order?.total_pence ?? 0;
+  $('#cardChange').textContent = gbp(given != null && given >= total ? given - total : 0);
+  const ok = $('#cardActions [data-card="cashdone"]'); if (ok) ok.disabled = given == null || given < total;
+}
+$('#cardQuickCash').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cash]'); if (!b) return;
+  $('#cardCashGiven').value = (Number(b.dataset.cash) / 100).toFixed(2); renderCardCash();
+});
+$('#cardCashGiven').addEventListener('input', renderCardCash);
+$('#cardDialog').addEventListener('cancel', (e) => e.preventDefault()); // Esc mustn't hide a payment in progress
 
 // ---------- Today's orders ----------
 const OPEN = ['new', 'preparing', 'ready'];
@@ -269,7 +360,7 @@ function renderOrders() {
       <div class="num">${o.number}</div>
       <div>
         <span class="status ${o.status}">${o.status}</span>
-        <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${o.order_type === 'eat_in' ? 'Eat in' : 'Takeaway'}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
+        <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
         <ul>${o.lines.map((l) => `<li>${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}</li>`).join('')}</ul>
       </div>
       <div class="acts">
@@ -298,5 +389,6 @@ const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString('en
 tick(); setInterval(tick, 10_000);
 
 renderBasket();
+api('/api/config').then((c) => { state.cardMode = c.card_mode; }).catch(() => {});
 loadMenu().catch((e) => { $('#items').innerHTML = `<p class="error">Couldn't load the menu: ${esc(e.message)}</p>`; });
 connect();

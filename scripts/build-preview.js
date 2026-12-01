@@ -15,11 +15,35 @@ const shim = `
   const items = new Map(MENU.categories.flatMap(c => c.items).map(i => [i.id, i]));
   const emit = (type, data) => listeners.forEach(ws => ws.onmessage?.({ data: JSON.stringify({ type, data }) }));
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  // Fake card reader: approves 4 seconds after the amount is sent, unless cancelled first
+  const checkouts = new Map();
+  const cardState = (o) => {
+    const c = checkouts.get(o.card_checkout_id);
+    if (c.cancelled) return { id: c.id, status: 'cancelled', reason: 'SELLER_CANCELED' };
+    const done = Date.now() - c.at >= 4000;
+    if (done && o.status === 'pending_payment') { o.status = 'new'; o.payment_method = 'card'; setTimeout(() => emit('order.created', o)); }
+    return { id: c.id, status: done ? 'completed' : 'in_progress', payment_id: done ? 'demo' : null };
+  };
   window.fetch = async (url, opts = {}) => {
     const body = opts.body ? JSON.parse(opts.body) : null;
+    const method = opts.method || 'GET';
+    if (url === '/api/config') return json({ card_mode: 'simulate' });
     if (url === '/api/menu') return json(MENU);
-    if (url.startsWith('/api/orders') && (!opts.method || opts.method === 'GET')) return json(orders);
-    if (url === '/api/orders' && opts.method === 'POST') {
+    let m;
+    if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && method === 'PATCH') { items.get(Number(m[1])).sold_out = !!body.sold_out; return json(MENU); }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(card|card\\/cancel|cash)$/))) {
+      const o = orders.find(x => x.id === Number(m[1]));
+      if (m[2] === 'card' && method === 'POST') { const id = 'sim' + Math.random(); checkouts.set(id, { id, at: Date.now() }); o.card_checkout_id = id; return json({ checkout: cardState(o), order: o }); }
+      if (m[2] === 'card') return json({ checkout: cardState(o), order: o });
+      if (m[2] === 'card/cancel') { const c = checkouts.get(o.card_checkout_id); if (Date.now() - c.at < 4000) c.cancelled = true; return json({ checkout: cardState(o), order: o }); }
+      if (m[2] === 'cash') { o.status = 'new'; o.payment_method = 'cash'; o.cash_tendered_pence = body.cash_tendered_pence; setTimeout(() => emit('order.created', o)); return json(o); }
+    }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'PATCH') {
+      const o = orders.find(x => x.id === Number(m[1])); o.status = body.status; setTimeout(() => emit('order.updated', o)); return json(o);
+    }
+    if (url.startsWith('/api/orders') && method === 'GET') return json(orders);
+    if (url === '/api/orders' && method === 'POST') {
+      if (body.order_type === 'collection' && !(body.customer_name || '').trim()) return json({ error: 'Collection orders need a customer name' }, 400);
       const lines = body.lines.map((l, i) => {
         const it = items.get(l.item_id);
         const mods = it.modifier_groups.flatMap(g => g.modifiers.filter(m => l.modifier_ids.includes(m.id)).map(m => ({ ...m, group_name: g.name })));
@@ -28,16 +52,11 @@ const shim = `
       });
       const total = lines.reduce((s, l) => s + l.line_total_pence, 0);
       const now = new Date().toISOString();
+      const card = body.payment_method === 'card';
       const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, customer_name: body.customer_name || null,
-        status: 'new', payment_method: body.payment_method, subtotal_pence: total, total_pence: total,
+        status: card ? 'pending_payment' : 'new', payment_method: body.payment_method, subtotal_pence: total, total_pence: total,
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
-      orders.unshift(o); setTimeout(() => emit('order.created', o)); return json(o, 201);
-    }
-    const im = url.match(/^\\/api\\/items\\/(\\d+)$/);
-    if (im && opts.method === 'PATCH') { items.get(Number(im[1])).sold_out = !!body.sold_out; return json(MENU); }
-    const m = url.match(/^\\/api\\/orders\\/(\\d+)$/);
-    if (m && opts.method === 'PATCH') {
-      const o = orders.find(x => x.id === Number(m[1])); o.status = body.status; setTimeout(() => emit('order.updated', o)); return json(o);
+      orders.unshift(o); if (!card) setTimeout(() => emit('order.created', o)); return json(o, 201);
     }
     return json({ error: 'Not found' }, 404);
   };

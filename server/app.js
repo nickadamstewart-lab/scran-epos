@@ -1,17 +1,21 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay } from './db.js';
+import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+  setCardCheckout, markCardPaid, payPendingWithCash, OrderError } from './db.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 // broadcast(type, payload) pushes events to every connected screen (till now, kitchen display later)
-export function createApp(db, broadcast = () => {}) {
+export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' }) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(join(root, 'public')));
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+  // Tells the till how card payments work on this install: terminal | simulate | manual
+  app.get('/api/config', (_req, res) => res.json({ card_mode: reader.mode }));
 
   app.get('/api/menu', (_req, res) => res.json(getMenu(db)));
 
@@ -43,9 +47,56 @@ export function createApp(db, broadcast = () => {}) {
   });
 
   app.post('/api/orders', (req, res) => {
-    const order = createOrder(db, req.body);
-    broadcast('order.created', order);
+    // With a connected card reader, card orders wait for the reader before reaching the kitchen
+    const awaitCard = req.body.payment_method === 'card' && reader.mode !== 'manual';
+    const order = createOrder(db, req.body, new Date(), { awaitCard });
+    if (!awaitCard) broadcast('order.created', order);
     res.status(201).json(order);
+  });
+
+  // ----- Card reader -----
+  const pendingOrder = (id) => {
+    const o = getOrder(db, id);
+    if (!o) throw Object.assign(new Error('Not found'), { status: 404 });
+    return o;
+  };
+
+  // Send the order total to the card reader
+  app.post('/api/orders/:id/card', async (req, res) => {
+    if (reader.mode === 'manual') throw new OrderError('No card reader is connected');
+    const o = pendingOrder(Number(req.params.id));
+    if (o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
+    const checkout = await reader.start(o);
+    setCardCheckout(db, o.id, checkout.id);
+    res.json({ checkout, order: getOrder(db, o.id) });
+  });
+
+  // Till polls this while the customer pays. When approved, the order goes to the kitchen.
+  app.get('/api/orders/:id/card', async (req, res) => {
+    const o = pendingOrder(Number(req.params.id));
+    if (!o.card_checkout_id) throw new OrderError('No card payment started');
+    const checkout = await reader.get(o.card_checkout_id);
+    let order = o;
+    if (checkout.status === 'completed') {
+      if (checkout.amount_pence != null && checkout.amount_pence !== o.total_pence) throw new Error('Card amount does not match order total');
+      const r = markCardPaid(db, o.id, checkout.payment_id);
+      order = r.order;
+      if (r.changed) broadcast('order.created', order);
+    }
+    res.json({ checkout, order });
+  });
+
+  app.post('/api/orders/:id/card/cancel', async (req, res) => {
+    const o = pendingOrder(Number(req.params.id));
+    if (!o.card_checkout_id) throw new OrderError('No card payment started');
+    res.json({ checkout: await reader.cancel(o.card_checkout_id), order: getOrder(db, o.id) });
+  });
+
+  // Card didn't work: take cash for the same order instead
+  app.post('/api/orders/:id/cash', (req, res) => {
+    const order = payPendingWithCash(db, Number(req.params.id), req.body.cash_tendered_pence);
+    broadcast('order.created', order);
+    res.json(order);
   });
 
   app.patch('/api/orders/:id', (req, res) => {
