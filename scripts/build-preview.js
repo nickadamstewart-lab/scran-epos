@@ -59,14 +59,32 @@ const shim = `
     const net = (o) => o.total_pence - (o.refunded_pence || 0);
     const spend = mine.filter(counts).reduce((t, o) => t + net(o), 0);
     const used = mine.filter(o => o.status !== 'cancelled').reduce((t, o) => t + (o.loyalty_sausages_used || 0), 0);
-    const sausages = mine.filter(counts).reduce((t, o) => t + Math.floor(net(o) / 1000), 0) - used;
-    return { ...c, spend_pence: spend, sausages, reward_ready: sausages >= 5 };
+    // Each paid order's sausages last 3 months; the reward uses the oldest first (same as the server)
+    const expiry = (at) => { const d = new Date(at), day = d.getUTCDate(); d.setUTCMonth(d.getUTCMonth() + 3, 1); d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.toISOString(); };
+    const events = [];
+    for (const o of mine) {
+      const n = counts(o) ? Math.floor(net(o) / 1000) : 0;
+      if (n > 0) events.push({ at: o.created_at, earn: n, expires: expiry(o.created_at) });
+      if (o.status !== 'cancelled' && o.loyalty_sausages_used > 0) events.push({ at: o.created_at, use: o.loyalty_sausages_used });
+    }
+    events.sort((a, b) => a.at.localeCompare(b.at) || (a.earn ? -1 : 1));
+    const batches = [];
+    for (const e of events) {
+      if (e.earn) { batches.push({ left: e.earn, expires: e.expires }); continue; }
+      let need = e.use;
+      for (const b of batches) { if (need <= 0) break; if (b.expires <= e.at || !b.left) continue; const take = Math.min(need, b.left); b.left -= take; need -= take; }
+    }
+    const nowIso = new Date().toISOString();
+    const live = batches.filter(b => b.left > 0 && b.expires > nowIso);
+    const sausages = live.reduce((t, b) => t + b.left, 0);
+    const next_expiry = live[0] ? { count: live.filter(b => b.expires.slice(0, 10) === live[0].expires.slice(0, 10)).reduce((t, b) => t + b.left, 0), at: live[0].expires } : null;
+    return { ...c, spend_pence: spend, sausages, next_expiry, reward_ready: sausages >= 5 };
   };
   const phoneOf = (raw) => { let d = String(raw || '').replace(/\\D/g, ''); if (d.startsWith('44')) d = '0' + d.slice(2); return d; };
   const withLoyalty = (o) => {
     if (o.customer_id == null) return o;
     const c = member(o.customer_id);
-    o.loyalty = { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready,
+    o.loyalty = { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready, next_expiry: c.next_expiry,
       earned: counts(o) ? Math.floor((o.total_pence - (o.refunded_pence || 0)) / 1000) : 0, used: o.loyalty_sausages_used };
     return o;
   };

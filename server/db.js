@@ -326,7 +326,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   }
   if (!PAYMENT_METHODS.includes(input.payment_method)) throw new OrderError('payment_method must be card, cash, split, comp or unpaid');
   if (!Array.isArray(input.lines) || input.lines.length === 0) throw new OrderError('Order has no items');
-  const member = input.customer_id != null ? getCustomer(db, Number(input.customer_id)) : null;
+  const member = input.customer_id != null ? getCustomer(db, Number(input.customer_id), now) : null;
   if (input.customer_id != null && !member) throw new OrderError('Unknown loyalty member');
   if (input.use_loyalty_reward && !member) throw new OrderError('Choose the loyalty member first');
   if (input.use_loyalty_reward && input.payment_method === 'comp') throw new OrderError('A comped bill does not need the loyalty reward');
@@ -651,7 +651,7 @@ export function listTransactions(db, { day = londonDay(), q } = {}) {
 // ---------- Loyalty ----------
 
 // One sausage for every full £10 in a single order (£30 = 3); spend is not carried over between orders
-export const LOYALTY = { min_spend_pence: 1000, sausages_for_reward: 5, reward_pence: 500 };
+export const LOYALTY = { min_spend_pence: 1000, sausages_for_reward: 5, reward_pence: 500, expiry_months: 3 };
 
 /** UK phone to digits starting 0 (07700 900123, +44 7700 900123 and 447700900123 all match). */
 export function normalisePhone(raw) {
@@ -662,18 +662,54 @@ export function normalisePhone(raw) {
 }
 const COUNTS = `status NOT IN ('cancelled', 'pending_payment') AND payment_method != 'unpaid'`;
 
-function balance(db, customerId) {
-  // Refunded money doesn't earn sausages
-  const { spend, visits, earned } = db.prepare(`SELECT COALESCE(SUM(total_pence - refunded_pence), 0) AS spend, COUNT(*) AS visits,
-    COALESCE(SUM((total_pence - refunded_pence) / CAST(? AS INTEGER)), 0) AS earned FROM orders WHERE customer_id = ? AND ${COUNTS}`).get(LOYALTY.min_spend_pence, customerId);
-  const { used } = db.prepare(`SELECT COALESCE(SUM(loyalty_sausages_used), 0) AS used FROM orders WHERE customer_id = ? AND status != 'cancelled'`).get(customerId);
-  return { spend_pence: spend, visits, sausages_earned: earned, sausages: earned - used };
+/** When a sausage earned at `at` expires: the same date, LOYALTY.expiry_months later. */
+export function sausageExpiry(at) {
+  const d = new Date(at);
+  const day = d.getUTCDate();
+  d.setUTCMonth(d.getUTCMonth() + LOYALTY.expiry_months, 1);
+  d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); // 30 Nov → 28/29 Feb
+  return d.toISOString();
 }
 
-export function getCustomer(db, id) {
+/**
+ * Sausage balance, worked out from the member's orders: each paid order earns sausages that expire
+ * 3 months later; the reward uses up the oldest sausages first. Refunded money doesn't earn.
+ */
+export function sausageLedger(orders, now = new Date()) {
+  const per = LOYALTY.min_spend_pence;
+  const counts = (o) => !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
+  const events = [];
+  for (const o of orders) {
+    const at = o.paid_at || o.created_at;
+    const n = counts(o) ? Math.floor((o.total_pence - (o.refunded_pence || 0)) / per) : 0;
+    if (n > 0) events.push({ at, earn: n, expires: sausageExpiry(at) });
+    if (o.status !== 'cancelled' && o.loyalty_sausages_used > 0) events.push({ at: o.created_at, use: o.loyalty_sausages_used });
+  }
+  events.sort((a, b) => a.at.localeCompare(b.at) || (a.earn ? -1 : 1));
+  const batches = [];
+  let expired = 0;
+  for (const e of events) {
+    if (e.earn) { batches.push({ left: e.earn, expires: e.expires }); continue; }
+    let need = e.use;
+    for (const b of batches) { if (need <= 0) break; if (b.expires <= e.at || !b.left) continue; const take = Math.min(need, b.left); b.left -= take; need -= take; }
+  }
+  const nowIso = now.toISOString();
+  const live = batches.filter((b) => b.left > 0 && b.expires > nowIso);
+  for (const b of batches) if (b.left > 0 && b.expires <= nowIso) expired += b.left;
+  const next = live[0] ? { count: live.filter((b) => b.expires.slice(0, 10) === live[0].expires.slice(0, 10)).reduce((t, b) => t + b.left, 0), at: live[0].expires } : null;
+  return { sausages: live.reduce((t, b) => t + b.left, 0), sausages_expired: expired, next_expiry: next };
+}
+
+function balance(db, customerId, now = new Date()) {
+  const orders = db.prepare(`SELECT status, payment_method, total_pence, refunded_pence, loyalty_sausages_used, paid_at, created_at FROM orders WHERE customer_id = ?`).all(customerId);
+  const spend = orders.filter((o) => !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid');
+  return { spend_pence: spend.reduce((t, o) => t + o.total_pence - o.refunded_pence, 0), visits: spend.length, ...sausageLedger(orders, now) };
+}
+
+export function getCustomer(db, id, now = new Date()) {
   const c = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
   if (!c) return null;
-  const b = balance(db, c.id);
+  const b = balance(db, c.id, now);
   return { ...c, marketing_ok: !!c.marketing_ok, ...b, reward_ready: b.sausages >= LOYALTY.sausages_for_reward };
 }
 
@@ -733,7 +769,7 @@ function orderLoyalty(db, o) {
   const c = getCustomer(db, o.customer_id);
   if (!c) return null;
   const counts = !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
-  return { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready,
+  return { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready, next_expiry: c.next_expiry,
     earned: counts ? Math.floor((o.total_pence - (o.refunded_pence || 0)) / LOYALTY.min_spend_pence) : 0, used: o.loyalty_sausages_used };
 }
 

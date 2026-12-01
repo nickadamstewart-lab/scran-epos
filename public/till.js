@@ -954,7 +954,7 @@ $('#reportBtn').onclick = async () => {
 $('#reportClose').onclick = () => $('#reportDialog').close();
 
 // ---------- Loyalty ----------
-// 1 sausage for every full £10 in one order (£30 = 3), 5 sausages = £5 off. Members are found by phone, name or email.
+// 1 sausage for every full £10 in one order (£30 = 3), each lasts 3 months, 5 sausages = £5 off. Members are found by phone, name or email.
 // A little sausage per stamp: full colour when earned, faded when still to earn
 const SAUSAGE = '<svg viewBox="0 0 40 20" aria-hidden="true"><path class="tie" d="M3 10 L0 6 M3 10 L0 14 M37 10 L40 6 M37 10 L40 14"/><rect class="body" x="3" y="3" width="34" height="14" rx="7"/><path class="shine" d="M10 7 Q20 5 30 7"/></svg>';
 const sausages = (n) => Array.from({ length: state.loyalty.sausages_for_reward }, (_, i) => `<i class="sausage ${i < n ? 'got' : ''}">${SAUSAGE}</i>`).join('');
@@ -973,6 +973,7 @@ function renderMember() {
   if (!m) return;
   $('#memberInfo').innerHTML = `<b>${esc(m.name)}</b> · <span class="sausages" title="${m.sausages} of ${state.loyalty.sausages_for_reward} sausages">${sausages(m.sausages)}</span> ${m.sausages}/${state.loyalty.sausages_for_reward}`
     + (m.reward_ready ? ' · <b class="ready">Reward ready</b>' : '')
+    + (m.next_expiry ? ` · <span class="expiry">${m.next_expiry.count} expire${m.next_expiry.count > 1 ? '' : 's'} ${new Date(m.next_expiry.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/London' })}</span>` : '')
     + loyaltyHint();
   $('#useReward').checked = state.useReward;
   $('#rewardText').textContent = `Use ${state.loyalty.sausages_for_reward} sausages: ${gbp(state.loyalty.reward_pence)} off`;

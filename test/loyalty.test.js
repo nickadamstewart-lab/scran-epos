@@ -86,3 +86,29 @@ test('comping a bill hands back any loyalty reward it used', () => {
   assert.equal(getCustomer(db, c.id).sausages, 5);
   assert.throws(() => buy(db, 999, 1), /Unknown loyalty member/);
 });
+
+test('sausages expire 3 months after they were earned; the reward uses the oldest first', async () => {
+  const { sausageExpiry, sausageLedger } = await import('../server/db.js');
+  assert.equal(sausageExpiry('2026-09-01T10:00:00.000Z'), '2026-12-01T10:00:00.000Z');
+  assert.equal(sausageExpiry('2026-11-30T10:00:00.000Z'), '2027-02-28T10:00:00.000Z'); // no 30 Feb
+  const paid = (at, pounds, extra = {}) => ({ status: 'collected', payment_method: 'cash', total_pence: pounds * 100, refunded_pence: 0, loyalty_sausages_used: 0, paid_at: at, created_at: at, ...extra });
+  // 5 earned on 1 Sep have gone by 2 Dec
+  assert.deepEqual(sausageLedger([paid('2026-09-01T10:00:00.000Z', 50)], new Date('2026-11-30T12:00:00Z')).sausages, 5);
+  const gone = sausageLedger([paid('2026-09-01T10:00:00.000Z', 50)], new Date('2026-12-02T12:00:00Z'));
+  assert.deepEqual([gone.sausages, gone.sausages_expired], [0, 5]);
+  // 3 from Sep + 3 from Nov; on 2 Dec only the Nov ones are left, and the next to go are those 3 in Feb
+  const mixed = sausageLedger([paid('2026-09-01T10:00:00.000Z', 30), paid('2026-11-01T10:00:00.000Z', 30)], new Date('2026-12-02T12:00:00Z'));
+  assert.deepEqual([mixed.sausages, mixed.next_expiry], [3, { count: 3, at: '2027-02-01T10:00:00.000Z' }]);
+  // Reward on 10 Nov uses the 3 old ones first, then 2 new: 1 left, from November
+  const used = sausageLedger([paid('2026-09-01T10:00:00.000Z', 30), paid('2026-11-01T10:00:00.000Z', 30), paid('2026-11-10T10:00:00.000Z', 1, { loyalty_sausages_used: 5 })], new Date('2026-12-02T12:00:00Z'));
+  assert.deepEqual([used.sausages, used.sausages_expired], [1, 0]);
+});
+
+test('an expired balance cannot claim the reward', () => {
+  const db = fresh();
+  const c = createCustomer(db, { name: 'Dave', phone: '07700900123' });
+  buy(db, c.id, 34, {}); // £51 on 1 Dec 2026 → 5 sausages
+  const later = new Date('2027-03-02T10:00:00Z');
+  assert.equal(getCustomer(db, c.id, later).sausages, 0);
+  assert.throws(() => createOrder(db, { customer_name: 'Dave', order_type: 'takeaway', payment_method: 'cash', customer_id: c.id, use_loyalty_reward: true, lines: [{ item_id: coke(db).id, quantity: 4 }] }, later), /0 of 5/);
+});

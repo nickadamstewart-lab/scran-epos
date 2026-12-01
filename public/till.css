@@ -269,3 +269,5 @@ input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex:
 .order-card .acts button { padding: 8px 12px; font-size: 14px; }
 .order-card .acts button[data-o] { background: var(--ok); color: #111; font-weight: 700; }
 .order-card .acts button[data-pay-order] { background: var(--accent); color: #fff; font-weight: 700; }
+
+.expiry { color: #ffb020; }
