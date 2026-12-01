@@ -17,7 +17,20 @@ Reload the menu at any time with `npm run seed [file.json]` or `PUT /api/menu`.
 `npm run preview` style demo: `node --no-warnings scripts/build-preview.js` writes `dist/preview.html`,
 a single file that runs the till in a browser with a fake in-memory backend.
 
-## Card payments (Square Terminal)
+## Card payments
+
+Card modes (`GET /api/config` → `card_mode`):
+
+- `square_app`: the till runs on an iPad or iPhone and hands the amount to the **Square Point of Sale app**
+  on the same device (Square's Point of Sale API). Square takes the card on a Square Reader, or with
+  Tap to Pay on an iPhone, then returns to `/square-callback.html`, which releases the order to the
+  kitchen. Set `SQUARE_MODE=square_app` and `SQUARE_APPLICATION_ID`, and register
+  `https://<till address>/square-callback.html` as the Web callback URL under Point of Sale API in the
+  Square Developer dashboard. Note: Tap to Pay works on iPhone only, not iPad.
+- `terminal`: Square Terminal, below.
+- `simulate`: fake reader for demos. `manual`: staff use the card machine themselves.
+
+### Square Terminal
 
 Card payments go through a **Square Terminal** using Square's Terminal API. The till sends the
 order total to the Terminal, the customer taps or inserts their card, and the order only reaches
@@ -58,7 +71,8 @@ Sandbox testing: Square provides test device IDs that approve or decline without
   so menu changes never alter past orders
 - **order_events**: status history (lets the KDS measure prep times)
 
-Order types: eat in, takeaway, collection (collection needs a name).
+Order types: eat in, takeaway, collection (needs a name), delivery (needs name, `customer_phone`, `delivery_address`;
+refused while `deliveries_enabled` is off).
 
 Order status flow: `pending_payment` (card reader orders only) `→ new → preparing → ready → collected` (or `cancelled`).
 
@@ -71,6 +85,8 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 | GET | `/api/orders?status=new,preparing&day=YYYY-MM-DD\|all` | Orders, today by default |
 | POST | `/api/orders` | `{order_type, payment_method, customer_name?, cash_tendered_pence?, lines:[{item_id, quantity, modifier_ids, notes}]}` |
 | PATCH | `/api/orders/:id` | `{status}` |
+| GET/PATCH | `/api/settings` | `{deliveries_enabled}`; PATCH broadcasts `settings.updated` |
+| POST | `/api/orders/:id/square-app` | Result from the Square app hand-off |
 | GET | `/api/config` | `{card_mode: terminal\|simulate\|manual}` |
 | POST | `/api/orders/:id/card` | Send the order total to the card reader |
 | GET | `/api/orders/:id/card` | Poll the reader; on approval the order goes to the kitchen |

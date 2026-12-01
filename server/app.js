@@ -2,7 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
-  setCardCheckout, markCardPaid, payPendingWithCash, OrderError } from './db.js';
+  setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, OrderError } from './db.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -15,7 +15,19 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
   // Tells the till how card payments work on this install: terminal | simulate | manual
-  app.get('/api/config', (_req, res) => res.json({ card_mode: reader.mode }));
+  app.get('/api/config', (_req, res) => res.json({
+    card_mode: reader.mode,
+    ...(reader.mode === 'square_app' ? { square_application_id: reader.applicationId } : {}),
+    ...getSettings(db),
+  }));
+
+  // Shop settings, e.g. { deliveries_enabled: false } when there's no driver
+  app.get('/api/settings', (_req, res) => res.json(getSettings(db)));
+  app.patch('/api/settings', (req, res) => {
+    const settings = updateSettings(db, req.body || {});
+    broadcast('settings.updated', settings);
+    res.json(settings);
+  });
 
   app.get('/api/menu', (_req, res) => res.json(getMenu(db)));
 
@@ -63,7 +75,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
 
   // Send the order total to the card reader
   app.post('/api/orders/:id/card', async (req, res) => {
-    if (reader.mode === 'manual') throw new OrderError('No card reader is connected');
+    if (reader.mode === 'manual' || reader.mode === 'square_app') throw new OrderError('No card reader is connected');
     const o = pendingOrder(Number(req.params.id));
     if (o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
     const checkout = await reader.start(o);
@@ -90,6 +102,17 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     const o = pendingOrder(Number(req.params.id));
     if (!o.card_checkout_id) throw new OrderError('No card payment started');
     res.json({ checkout: await reader.cancel(o.card_checkout_id), order: getOrder(db, o.id) });
+  });
+
+  // Result handed back by the Square Point of Sale app (see public/square-callback.html)
+  app.post('/api/orders/:id/square-app', (req, res) => {
+    if (reader.mode !== 'square_app') throw new OrderError('Square app payments are not switched on');
+    const o = pendingOrder(Number(req.params.id));
+    const { status, transaction_id, client_transaction_id, error_code } = req.body || {};
+    if (status !== 'ok') return res.json({ paid: false, error_code: error_code || 'unknown', order: o });
+    const r = markCardPaid(db, o.id, transaction_id || client_transaction_id || 'square-app');
+    if (r.changed) broadcast('order.created', r.order);
+    res.json({ paid: true, order: r.order });
   });
 
   // Card didn't work: take cash for the same order instead

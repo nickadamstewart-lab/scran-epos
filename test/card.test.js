@@ -95,3 +95,39 @@ test('Square errors are reported clearly', async () => {
     async (url) => { assert.ok(url.startsWith('https://connect.squareup.com/')); return new Response(JSON.stringify({ errors: [{ detail: 'Device offline' }] }), { status: 400 }); });
   await assert.rejects(reader.start({ total_pence: 100, number: 1, business_day: 'x' }), /Square: Device offline/);
 });
+
+test('delivery orders need details and can be switched off', async () => {
+  const t = await start({ mode: 'manual' });
+  const base = { order_type: 'delivery', payment_method: 'card', lines: [{ item_id: t.coke.id }] };
+  assert.match((await t.call('POST', '/api/orders', { ...base, customer_name: 'Ann' })).body.error, /phone number and address/);
+  const ok = await t.call('POST', '/api/orders', { ...base, customer_name: 'Ann', customer_phone: '07700 900123', delivery_address: '1 High St, S65 2NW' });
+  assert.equal(ok.status, 201);
+  assert.equal(ok.body.delivery_address, '1 High St, S65 2NW');
+  assert.equal(ok.body.customer_phone, '07700 900123');
+  const off = await t.call('PATCH', '/api/settings', { deliveries_enabled: false });
+  assert.equal(off.body.deliveries_enabled, false);
+  assert.equal(t.events.at(-1).type, 'settings.updated');
+  assert.equal((await t.call('GET', '/api/config')).body.deliveries_enabled, false);
+  const refused = await t.call('POST', '/api/orders', { ...base, customer_name: 'Ann', customer_phone: '1', delivery_address: 'x' });
+  assert.equal(refused.status, 400); assert.match(refused.body.error, /switched off/);
+  assert.equal((await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] })).status, 201);
+  assert.equal((await t.call('PATCH', '/api/settings', { deliveries_enabled: 'nope' })).status, 400);
+  t.close();
+});
+
+test('Square app hand-off: order waits, callback releases it to the kitchen', async () => {
+  const reader = createCardReader({ SQUARE_MODE: 'square_app', SQUARE_APPLICATION_ID: 'sq0idp-test' });
+  const t = await start(reader);
+  const cfg = (await t.call('GET', '/api/config')).body;
+  assert.deepEqual([cfg.card_mode, cfg.square_application_id], ['square_app', 'sq0idp-test']);
+  const { body: o } = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] });
+  assert.equal(o.status, 'pending_payment');
+  const failed = await t.call('POST', `/api/orders/${o.id}/square-app`, { status: 'error', error_code: 'payment_canceled' });
+  assert.equal(failed.body.paid, false); assert.equal(t.events.length, 0);
+  const paid = await t.call('POST', `/api/orders/${o.id}/square-app`, { status: 'ok', transaction_id: 'txn_1' });
+  assert.equal(paid.body.paid, true);
+  assert.equal(paid.body.order.status, 'new');
+  assert.equal(paid.body.order.card_payment_id, 'txn_1');
+  assert.equal(t.events.filter((e) => e.type === 'order.created').length, 1);
+  t.close();
+});

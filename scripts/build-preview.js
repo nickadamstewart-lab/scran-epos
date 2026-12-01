@@ -17,6 +17,7 @@ const shim = `
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   // Fake card reader: approves 4 seconds after the amount is sent, unless cancelled first
   const checkouts = new Map();
+  const settings = { deliveries_enabled: true };
   const cardState = (o) => {
     const c = checkouts.get(o.card_checkout_id);
     if (c.cancelled) return { id: c.id, status: 'cancelled', reason: 'SELLER_CANCELED' };
@@ -27,7 +28,8 @@ const shim = `
   window.fetch = async (url, opts = {}) => {
     const body = opts.body ? JSON.parse(opts.body) : null;
     const method = opts.method || 'GET';
-    if (url === '/api/config') return json({ card_mode: 'simulate' });
+    if (url === '/api/config') return json({ card_mode: 'simulate', ...settings });
+    if (url === '/api/settings' && method === 'PATCH') { Object.assign(settings, body); setTimeout(() => emit('settings.updated', settings)); return json(settings); }
     if (url === '/api/menu') return json(MENU);
     let m;
     if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && method === 'PATCH') { items.get(Number(m[1])).sold_out = !!body.sold_out; return json(MENU); }
@@ -44,6 +46,7 @@ const shim = `
     if (url.startsWith('/api/orders') && method === 'GET') return json(orders);
     if (url === '/api/orders' && method === 'POST') {
       if (body.order_type === 'collection' && !(body.customer_name || '').trim()) return json({ error: 'Collection orders need a customer name' }, 400);
+      if (body.order_type === 'delivery' && !settings.deliveries_enabled) return json({ error: 'Deliveries are switched off' }, 400);
       const lines = body.lines.map((l, i) => {
         const it = items.get(l.item_id);
         const mods = it.modifier_groups.flatMap(g => g.modifiers.filter(m => l.modifier_ids.includes(m.id)).map(m => ({ ...m, group_name: g.name })));
@@ -53,7 +56,7 @@ const shim = `
       const total = lines.reduce((s, l) => s + l.line_total_pence, 0);
       const now = new Date().toISOString();
       const card = body.payment_method === 'card';
-      const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, customer_name: body.customer_name || null,
+      const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
         status: card ? 'pending_payment' : 'new', payment_method: body.payment_method, subtotal_pence: total, total_pence: total,
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
       orders.unshift(o); if (!card) setTimeout(() => emit('order.created', o)); return json(o, 201);

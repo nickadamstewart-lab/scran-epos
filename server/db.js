@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 
 // pending_payment: waiting on the card reader; the kitchen never sees these
 export const ORDER_STATUSES = ['pending_payment', 'new', 'preparing', 'ready', 'collected', 'cancelled'];
-export const ORDER_TYPES = ['eat_in', 'takeaway', 'collection'];
+export const ORDER_TYPES = ['eat_in', 'takeaway', 'collection', 'delivery'];
 export const PAYMENT_METHODS = ['card', 'cash', 'unpaid'];
 
 const SCHEMA = `
@@ -59,8 +59,10 @@ CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY,
   number INTEGER NOT NULL,            -- ticket number shown to customer, resets daily
   business_day TEXT NOT NULL,         -- YYYY-MM-DD (Europe/London)
-  order_type TEXT NOT NULL,           -- eat_in | takeaway | collection
+  order_type TEXT NOT NULL,           -- eat_in | takeaway | collection | delivery
   customer_name TEXT,
+  customer_phone TEXT,
+  delivery_address TEXT,
   table_ref TEXT,
   notes TEXT,
   status TEXT NOT NULL DEFAULT 'new', -- new | preparing | ready | collected | cancelled
@@ -106,6 +108,12 @@ CREATE TABLE IF NOT EXISTS order_events (
   at TEXT NOT NULL
 );
 
+-- Simple key/value settings, e.g. deliveries_enabled
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_day ON orders(business_day);
 `;
@@ -119,7 +127,7 @@ export function openDb(file) {
   const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
   if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
-  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT']]) {
+  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT']]) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
   return db;
@@ -232,6 +240,12 @@ export class OrderError extends Error {
 export function createOrder(db, input, now = new Date(), { awaitCard = false } = {}) {
   if (!ORDER_TYPES.includes(input.order_type)) throw new OrderError('order_type must be eat_in, takeaway or collection');
   if (input.order_type === 'collection' && !input.customer_name?.trim()) throw new OrderError('Collection orders need a customer name');
+  if (input.order_type === 'delivery') {
+    if (!getSettings(db).deliveries_enabled) throw new OrderError('Deliveries are switched off');
+    if (!input.customer_name?.trim() || !input.customer_phone?.trim() || !input.delivery_address?.trim()) {
+      throw new OrderError('Delivery orders need a name, phone number and address');
+    }
+  }
   if (!PAYMENT_METHODS.includes(input.payment_method)) throw new OrderError('payment_method must be card, cash or unpaid');
   if (!Array.isArray(input.lines) || input.lines.length === 0) throw new OrderError('Order has no items');
 
@@ -274,10 +288,13 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   const id = tx(db, () => {
     const { n } = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day);
     const { lastInsertRowid } = db.prepare(`INSERT INTO orders
-      (number, business_day, order_type, customer_name, table_ref, notes, status, payment_method,
+      (number, business_day, order_type, customer_name, customer_phone, delivery_address, table_ref, notes, status, payment_method,
        subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      n, day, input.order_type, input.customer_name?.trim() || null, input.table_ref?.trim() || null,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      n, day, input.order_type, input.customer_name?.trim() || null,
+      input.order_type === 'delivery' ? input.customer_phone.trim() : (input.customer_phone?.trim() || null),
+      input.order_type === 'delivery' ? input.delivery_address.trim() : null,
+      input.table_ref?.trim() || null,
       input.notes?.trim() || null, awaitCard ? 'pending_payment' : 'new', input.payment_method, subtotal, total,
       input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null,
       awaitCard || input.payment_method === 'unpaid' ? null : ts, ts, ts,
@@ -354,4 +371,25 @@ export function payPendingWithCash(db, id, cashTenderedPence, now = new Date()) 
     .run(cashTenderedPence ?? null, ts, ts, id);
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
   return getOrder(db, id);
+}
+
+// ---------- Settings ----------
+
+const SETTING_DEFAULTS = { deliveries_enabled: true };
+
+export function getSettings(db) {
+  const out = { ...SETTING_DEFAULTS };
+  for (const r of db.prepare('SELECT key, value FROM settings').all()) {
+    if (r.key in out) out[r.key] = JSON.parse(r.value);
+  }
+  return out;
+}
+
+export function updateSettings(db, patch) {
+  for (const [k, v] of Object.entries(patch)) {
+    if (!(k in SETTING_DEFAULTS)) throw new OrderError(`Unknown setting ${k}`);
+    if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(v));
+  }
+  return getSettings(db);
 }

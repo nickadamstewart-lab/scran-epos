@@ -6,6 +6,9 @@
 //             Square Terminal, the customer taps/inserts their card, the order is released
 //             to the kitchen only once Square says the payment is approved.
 //   simulate: SQUARE_MODE=simulate. A fake reader that approves after a few seconds (demo/testing).
+//   square_app: SQUARE_MODE=square_app + SQUARE_APPLICATION_ID. The till (on an iPad/iPhone) hands the
+//             amount to the Square Point of Sale app on the same device, which takes the card on a
+//             Square Reader (or Tap to Pay on iPhone) and returns to the till. No server calls to Square.
 //   manual:   nothing set. Staff key the amount into the card machine themselves and press
 //             "Confirm" on the till (how it worked before).
 import { randomUUID } from 'node:crypto';
@@ -13,6 +16,10 @@ import { randomUUID } from 'node:crypto';
 
 export function createCardReader(env = process.env, fetchImpl = globalThis.fetch) {
   if (env.SQUARE_MODE === 'simulate') return simulatedReader(Number(env.SIMULATE_DELAY_MS ?? 4000));
+  if (env.SQUARE_MODE === 'square_app') {
+    if (!env.SQUARE_APPLICATION_ID) throw new Error('SQUARE_MODE=square_app needs SQUARE_APPLICATION_ID');
+    return { mode: 'square_app', applicationId: env.SQUARE_APPLICATION_ID };
+  }
   if (env.SQUARE_ACCESS_TOKEN && env.SQUARE_DEVICE_ID) {
     return squareTerminal({
       token: env.SQUARE_ACCESS_TOKEN,

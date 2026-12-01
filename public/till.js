@@ -12,8 +12,10 @@ const state = {
   orderFilter: 'open',
   soldOutMode: false,
   cardMode: 'manual', // terminal | simulate | manual, from /api/config
+  deliveriesEnabled: true,
 };
-const TYPE_LABEL = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection' };
+// state.squareAppId is set from /api/config in square_app mode
+const TYPE_LABEL = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection', delivery: 'Delivery' };
 
 // ---------- API ----------
 async function api(path, opts = {}) {
@@ -42,6 +44,7 @@ function connect() {
   ws.onmessage = (e) => {
     const { type, data } = JSON.parse(e.data);
     if (type === 'menu.updated') { state.menu = data; renderCats(); renderItems(); }
+    if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; renderBasket(); }
     if (type === 'order.created' || type === 'order.updated') {
       const i = state.orders.findIndex((o) => o.id === data.id);
       if (i >= 0) state.orders[i] = data; else state.orders.unshift(data);
@@ -78,6 +81,13 @@ $('#items').addEventListener('click', (e) => {
   if (item.modifier_groups.length === 0) addToBasket(item, [], 1, '');
   else openMods(item);
 });
+
+$('#deliveryToggle').onclick = async () => {
+  try {
+    const st = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ deliveries_enabled: !state.deliveriesEnabled }) });
+    state.deliveriesEnabled = st.deliveries_enabled; renderBasket();
+  } catch (err) { console.error(err); }
+};
 
 $('#soldOutBtn').onclick = () => {
   state.soldOutMode = !state.soldOutMode;
@@ -167,7 +177,13 @@ function renderBasket() {
     </li>`).join('') : '<li class="empty">Tap items to start an order</li>';
   $('#total').textContent = gbp(basketTotal());
   $('#payBtn').disabled = state.basket.length === 0;
+  if (!state.deliveriesEnabled && state.orderType === 'delivery') state.orderType = 'takeaway';
   document.querySelectorAll('.order-type button').forEach((b) => b.classList.toggle('on', b.dataset.type === state.orderType));
+  $('#deliveryType').classList.toggle('off', !state.deliveriesEnabled);
+  $('#deliveryType').disabled = !state.deliveriesEnabled;
+  $('#deliveryType').textContent = state.deliveriesEnabled ? 'Delivery' : 'No delivery';
+  $('#deliveryToggle').classList.toggle('off', !state.deliveriesEnabled);
+  $('#deliveryToggle').innerHTML = `Delivery: <b>${state.deliveriesEnabled ? 'On' : 'Off'}</b>`;
 }
 $('#lines').addEventListener('click', (e) => {
   const li = e.target.closest('.line'); if (!li) return;
@@ -200,12 +216,14 @@ let payMethod = null;
 $('#payBtn').onclick = () => {
   payMethod = null;
   $('#custName').value = '';
+  $('#custPhone').value = ''; $('#custAddress').value = '';
+  $('#deliveryFields').hidden = state.orderType !== 'delivery';
   $('#cashGiven').value = '';
   $('#payError').hidden = true;
   const total = basketTotal();
   $('#payTotal').textContent = gbp(total);
-  $('#custLabel').textContent = state.orderType === 'collection' ? 'Customer name (needed for collection)' : 'Customer name (optional)';
-  $('#cardHint').textContent = { terminal: 'sent to the card reader', simulate: 'test reader', manual: 'on the card machine' }[state.cardMode];
+  $('#custLabel').textContent = { collection: 'Customer name (needed for collection)', delivery: 'Customer name' }[state.orderType] || 'Customer name (optional)';
+  $('#cardHint').textContent = { terminal: 'sent to the card reader', simulate: 'test reader', manual: 'on the card machine', square_app: 'in the Square app' }[state.cardMode];
   const notes = [500, 1000, 2000, 5000].filter((n) => n >= total).slice(0, 3);
   $('#quickCash').innerHTML = [`<button type="button" data-cash="${total}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
   renderPay();
@@ -221,11 +239,12 @@ function renderPay() {
   const total = basketTotal();
   const given = cashGivenPence();
   $('#changeDue').textContent = gbp(given != null && given >= total ? given - total : 0);
-  const needsName = state.orderType === 'collection' && !$('#custName').value.trim();
-  $('#payConfirm').disabled = !payMethod || needsName || (payMethod === 'cash' && (given == null || given < total));
-  $('#payConfirm').textContent = needsName ? 'Name needed' : (payMethod === 'card' && state.cardMode !== 'manual' ? 'Send to card reader' : 'Confirm order');
+  const needsName = (state.orderType === 'collection' || state.orderType === 'delivery') && !$('#custName').value.trim();
+  const needsAddress = state.orderType === 'delivery' && (!$('#custPhone').value.trim() || !$('#custAddress').value.trim());
+  $('#payConfirm').disabled = !payMethod || needsName || needsAddress || (payMethod === 'cash' && (given == null || given < total));
+  $('#payConfirm').textContent = needsName ? 'Name needed' : needsAddress ? 'Phone and address needed' : (payMethod === 'card' && state.cardMode !== 'manual' ? (state.cardMode === 'terminal' ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
 }
-$('#custName').addEventListener('input', renderPay);
+['#custName', '#custPhone', '#custAddress'].forEach((id) => $(id).addEventListener('input', renderPay));
 document.querySelector('.pay-methods').addEventListener('click', (e) => {
   const b = e.target.closest('[data-pay]'); if (!b) return;
   payMethod = b.dataset.pay; renderPay();
@@ -244,6 +263,8 @@ $('#payConfirm').onclick = async () => {
       body: JSON.stringify({
         order_type: state.orderType,
         customer_name: $('#custName').value,
+        customer_phone: state.orderType === 'delivery' ? $('#custPhone').value : undefined,
+        delivery_address: state.orderType === 'delivery' ? $('#custAddress').value : undefined,
         payment_method: payMethod,
         cash_tendered_pence: payMethod === 'cash' ? cashGivenPence() : undefined,
         lines: state.basket.map((l) => ({ item_id: l.item.id, quantity: l.qty, modifier_ids: l.mods.map((m) => m.id), notes: l.notes })),
@@ -276,8 +297,30 @@ function cardView(status, { spinning = true, bad = false, actions = [] } = {}) {
   $('#cardSpinner').hidden = !spinning;
   $('#cardActions').innerHTML = actions.map(([id, label, cls]) => `<button type="button" class="${cls || 'ghost'}" data-card="${id}">${label}</button>`).join('');
 }
+// Square Point of Sale app on the same iPad/iPhone takes the card, then returns to /square-callback.html
+function handOffToSquare(order) {
+  sessionStorage.setItem('scran.pendingOrder', String(order.id));
+  const data = {
+    amount_money: { amount: String(order.total_pence), currency_code: 'GBP' },
+    callback_url: `${location.origin}/square-callback.html`,
+    client_id: state.squareAppId,
+    version: '1.3',
+    notes: `Scran order ${order.number}`,
+    state: String(order.id),
+    options: { supported_tender_types: ['CARD_FROM_READER', 'KEYED_IN_CARD'] },
+  };
+  location.href = 'square-commerce-v1://payment/create?data=' + encodeURIComponent(JSON.stringify(data));
+}
 async function startCard(order) {
   card.order = order;
+  if (state.cardMode === 'square_app') {
+    $('#cardAmount').textContent = gbp(order.total_pence);
+    $('#cardCash').hidden = true;
+    cardView('Opening Square…');
+    if (!$('#cardDialog').open) $('#cardDialog').showModal();
+    handOffToSquare(order);
+    return;
+  }
   $('#cardAmount').textContent = gbp(order.total_pence);
   $('#cardCash').hidden = true;
   cardView('Sending to the card reader…');
@@ -361,6 +404,7 @@ function renderOrders() {
       <div>
         <span class="status ${o.status}">${o.status}</span>
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
+        ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(o.customer_phone)}</div>` : ''}
         <ul>${o.lines.map((l) => `<li>${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}</li>`).join('')}</ul>
       </div>
       <div class="acts">
@@ -389,6 +433,27 @@ const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString('en
 tick(); setInterval(tick, 10_000);
 
 renderBasket();
-api('/api/config').then((c) => { state.cardMode = c.card_mode; }).catch(() => {});
+api('/api/config').then((c) => {
+  state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; renderBasket();
+}).catch(() => {});
+
+// Back from the Square app: show the order number, or the retry/cash/cancel options
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const id = q.get('paid') || q.get('unpaid');
+  if (!id) return;
+  history.replaceState(null, '', '/');
+  try {
+    const order = await api(`/api/orders/${encodeURIComponent(id)}`);
+    if (q.get('paid') && order.status !== 'pending_payment') { showDone(order); return; }
+    if (order.status !== 'pending_payment') return;
+    card.order = order;
+    $('#cardAmount').textContent = gbp(order.total_pence);
+    $('#cardCash').hidden = true;
+    $('#cardDialog').showModal();
+    const reason = q.get('reason');
+    cardFailed(reason === 'payment_canceled' ? 'Card payment cancelled in Square' : `Card not taken${reason ? ` (${reason})` : ''}`);
+  } catch (err) { console.error(err); }
+})();
 loadMenu().catch((e) => { $('#items').innerHTML = `<p class="error">Couldn't load the menu: ${esc(e.message)}</p>`; });
 connect();
