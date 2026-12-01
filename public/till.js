@@ -14,6 +14,9 @@ const state = {
   soldOutMode: false,
   cardMode: 'manual', // terminal | simulate | manual, from /api/config
   deliveriesEnabled: true,
+  loyalty: { spend_per_sausage_pence: 1000, sausages_for_reward: 5, reward_pence: 500 }, // from /api/config
+  member: null, // loyalty member on the order being paid
+  useReward: false,
   tables: [],          // floor plan from /api/tables
   tableRef: null,      // table chosen for the current eat-in order
   linkFrom: null,      // order id being linked from the Today's orders list
@@ -207,6 +210,9 @@ function discountOf(sub, d = state.discount) {
   return d.kind === 'percent' ? Math.round((sub * d.value) / 100) : Math.min(d.value, sub);
 }
 const basketTotal = () => basketSubtotal() - discountOf(basketSubtotal());
+// What the customer pays: basket total less the loyalty reward if they're using it
+const rewardOf = () => (state.member && state.useReward && payMethod !== 'comp' ? Math.min(state.loyalty.reward_pence, basketTotal()) : 0);
+const payTotal = () => basketTotal() - rewardOf();
 function renderBasket() {
   $('#lines').innerHTML = state.basket.length ? state.basket.map((l) => `
     <li class="line" data-key="${l.key}">
@@ -300,11 +306,8 @@ $('#payBtn').onclick = () => {
   $('#cashGiven').value = '';
   $('#payError').hidden = true;
   $('#compOther').value = ''; compReason = null; renderChips('#compReasons', REASONS.comp, null);
-  const total = basketTotal();
-  $('#payTotal').textContent = gbp(total);
+  state.member = null; state.useReward = false; renderMember();
   $('#cardHint').textContent = { terminal: 'sent to the card reader', simulate: 'test reader', manual: 'on the card machine', square_app: 'in the Square app' }[state.cardMode];
-  const notes = [500, 1000, 2000, 5000].filter((n) => n >= total).slice(0, 3);
-  $('#quickCash').innerHTML = [`<button type="button" data-cash="${total}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
   renderPay();
   $('#payDialog').showModal();
 };
@@ -317,8 +320,14 @@ function renderPay() {
   $('#cashPanel').hidden = payMethod !== 'cash';
   $('#compPanel').hidden = payMethod !== 'comp';
   const compWhy = $('#compOther').value.trim() || compReason;
-  const total = basketTotal();
+  const total = payTotal();
   const given = cashGivenPence();
+  if ($('#quickCash').dataset.total !== String(total)) {
+    const notes = [500, 1000, 2000, 5000].filter((n) => n >= total).slice(0, 3);
+    $('#quickCash').innerHTML = [`<button type="button" data-cash="${total}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
+    $('#quickCash').dataset.total = String(total);
+  }
+  $('#rewardWrap').hidden = !(state.member?.reward_ready) || payMethod === 'comp';
   $('#changeDue').textContent = gbp(given != null && given >= total ? given - total : 0);
   // Every order needs a name: it's the last thing asked before confirming
   const needsName = !$('#custName').value.trim();
@@ -362,6 +371,8 @@ $('#payConfirm').onclick = async () => {
         cash_tendered_pence: payMethod === 'cash' ? cashGivenPence() : undefined,
         discount: payMethod !== 'comp' && state.discount ? { kind: state.discount.kind, value: state.discount.value, reason: state.discount.reason } : undefined,
         comp_reason: payMethod === 'comp' ? ($('#compOther').value.trim() || compReason) : undefined,
+        customer_id: state.member?.id,
+        use_loyalty_reward: rewardOf() > 0 || undefined,
         lines: state.basket.map((l) => l.item.custom
           ? { custom_name: l.item.name, custom_price_pence: l.item.price_pence, quantity: l.qty, notes: l.notes }
           : { item_id: l.item.id, quantity: l.qty, modifier_ids: l.mods.map((m) => m.id), notes: l.notes }),
@@ -382,7 +393,9 @@ function showDone(order) {
   const change = lastCash ? ` · Change ${gbp(lastCash.cash_tendered_pence - lastCash.amount_pence)}`
     : order.cash_tendered_pence != null ? ` · Change ${gbp(order.cash_tendered_pence - order.total_pence)}` : '';
   const by = staffById(order.taken_by);
-  $('#doneDetail').textContent = `${by ? 'Taken by ' + by.name + ' · ' : ''}${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
+  const l = order.loyalty;
+  const loyal = !l ? '' : ` · ${order.loyalty_reward_pence ? `${gbp(order.loyalty_reward_pence)} loyalty reward used · ` : ''}${l.earned ? `+${l.earned} sausage${l.earned > 1 ? 's' : ''}, ` : ''}${l.name.split(' ')[0]} has ${l.sausages} of ${state.loyalty.sausages_for_reward}`;
+  $('#doneDetail').textContent = `${by ? 'Taken by ' + by.name + ' · ' : ''}${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}${loyal}`;
   $('#doneDialog').showModal();
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
@@ -521,6 +534,7 @@ function renderOrders() {
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
         ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(o.customer_phone)}</div>` : ''}
         ${o.discount_pence ? `<div class="meta">${o.discount_kind === 'comp' ? 'Comped' : 'Discount −' + gbp(o.discount_pence)} · ${esc(o.discount_reason || '')}</div>` : ''}
+        ${o.loyalty_reward_pence ? `<div class="meta">Loyalty reward −${gbp(o.loyalty_reward_pence)}</div>` : ''}
         ${o.payments && o.payments.length > 1 ? `<div class="meta">Paid ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}</div>` : ''}
         ${o.status === 'pending_payment' ? `<div class="meta">Still to pay ${gbp(o.remaining_pence ?? o.total_pence)}</div>` : ''}
         ${o.status === 'cancelled' && o.void_reason ? `<div class="meta">Void · ${esc(o.void_reason)}</div>` : ''}
@@ -744,6 +758,7 @@ $('#reportBtn').onclick = async () => {
       ${tile('Card taken', gbp(t.card || 0), r.voids.refunded_pence.card ? `refund due ${gbp(r.voids.refunded_pence.card)}` : '')}
       ${tile('Discounts', gbp(r.discounts.pence), `${r.discounts.count} orders`)}
       ${tile('Comps', gbp(r.comps.pence), `${r.comps.count} orders`)}
+      ${r.loyalty_rewards ? tile('Loyalty rewards', gbp(r.loyalty_rewards.pence), `${r.loyalty_rewards.count} orders`) : ''}
       ${tile('Voids', gbp(r.voids.pence), `${r.voids.count} orders`)}
     </div>
     <table class="report-table"><tbody>
@@ -755,6 +770,69 @@ $('#reportBtn').onclick = async () => {
   } catch (err) { console.error(err); }
 };
 $('#reportClose').onclick = () => $('#reportDialog').close();
+
+// ---------- Loyalty ----------
+// 1 sausage for every £10 spent, 5 sausages = £5 off. Members are found by phone, name or email.
+const sausages = (n) => '●'.repeat(Math.min(n, state.loyalty.sausages_for_reward)).padEnd(state.loyalty.sausages_for_reward, '○');
+const prettyPhone = (p) => (p && p.length === 11 ? `${p.slice(0, 5)} ${p.slice(5)}` : p || '');
+function renderMember() {
+  const m = state.member;
+  $('#memberRow').hidden = !m;
+  $('#loyaltyBtn').textContent = m ? 'Change member' : 'Loyalty search';
+  if (!m) return;
+  $('#memberInfo').innerHTML = `<b>${esc(m.name)}</b> · <span class="sausages" title="${m.sausages} sausages">${sausages(m.sausages)}</span> ${m.sausages}/${state.loyalty.sausages_for_reward}`
+    + (m.reward_ready ? ' · <b class="ready">Reward ready</b>' : ` · ${gbp(m.to_next_pence)} to the next sausage`);
+  $('#useReward').checked = state.useReward;
+  $('#rewardText').textContent = `Use ${state.loyalty.sausages_for_reward} sausages: ${gbp(state.loyalty.reward_pence)} off`;
+}
+function pickMember(m) {
+  state.member = m; state.useReward = !!m.reward_ready;
+  $('#custName').value = m.name;
+  if (state.orderType === 'delivery' && !$('#custPhone').value.trim()) $('#custPhone').value = prettyPhone(m.phone);
+  $('#loyaltyDialog').close(); renderMember(); renderPay();
+}
+$('#loyaltyBtn').onclick = () => {
+  $('#loyaltyQ').value = ''; $('#loyaltyResults').innerHTML = ''; $('#loyaltyError').hidden = true;
+  $('#newName').value = $('#custName').value.trim(); $('#newPhone').value = ''; $('#newEmail').value = ''; $('#newMarketing').checked = false;
+  renderNewMember(); $('#loyaltyDialog').showModal(); $('#loyaltyQ').focus();
+};
+$('#loyaltyClose').onclick = () => $('#loyaltyDialog').close();
+$('#memberRemove').onclick = () => { state.member = null; state.useReward = false; renderMember(); renderPay(); };
+$('#useReward').addEventListener('change', () => { state.useReward = $('#useReward').checked; renderPay(); });
+let loyaltySearch = 0;
+$('#loyaltyQ').addEventListener('input', () => {
+  const q = $('#loyaltyQ').value.trim(); const mine = ++loyaltySearch;
+  // Typing a number fills the new member's phone; typing a name fills their name
+  if (/^[\d\s+]{3,}$/.test(q)) $('#newPhone').value = q; else if (q && !$('#newName').value) $('#newName').value = q;
+  renderNewMember();
+  clearTimeout($('#loyaltyQ')._t);
+  $('#loyaltyQ')._t = setTimeout(async () => {
+    const list = q.length >= 2 ? await api(`/api/customers?q=${encodeURIComponent(q)}`).catch(() => []) : [];
+    if (mine !== loyaltySearch) return;
+    $('#loyaltyResults').innerHTML = list.length ? list.map((c) => `<li><button type="button" data-member="${c.id}">
+      <span><b>${esc(c.name)}</b><small>${esc(prettyPhone(c.phone))}${c.email ? ' · ' + esc(c.email) : ''}</small></span>
+      <span class="sausages">${sausages(c.sausages)}${c.reward_ready ? ' <b class="ready">Reward ready</b>' : ''}</span></button></li>`).join('')
+      : q.length >= 2 ? '<li class="meta">No member found. Add them below.</li>' : '';
+    $('#loyaltyResults')._list = list;
+  }, 250);
+});
+$('#loyaltyResults').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-member]'); if (!b) return;
+  pickMember($('#loyaltyResults')._list.find((c) => c.id === Number(b.dataset.member)));
+});
+function renderNewMember() {
+  const ok = $('#newName').value.trim() && $('#newPhone').value.replace(/\D/g, '').length >= 10;
+  $('#loyaltyCreate').disabled = !ok;
+  $('#loyaltyCreate').textContent = ok ? 'Add member' : 'Name and phone needed';
+}
+['#newName', '#newPhone', '#newEmail'].forEach((id) => $(id).addEventListener('input', renderNewMember));
+$('#loyaltyCreate').onclick = async () => {
+  try {
+    const c = await api('/api/customers', { method: 'POST', body: JSON.stringify({
+      name: $('#newName').value, phone: $('#newPhone').value, email: $('#newEmail').value, marketing_ok: $('#newMarketing').checked }) });
+    pickMember(c);
+  } catch (err) { $('#loyaltyError').textContent = err.message; $('#loyaltyError').hidden = false; }
+};
 
 // ---------- Floor plan ----------
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -847,6 +925,7 @@ renderBasket();
 api('/api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(); }).catch(() => {});
 api('/api/tables').then((t) => { state.tables = t; }).catch(() => {});
 api('/api/config').then((c) => {
+  if (c.loyalty) state.loyalty = c.loyalty;
   state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; renderBasket();
 }).catch(() => {});
 

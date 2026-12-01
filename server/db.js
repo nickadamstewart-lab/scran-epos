@@ -149,6 +149,16 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+-- Loyalty members: 1 sausage per £10 spent, 5 sausages = £5 off. Balances are worked out from orders.
+CREATE TABLE IF NOT EXISTS customers (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL UNIQUE,          -- digits only, UK format starting 0
+  email TEXT,
+  marketing_ok INTEGER NOT NULL DEFAULT 0, -- agreed to emails from Scran
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_day ON orders(business_day);
 `;
@@ -163,9 +173,11 @@ export function openDb(file) {
   if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER'], ['taken_by', 'TEXT'], ['discount_kind', 'TEXT'], ['discount_value', 'INTEGER'],
-    ['discount_pence', 'INTEGER NOT NULL DEFAULT 0'], ['discount_reason', 'TEXT'], ['void_reason', 'TEXT'], ['voided_by', 'TEXT'], ['voided_at', 'TEXT']]) {
+    ['discount_pence', 'INTEGER NOT NULL DEFAULT 0'], ['discount_reason', 'TEXT'], ['void_reason', 'TEXT'], ['voided_by', 'TEXT'], ['voided_at', 'TEXT'],
+    ['customer_id', 'INTEGER'], ['loyalty_reward_pence', 'INTEGER NOT NULL DEFAULT 0'], ['loyalty_sausages_used', 'INTEGER NOT NULL DEFAULT 0']]) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id)');
   if (db.prepare('SELECT COUNT(*) AS n FROM floor_tables').get().n === 0) setTables(db, DEFAULT_TABLES);
   return db;
 }
@@ -291,6 +303,13 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   }
   if (!PAYMENT_METHODS.includes(input.payment_method)) throw new OrderError('payment_method must be card, cash, split, comp or unpaid');
   if (!Array.isArray(input.lines) || input.lines.length === 0) throw new OrderError('Order has no items');
+  const member = input.customer_id != null ? getCustomer(db, Number(input.customer_id)) : null;
+  if (input.customer_id != null && !member) throw new OrderError('Unknown loyalty member');
+  if (input.use_loyalty_reward && !member) throw new OrderError('Choose the loyalty member first');
+  if (input.use_loyalty_reward && input.payment_method === 'comp') throw new OrderError('A comped bill does not need the loyalty reward');
+  if (input.use_loyalty_reward && member.sausages < LOYALTY.sausages_for_reward) {
+    throw new OrderError(`${member.name} has ${member.sausages} of ${LOYALTY.sausages_for_reward} sausages, not enough for the reward yet`);
+  }
 
   const getItem = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1');
   const getLinks = db.prepare(`SELECT g.* FROM item_modifier_groups l JOIN modifier_groups g ON g.id = l.group_id WHERE l.item_id = ?`);
@@ -332,7 +351,8 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   const subtotal = priced.reduce((s, l) => s + l.total, 0);
   // UK menu prices are VAT-inclusive, so discounts come straight off the total
   const disc = priceDiscount(subtotal, input);
-  const total = subtotal - disc.pence;
+  const reward = input.use_loyalty_reward ? Math.min(LOYALTY.reward_pence, subtotal - disc.pence) : 0;
+  const total = subtotal - disc.pence - reward;
   if (input.payment_method === 'cash' && input.cash_tendered_pence != null && input.cash_tendered_pence < total) {
     throw new OrderError('Cash tendered is less than the total');
   }
@@ -344,8 +364,8 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
     const { n } = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day);
     const { lastInsertRowid } = db.prepare(`INSERT INTO orders
       (number, business_day, order_type, taken_by, discount_kind, discount_value, discount_pence, discount_reason, customer_name, customer_phone, delivery_address, table_ref, notes, status, payment_method,
-       subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+       subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at, customer_id, loyalty_reward_pence, loyalty_sausages_used)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       n, day, input.order_type, input.taken_by || null, disc.kind, disc.value, disc.pence, disc.reason, input.customer_name?.trim() || null,
       input.order_type === 'delivery' ? input.customer_phone.trim() : (input.customer_phone?.trim() || null),
       input.order_type === 'delivery' ? input.delivery_address.trim() : null,
@@ -353,6 +373,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
       input.notes?.trim() || null, awaitPayment ? 'pending_payment' : 'new', input.payment_method, subtotal, total,
       input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null,
       awaitPayment || input.payment_method === 'unpaid' ? null : ts, ts, ts,
+      member?.id ?? null, reward, reward ? LOYALTY.sausages_for_reward : 0,
     );
     const orderId = Number(lastInsertRowid);
     const insLine = db.prepare(`INSERT INTO order_lines
@@ -383,6 +404,7 @@ export function getOrder(db, id) {
   const paid = payments.reduce((t, p) => t + p.amount_pence, 0);
   return {
     ...o,
+    loyalty: o.customer_id != null ? orderLoyalty(db, o) : null,
     paid_pence: paid,
     remaining_pence: Math.max(0, o.total_pence - paid),
     payments,
@@ -500,7 +522,7 @@ export function compOrder(db, id, { reason, by } = {}, now = new Date()) {
   if (o.status !== 'pending_payment' || o.paid_pence > 0) throw new OrderError('Only unpaid bills can be comped. Void a paid bill instead.');
   if (!String(reason ?? '').trim()) throw new OrderError('Say why the bill is comped');
   const ts = now.toISOString();
-  db.prepare(`UPDATE orders SET discount_kind = 'comp', discount_value = 100, discount_pence = subtotal_pence, discount_reason = ?,
+  db.prepare(`UPDATE orders SET discount_kind = 'comp', discount_value = 100, discount_pence = subtotal_pence, discount_reason = ?, loyalty_reward_pence = 0, loyalty_sausages_used = 0,
     total_pence = 0, payment_method = 'comp', status = 'new', paid_at = ?, updated_at = ?, taken_by = COALESCE(taken_by, ?) WHERE id = ?`)
     .run(String(reason).trim().slice(0, 80), ts, ts, by ?? null, id);
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
@@ -522,6 +544,96 @@ export function voidOrder(db, id, { reason, by } = {}, now = new Date()) {
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'cancelled', ts);
   const after = getOrder(db, id);
   return { ...after, refund_due_pence: after.paid_pence, refund_by_method: after.payments.reduce((m, p) => ({ ...m, [p.method]: (m[p.method] || 0) + p.amount_pence }), {}) };
+}
+
+// ---------- Loyalty ----------
+
+export const LOYALTY = { spend_per_sausage_pence: 1000, sausages_for_reward: 5, reward_pence: 500 };
+
+/** UK phone to digits starting 0 (07700 900123, +44 7700 900123 and 447700900123 all match). */
+export function normalisePhone(raw) {
+  let d = String(raw ?? '').replace(/\D/g, '');
+  if (d.startsWith('44')) d = '0' + d.slice(2);
+  if (d.startsWith('0044')) d = '0' + d.slice(4);
+  return d;
+}
+const COUNTS = `status NOT IN ('cancelled', 'pending_payment') AND payment_method != 'unpaid'`;
+
+function balance(db, customerId) {
+  const { spend, visits } = db.prepare(`SELECT COALESCE(SUM(total_pence), 0) AS spend, COUNT(*) AS visits FROM orders WHERE customer_id = ? AND ${COUNTS}`).get(customerId);
+  const { used } = db.prepare(`SELECT COALESCE(SUM(loyalty_sausages_used), 0) AS used FROM orders WHERE customer_id = ? AND status != 'cancelled'`).get(customerId);
+  const earned = Math.floor(spend / LOYALTY.spend_per_sausage_pence);
+  return { spend_pence: spend, visits, sausages_earned: earned, sausages: earned - used,
+    to_next_pence: LOYALTY.spend_per_sausage_pence - (spend % LOYALTY.spend_per_sausage_pence) };
+}
+
+export function getCustomer(db, id) {
+  const c = db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
+  if (!c) return null;
+  const b = balance(db, c.id);
+  return { ...c, marketing_ok: !!c.marketing_ok, ...b, reward_ready: b.sausages >= LOYALTY.sausages_for_reward };
+}
+
+/** Search members by phone (3+ digits), name or email. */
+export function searchCustomers(db, q, limit = 8) {
+  const text = String(q ?? '').trim();
+  if (text.length < 2) return [];
+  const digits = text.replace(/\D/g, '');
+  const rows = digits.length >= 3 && digits.length >= text.replace(/\s/g, '').length - 1
+    ? db.prepare('SELECT id FROM customers WHERE phone LIKE ? ORDER BY name LIMIT ?').all(`%${normalisePhone(digits).replace(/^0/, '') || digits}%`, limit)
+    : db.prepare('SELECT id FROM customers WHERE name LIKE ? OR email LIKE ? ORDER BY name LIMIT ?').all(`%${text}%`, `%${text}%`, limit);
+  return rows.map((r) => getCustomer(db, r.id));
+}
+
+function cleanCustomer(input, partial = false) {
+  const out = {};
+  if (!partial || input.name !== undefined) {
+    out.name = String(input.name ?? '').trim().slice(0, 40);
+    if (!out.name) throw new OrderError('Loyalty members need a name');
+  }
+  if (!partial || input.phone !== undefined) {
+    out.phone = normalisePhone(input.phone);
+    if (!/^0\d{9,10}$/.test(out.phone)) throw new OrderError('Enter a UK phone number, e.g. 07700 900123');
+  }
+  if (!partial || input.email !== undefined) {
+    const e = String(input.email ?? '').trim().toLowerCase().slice(0, 120);
+    if (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new OrderError('That email address does not look right');
+    out.email = e || null;
+  }
+  if (!partial || input.marketing_ok !== undefined) out.marketing_ok = input.marketing_ok ? 1 : 0;
+  return out;
+}
+
+export function createCustomer(db, input, now = new Date()) {
+  const c = cleanCustomer(input);
+  const existing = db.prepare('SELECT id FROM customers WHERE phone = ?').get(c.phone);
+  if (existing) throw new OrderError(`That phone number already belongs to ${getCustomer(db, existing.id).name}`);
+  const { lastInsertRowid } = db.prepare('INSERT INTO customers (name, phone, email, marketing_ok, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(c.name, c.phone, c.email, c.marketing_ok, now.toISOString());
+  return getCustomer(db, Number(lastInsertRowid));
+}
+
+export function updateCustomer(db, id, input) {
+  if (!getCustomer(db, id)) return null;
+  const c = cleanCustomer(input, true);
+  if (c.phone) {
+    const other = db.prepare('SELECT id FROM customers WHERE phone = ? AND id != ?').get(c.phone, id);
+    if (other) throw new OrderError(`That phone number already belongs to ${getCustomer(db, other.id).name}`);
+  }
+  const keys = Object.keys(c);
+  if (keys.length) db.prepare(`UPDATE customers SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => c[k]), id);
+  return getCustomer(db, id);
+}
+
+/** Loyalty shown on an order: the member's balance now, and sausages this order earned. */
+function orderLoyalty(db, o) {
+  const c = getCustomer(db, o.customer_id);
+  if (!c) return null;
+  const counts = !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
+  const { before } = db.prepare(`SELECT COALESCE(SUM(total_pence), 0) AS before FROM orders WHERE customer_id = ? AND id < ? AND ${COUNTS}`).get(o.customer_id, o.id);
+  const per = LOYALTY.spend_per_sausage_pence;
+  return { customer_id: c.id, name: c.name, sausages: c.sausages, to_next_pence: c.to_next_pence, reward_ready: c.reward_ready,
+    earned: counts ? Math.floor((before + o.total_pence) / per) - Math.floor(before / per) : 0, used: o.loyalty_sausages_used };
 }
 
 // ---------- Most popular ----------
@@ -559,12 +671,14 @@ export function dayReport(db, day = londonDay()) {
   }
   const comps = live.filter((o) => o.discount_kind === 'comp');
   const discounted = live.filter((o) => o.discount_kind && o.discount_kind !== 'comp');
+  const rewarded = live.filter((o) => o.loyalty_reward_pence > 0);
   return {
     day,
     orders: live.length,
     gross_pence: sum(live, (o) => o.subtotal_pence),
     discounts: { count: discounted.length, pence: sum(discounted, (o) => o.discount_pence) },
     comps: { count: comps.length, pence: sum(comps, (o) => o.discount_pence) },
+    loyalty_rewards: { count: rewarded.length, pence: sum(rewarded, (o) => o.loyalty_reward_pence) },
     net_pence: sum(live, (o) => o.total_pence),
     takings_pence: takings, // by payment method
     unpaid_pence: sum(live.filter((o) => o.payment_method === 'unpaid'), (o) => o.total_pence),

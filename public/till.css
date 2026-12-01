@@ -129,7 +129,7 @@ dialog.card-wait footer { justify-content: center; flex-wrap: wrap; }
 .delivery-toggle.off { background: #4a1a14; }
 .delivery-toggle.off b { color: #ff8a7a; }
 .order-card .addr { color: var(--text); font-size: 14px; margin-top: 4px; }
-.kitchen-link { text-decoration: none; display: inline-flex; align-items: center; border-radius: var(--radius); font-weight: 600; }
+.kitchen-link { text-decoration: none; display: inline-flex; align-items: center; border-radius: var(--radius); font-weight: 600; color: var(--text); }
 
 .table-pick { margin: 0 12px 6px; padding: 14px; background: var(--panel2); font-weight: 700; border: 2px dashed var(--line); }
 .table-pick.set { border-style: solid; border-color: var(--accent); }
@@ -199,3 +199,22 @@ dialog.floor { width: min(1100px, 97vw); }
 .item .rank { position: absolute; top: 8px; right: 10px; min-width: 26px; height: 26px; border-radius: 13px; background: var(--accent); color: #fff; font-weight: 800; font-size: 14px; display: grid; place-items: center; padding: 0 6px; }
 .item:has(.rank) .name { padding-right: 34px; }
 .popular-empty { grid-column: 1 / -1; padding: 8px 4px; }
+
+/* Customer name + loyalty */
+.cust-name .name-row { display: flex; gap: 8px; }
+.cust-name .name-row input { flex: 1; }
+.member-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; padding: 10px 12px; background: var(--panel2); border-left: 4px solid var(--accent); }
+.member-row #memberInfo { flex: 1; }
+.member-row .reward { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.sausages { letter-spacing: 2px; color: var(--accent); }
+.ready { color: var(--good, #3fb950); }
+#loyaltyDialog .search { width: 100%; font-size: 20px; padding: 12px; }
+.member-list { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
+.member-list button { width: 100%; display: flex; justify-content: space-between; align-items: center; text-align: left; padding: 12px; background: var(--panel); }
+.member-list small { display: block; color: var(--muted); }
+.new-member { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.new-member h3 { margin: 4px 0 8px; }
+.new-member .check { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+[hidden] { display: none !important; }
+input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.member-row .reward { padding: 6px 10px; background: var(--panel); border-radius: 10px; }

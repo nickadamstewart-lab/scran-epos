@@ -113,6 +113,15 @@ The server always re-prices orders from the menu and checks option rules, so the
 - **Custom item**: the "+ Custom item" tile adds anything at any price (up to £500).
 - **End of day**: the button on Today's orders shows net sales, cash and card taken, discounts, comps, voids and a breakdown by order type (`GET /api/reports/day?day=YYYY-MM-DD`).
 
+## Loyalty (sausages)
+
+- Customers earn **1 sausage for every £10 they spend**. Spend carries over between visits: £9 one day and £1.50 the next earns a sausage. Earning is based on what they actually paid, after any discount.
+- **5 sausages = £5 off** an order. When a member has 5, the till ticks "Use 5 sausages: £5 off" for you. Untick it if they want to save it for another time.
+- Members are found with **Loyalty search** next to the customer name, by phone number, name or email. New members need a name and a UK phone number. Email is optional, and there's a separate tick box for whether they agree to marketing emails.
+- The customer name stays free text. Picking a member fills it in, and you can still change it.
+- Balances are worked out from orders, so they never drift: voided orders take back their sausages, and voiding or comping an order that used the reward gives the 5 sausages back. Unpaid, pay-later and split bills still being paid don't earn sausages yet.
+- API: `GET /api/customers?q=`, `POST /api/customers`, `GET/PATCH /api/customers/:id`. Orders take `customer_id` and `use_loyalty_reward`, and return `loyalty` (balance, earned, used) and `loyalty_reward_pence`.
+
 ## Popular tab
 
 The first tab on the till, "★ Popular", lists the most ordered items from the last 4 weeks, highest first, counted by quantity (`GET /api/popular`). Voided and unpaid orders and custom items don't count. It updates by itself after each order, and the till opens on it once at least 4 items have history.

@@ -86,7 +86,15 @@
         <label class="notes">Cash given <input id="cashGiven" inputmode="decimal" placeholder="0.00"></label>
         <div class="change">Change: <strong id="changeDue">£0.00</strong></div>
       </div>
-      <label class="notes cust-name"><span id="custLabel">Customer name</span> <input id="custName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Name for the order"></label>
+      <div class="cust-name">
+        <label class="notes" for="custName" id="custLabel">Customer name</label>
+        <div class="name-row"><input id="custName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Name for the order"><button type="button" class="ghost" id="loyaltyBtn">Loyalty search</button></div>
+        <div class="member-row" id="memberRow" hidden>
+          <span id="memberInfo"></span>
+          <label class="reward" id="rewardWrap" hidden><input type="checkbox" id="useReward"> <span id="rewardText">Use 5 sausages: £5 off</span></label>
+          <button type="button" class="x" id="memberRemove" aria-label="Remove loyalty member">×</button>
+        </div>
+      </div>
       <p class="error" id="payError" hidden></p>
       <footer>
         <button type="button" class="ghost" id="payCancel">Back</button>
@@ -99,6 +107,22 @@
   <dialog id="whoDialog" class="sheet">
     <header><h2>Who's taking orders?</h2><button type="button" class="ghost" id="whoClose">Close</button></header>
     <div class="who-list" id="whoList"></div>
+  </dialog>
+
+  <!-- Loyalty: find or add a member -->
+  <dialog id="loyaltyDialog" class="sheet">
+    <header><h2>Loyalty</h2><button type="button" class="ghost" id="loyaltyClose">Close</button></header>
+    <input id="loyaltyQ" class="search" maxlength="60" autocomplete="off" placeholder="Search phone number, name or email">
+    <ul class="member-list" id="loyaltyResults"></ul>
+    <div class="new-member">
+      <h3>New member</h3>
+      <label class="notes">Name <input id="newName" maxlength="40" autocomplete="off" autocapitalize="words"></label>
+      <label class="notes">Phone number <input id="newPhone" type="tel" inputmode="tel" maxlength="20" autocomplete="off" placeholder="07700 900123"></label>
+      <label class="notes">Email (optional) <input id="newEmail" type="email" inputmode="email" maxlength="120" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" id="newMarketing"> Happy to get emails from Scran about offers</label>
+      <p class="error" id="loyaltyError" hidden></p>
+      <footer><button type="button" class="primary" id="loyaltyCreate" disabled>Add member</button></footer>
+    </div>
   </dialog>
 
   <!-- Discount -->

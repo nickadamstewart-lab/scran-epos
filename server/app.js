@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, popularItems, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, popularItems, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -20,6 +20,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
   // Tells the till how card payments work on this install: terminal | simulate | manual
   app.get('/api/config', (_req, res) => res.json({
     card_mode: reader.mode,
+    loyalty: LOYALTY,
     ...(reader.mode === 'square_app' ? { square_application_id: reader.applicationId } : {}),
     ...getSettings(db),
   }));
@@ -173,6 +174,20 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     if (!order) return res.status(404).json({ error: 'Not found' });
     broadcast('order.updated', order);
     res.json(order);
+  });
+
+  // Loyalty members: 1 sausage per £10, 5 sausages = £5 off
+  app.get('/api/customers', (req, res) => res.json(searchCustomers(db, req.query.q)));
+  app.get('/api/customers/:id', (req, res) => {
+    const c = getCustomer(db, Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Not found' });
+    res.json(c);
+  });
+  app.post('/api/customers', (req, res) => res.status(201).json(createCustomer(db, req.body || {})));
+  app.patch('/api/customers/:id', (req, res) => {
+    const c = updateCustomer(db, Number(req.params.id), req.body || {});
+    if (!c) return res.status(404).json({ error: 'Not found' });
+    res.json(c);
   });
 
   // Most ordered items, for the till's Popular tab

@@ -28,7 +28,28 @@ const shim = `
     orders.filter(x => x.group_id === g).forEach(x => setTimeout(() => emit('order.updated', x)));
   };
   let pid = 0;
-  const refresh = (o) => { o.paid_pence = o.payments.reduce((s, p) => s + p.amount_pence, 0); o.remaining_pence = o.status === 'pending_payment' ? Math.max(0, o.total_pence - o.paid_pence) : 0; return o; };
+  // Loyalty: 1 sausage per £10 spent, 5 sausages = £5 off (balances worked out from orders, like the server)
+  const LOYALTY = { spend_per_sausage_pence: 1000, sausages_for_reward: 5, reward_pence: 500 };
+  const customers = [];
+  const counts = (o) => !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
+  const member = (id) => {
+    const c = customers.find(x => x.id === id); if (!c) return null;
+    const mine = orders.filter(o => o.customer_id === id);
+    const spend = mine.filter(counts).reduce((t, o) => t + o.total_pence, 0);
+    const used = mine.filter(o => o.status !== 'cancelled').reduce((t, o) => t + (o.loyalty_sausages_used || 0), 0);
+    const sausages = Math.floor(spend / 1000) - used;
+    return { ...c, spend_pence: spend, sausages, to_next_pence: 1000 - spend % 1000, reward_ready: sausages >= 5 };
+  };
+  const phoneOf = (raw) => { let d = String(raw || '').replace(/\\D/g, ''); if (d.startsWith('44')) d = '0' + d.slice(2); return d; };
+  const withLoyalty = (o) => {
+    if (o.customer_id == null) return o;
+    const c = member(o.customer_id);
+    const before = orders.filter(x => x.customer_id === o.customer_id && x.id < o.id && counts(x)).reduce((t, x) => t + x.total_pence, 0);
+    o.loyalty = { customer_id: c.id, name: c.name, sausages: c.sausages, to_next_pence: c.to_next_pence, reward_ready: c.reward_ready,
+      earned: counts(o) ? Math.floor((before + o.total_pence) / 1000) - Math.floor(before / 1000) : 0, used: o.loyalty_sausages_used };
+    return o;
+  };
+  const refresh = (o) => { withLoyalty(o); o.paid_pence = o.payments.reduce((s, p) => s + p.amount_pence, 0); o.remaining_pence = o.status === 'pending_payment' ? Math.max(0, o.total_pence - o.paid_pence) : 0; return o; };
   // Takes one payment (cash or card); the order goes to the kitchen once it is fully paid
   const pay = (o, method, amount, extra = {}) => {
     if (o.status !== 'pending_payment') throw new Error('Order is not waiting for payment');
@@ -56,9 +77,11 @@ const shim = `
     const takings = {}, refunds = {}, byType = {};
     for (const o of orders) for (const p of o.payments) { const t = o.status === 'cancelled' ? refunds : takings; t[p.method] = (t[p.method] || 0) + p.amount_pence; }
     for (const o of live) { byType[o.order_type] ??= { orders: 0, total_pence: 0 }; byType[o.order_type].orders++; byType[o.order_type].total_pence += o.total_pence; }
+    const rewarded = live.filter(o => o.loyalty_reward_pence > 0);
     const comps = live.filter(o => o.discount_kind === 'comp'), disc = live.filter(o => o.discount_kind && o.discount_kind !== 'comp');
     return { day: new Date().toISOString().slice(0, 10), orders: live.length, gross_pence: sum(live, o => o.subtotal_pence),
       discounts: { count: disc.length, pence: sum(disc, o => o.discount_pence) }, comps: { count: comps.length, pence: sum(comps, o => o.discount_pence) },
+      loyalty_rewards: { count: rewarded.length, pence: sum(rewarded, o => o.loyalty_reward_pence) },
       net_pence: sum(live, o => o.total_pence), takings_pence: takings, unpaid_pence: sum(live.filter(o => o.payment_method === 'unpaid'), o => o.total_pence),
       voids: { count: voids.length, pence: sum(voids, o => o.total_pence), refunded_pence: refunds }, by_type: byType,
       average_pence: live.length ? Math.round(sum(live, o => o.total_pence) / live.length) : 0 };
@@ -70,7 +93,23 @@ const shim = `
     const body = opts.body ? JSON.parse(opts.body) : null;
     const method = opts.method || 'GET';
     let m;
-    if (url === '/api/config') return json({ card_mode: 'simulate', ...settings });
+    if (url === '/api/config') return json({ card_mode: 'simulate', loyalty: LOYALTY, ...settings });
+    if (url.startsWith('/api/customers?')) {
+      const q = decodeURIComponent(url.split('q=')[1] || '').trim(); const d = q.replace(/\\D/g, '');
+      const hit = d.length >= 3 && d.length >= q.replace(/\\s/g, '').length - 1
+        ? customers.filter(c => c.phone.includes(phoneOf(d).replace(/^0/, '') || d))
+        : q.length >= 2 ? customers.filter(c => (c.name + ' ' + (c.email || '')).toLowerCase().includes(q.toLowerCase())) : [];
+      return json(hit.slice(0, 8).map(c => member(c.id)));
+    }
+    if (url === '/api/customers' && method === 'POST') {
+      const name = String(body.name || '').trim(), phone = phoneOf(body.phone), email = String(body.email || '').trim().toLowerCase() || null;
+      if (!name) throw new Error('Loyalty members need a name');
+      if (!/^0\\d{9,10}$/.test(phone)) throw new Error('Enter a UK phone number, e.g. 07700 900123');
+      if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new Error('That email address does not look right');
+      const dup = customers.find(c => c.phone === phone); if (dup) throw new Error('That phone number already belongs to ' + dup.name);
+      customers.push({ id: customers.length + 1, name, phone, email, marketing_ok: !!body.marketing_ok });
+      return json(member(customers.length), 201);
+    }
     if (url === '/api/settings' && method === 'PATCH') { Object.assign(settings, body); setTimeout(() => emit('settings.updated', settings)); return json(settings); }
     if (url === '/api/menu') return json(MENU);
     if (url === '/api/tables' && method === 'GET') return json(TABLES);
@@ -99,7 +138,7 @@ const shim = `
       if (!String(body.reason || '').trim()) throw new Error(m[2] === 'comp' ? 'Say why the bill is comped' : 'Say why the bill is voided');
       if (m[2] === 'comp') {
         if (o.status !== 'pending_payment' || o.paid_pence > 0) throw new Error('Only unpaid bills can be comped. Void a paid bill instead.');
-        Object.assign(o, { discount_kind: 'comp', discount_value: 100, discount_pence: o.subtotal_pence, discount_reason: body.reason, total_pence: 0, payment_method: 'comp', status: 'new' });
+        Object.assign(o, { loyalty_reward_pence: 0, loyalty_sausages_used: 0, discount_kind: 'comp', discount_value: 100, discount_pence: o.subtotal_pence, discount_reason: body.reason, total_pence: 0, payment_method: 'comp', status: 'new' });
         refresh(o); setTimeout(() => emit('order.created', o)); return json(o);
       }
       if (o.status === 'cancelled') throw new Error('Order is already void');
@@ -145,16 +184,20 @@ const shim = `
         if (d.kind === 'percent') { if (!(v >= 1 && v <= 100)) throw new Error('Percentage must be 1 to 100'); disc = { kind: 'percent', value: v, pence: Math.round(subtotal * v / 100), reason }; }
         else { if (!(v > 0) || v > subtotal) throw new Error('Discount is more than the bill'); disc = { kind: 'amount', value: v, pence: v, reason }; }
       }
-      const total = subtotal - disc.pence;
+      const m0 = body.customer_id != null ? member(body.customer_id) : null;
+      if (body.use_loyalty_reward && !(m0 && m0.reward_ready)) throw new Error('Not enough sausages for the reward yet');
+      const reward = body.use_loyalty_reward && body.payment_method !== 'comp' ? Math.min(500, subtotal - disc.pence) : 0;
+      const total = subtotal - disc.pence - reward;
       const now = new Date().toISOString();
       const card = body.payment_method === 'card' || body.payment_method === 'split';
       const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, taken_by: body.taken_by || null, table_ref: body.table_ref || null, group_id: null, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
         status: card ? 'pending_payment' : 'new', payment_method: body.payment_method, subtotal_pence: subtotal, total_pence: total,
         discount_kind: disc.kind, discount_value: disc.value, discount_pence: disc.pence, discount_reason: disc.reason, payments: [],
+        customer_id: m0 ? m0.id : null, loyalty_reward_pence: reward, loyalty_sausages_used: reward ? 5 : 0,
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
       if (body.payment_method === 'cash' && total > 0) o.payments.push({ id: ++pid, method: 'cash', amount_pence: total, cash_tendered_pence: body.cash_tendered_pence ?? null, at: now });
       refresh(o);
-      orders.unshift(o);
+      orders.unshift(o); refresh(o);
       if (body.link_to_order_id) group(o, orders.find(x => x.id === body.link_to_order_id));
       setTimeout(() => emit(o.status === 'pending_payment' ? 'order.updated' : 'order.created', o)); return json(o, 201);
     }
