@@ -179,3 +179,15 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
   .stations button { padding: 10px 10px; }
   .stations .n { margin-left: 4px; }
 }
+
+/* Pop-ups about the other screen's progress (front of house hears from the kitchen) */
+.notices { position: fixed; top: 72px; right: 14px; width: min(380px, 92vw); display: flex; flex-direction: column; gap: 10px; z-index: 5; }
+.notice { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; text-align: left; padding: 12px 14px; background: #262626; border-left: 6px solid var(--c, var(--muted)); box-shadow: 0 8px 24px rgba(0,0,0,.5); animation: slidein .3s ease-out; }
+.notice .ic { grid-row: span 2; font-size: 22px; }
+.notice .tx { font-weight: 700; font-size: 16px; }
+.notice .tm { color: var(--muted); font-size: 12px; }
+.notice.ready { background: #173d25; border-left-color: var(--ok); }
+.notice.ready .tx { font-size: 18px; }
+@keyframes slidein { from { transform: translateX(30px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .notice { animation: none; } }
+.t-others .ok { color: var(--ok); }

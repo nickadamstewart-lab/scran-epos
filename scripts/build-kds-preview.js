@@ -63,6 +63,21 @@ const shim = `
   let n = 0;
   setInterval(() => { if (!settings.deliveries_enabled && n % demo.length === 2) n++; emit('order.created', clone(add(demo[n++ % demo.length]()))); }, 40000);
 
+  // Pretend the kitchen is working too, so the front of house screen gets its notifications:
+  // every 20 seconds the kitchen starts the oldest unclaimed order, then finishes it 20 seconds later.
+  const kitchenLines = (o) => o.lines.filter(l => (screens.assign[l.category] || screens.default) === 'kitchen');
+  setInterval(() => {
+    const open = orders.filter(o => ['new', 'preparing'].includes(o.status) && kitchenLines(o).some(l => !l.done));
+    const doing = open.find(o => o.claims.kitchen && Date.now() - (o._claimedAt || 0) > 20000);
+    if (doing) {
+      kitchenLines(doing).forEach(l => l.done = true);
+      if (doing.lines.every(l => l.done)) setStatus(doing, 'ready');
+      emit('kds.lines', clone(doing)); return;
+    }
+    const next = open.find(o => !o.claims.kitchen);
+    if (next) { next.claims.kitchen = shift.kitchen[0] || 'brendan'; next._claimedAt = Date.now(); if (next.status === 'new') next.status = 'preparing'; emit('kds.lines', clone(next)); }
+  }, 20000);
+
   const setStatus = (o, s) => { const was = o.status; o.status = s; if (s === 'ready' && was !== 'ready') prep.push((Date.now() - Date.parse(o.paid_at)) / 60000); };
   window.fetch = async (url, opts = {}) => {
     const body = opts.body ? JSON.parse(opts.body) : null;

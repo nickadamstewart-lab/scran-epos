@@ -26,6 +26,7 @@
   </header>
 
   <main class="board" id="board"></main>
+  <div class="notices" id="notices" aria-live="polite"></div>
 
   <footer class="ready-rail" id="readyRail">
     <span class="rail-label">Ready</span>
@@ -52,6 +53,7 @@
       <label>Turn red after <input type="number" id="lateMins" min="1" max="120"> minutes</label>
       <label class="check"><input type="checkbox" id="soundOn"> Chime on new orders</label>
       <label class="check"><input type="checkbox" id="speakOn"> Read new orders aloud</label>
+      <label class="check"><input type="checkbox" id="notifyOn"> Notify this screen when another screen starts an order or has it ready to collect</label>
       <label class="check"><input type="checkbox" id="railOn"> Show the Ready rail (for the pass / expo screen)</label>
     </div>
     <p class="muted">The settings above are saved on this unit only. Pick which screen this unit shows with the tabs at the top,

@@ -20,6 +20,8 @@ const state = {
   lateMins: saved.lateMins ?? 12,
   soundOn: saved.soundOn ?? true,
   speakOn: saved.speakOn ?? true,
+  notifyOn: saved.notifyOn ?? null, // null: on for every screen except the default (Kitchen) screen
+  notices: [],                // pop-ups about other screens' progress
   railOn: saved.railOn ?? true,
   staff: [],                  // [{ id, name, colour }] the team, shared
   shift: {},                  // { screenId: [staffId] } who is in today
@@ -30,7 +32,7 @@ const state = {
 };
 const save = () => store.set(({
   screen: state.lockScreen ? saved.screen : state.screen,
-  warnMins: state.warnMins, lateMins: state.lateMins, soundOn: state.soundOn, speakOn: state.speakOn, railOn: state.railOn,
+  warnMins: state.warnMins, lateMins: state.lateMins, soundOn: state.soundOn, speakOn: state.speakOn, notifyOn: state.notifyOn, railOn: state.railOn,
 }));
 
 // ---------- API ----------
@@ -112,10 +114,61 @@ function upsert(order, type) {
     state.fresh.add(order.id); setTimeout(() => state.fresh.delete(order.id), 4000);
     if (visibleLines(order).length) { chime(); announce(order); }
   }
+  if (prev) notifyProgress(prev, order);
   state.orders.set(order.id, order);
   if (order.status === 'ready' && prev?.status !== 'ready') loadStats();
   render();
 }
+
+// ---------- Notifications from other screens ----------
+// e.g. front of house hears "Brendan has started Alex's order" and "Alex's order is ready to collect"
+const notifying = () => state.screen !== 'all' && (state.notifyOn ?? state.screen !== state.config.default);
+const sayName = (o) => (o.customer_name ? `${sayable(o.customer_name)}'s order` : `A ${SPOKEN_TYPE[o.order_type] || ''} order`);
+function notifyProgress(prev, o) {
+  if (!notifying()) return;
+  for (const sc of state.config.screens) {
+    if (sc.id === state.screen) continue;
+    const lines = visibleLines(o, sc.id); if (!lines.length) continue;
+    const where = o.table_ref ? ` · Table ${o.table_ref}` : '';
+    const wasDone = visibleLines(prev, sc.id).every((l) => l.done);
+    const nowDone = lines.every((l) => l.done);
+    if (nowDone && !wasDone) {
+      const whole = o.status === 'ready';
+      const part = whole ? 'order' : `${sc.name.toLowerCase()} items`;
+      const label = o.customer_name ? `${esc(o.customer_name)}'s ${esc(part)}` : whole ? `Order ${o.number}` : `Order ${o.number} ${esc(part)}`;
+      notice('ready', o, `${label} ${whole ? 'is' : 'are'} ready to collect${esc(where)}`);
+      readyChime();
+      const type = SPOKEN_TYPE[o.order_type] || '';
+      speak(whole ? `${sayName(o)} is ready to collect`
+        : o.customer_name ? `${sayable(o.customer_name)}'s ${sc.name.toLowerCase()} items are ready to collect`
+          : `${sc.name} items for a ${type} order are ready to collect`);
+      continue;
+    }
+    const by = person(o.claims?.[sc.id]);
+    const started = (by && prev.claims?.[sc.id] !== o.claims?.[sc.id])
+      || (!prev.claims?.[sc.id] && !o.claims?.[sc.id] && !visibleLines(prev, sc.id).some((l) => l.done) && lines.some((l) => l.done));
+    if (started) {
+      const who = by || workerOf(o, sc.id);
+      notice('started', o, `${who ? `<b style="color:${esc(who.colour)}">${esc(who.name)}</b>` : esc(sc.name)} has started ${o.customer_name ? esc(o.customer_name) + "'s" : 'order ' + o.number} ${esc(sc.name.toLowerCase())} items${esc(where)}`, who);
+      softTone();
+    }
+  }
+}
+function notice(kind, o, html, who) {
+  const n = { id: Math.random().toString(36).slice(2), kind, html, colour: who?.colour, at: Date.now(), orderId: o.id };
+  state.notices = [n, ...state.notices.filter((x) => !(x.orderId === o.id && x.kind === 'started' && kind === 'ready'))].slice(0, 6);
+  if (kind === 'started') setTimeout(() => { state.notices = state.notices.filter((x) => x.id !== n.id); renderNotices(); }, 10000);
+  renderNotices();
+}
+function renderNotices() {
+  $('#notices').innerHTML = state.notices.map((n) => `<button class="notice ${n.kind}" data-n="${n.id}" ${n.colour ? `style="--c:${esc(n.colour)}"` : ''}>
+    <span class="ic">${n.kind === 'ready' ? '✅' : '👩‍🍳'}</span><span class="tx">${n.html}</span>
+    <span class="tm">${new Date(n.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}${n.kind === 'ready' ? ' · tap when collected' : ''}</span></button>`).join('');
+}
+$('#notices').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-n]'); if (!b) return;
+  state.notices = state.notices.filter((x) => x.id !== b.dataset.n); renderNotices();
+});
 
 // ---------- Which items does this screen see? ----------
 // Each item goes to the screen its menu category is assigned to; anything unassigned goes to the default screen.
@@ -194,8 +247,6 @@ function claimHtml(o) {
 function ticketHtml(o) {
   const lines = visibleLines(o);
   const others = o.lines.filter((l) => !onScreen(l));
-  const otherCounts = {};
-  for (const l of others) { const n = screenName(screenOf(l)); otherCounts[n] = (otherCounts[n] || 0) + l.quantity; }
   const e = elapsed(o);
   const info = [
     o.table_ref && `Table ${esc(o.table_ref)}`,
@@ -224,7 +275,12 @@ function ticketHtml(o) {
         ${l.modifiers?.length ? `<div class="m">${l.modifiers.map((m) => `<div>${esc(m.name)}</div>`).join('')}</div>` : ''}
         ${l.notes ? `<div class="note">⚠ ${esc(l.notes)}</div>` : ''}</div>
     </li>`).join('')}</ul>
-    ${others.length ? `<div class="t-others">Also on this order: ${Object.entries(otherCounts).map(([s, n]) => `${n} for ${esc(s)}`).join(', ')}</div>` : ''}
+    ${others.length ? `<div class="t-others">Also on this order: ${state.config.screens.filter((sc) => sc.id !== state.screen && visibleLines(o, sc.id).length).map((sc) => {
+      const ls = visibleLines(o, sc.id); const n = ls.reduce((t, l) => t + l.quantity, 0);
+      const w = workerOf(o, sc.id);
+      const st = ls.every((l) => l.done) ? '<b class="ok">ready ✓</b>' : w && (o.claims?.[sc.id] || ls.some((l) => l.done)) ? `<b style="color:${esc(w.colour)}">${esc(w.name)} on it</b>` : 'not started';
+      return `${n} for ${esc(sc.name)} · ${st}`;
+    }).join(', ')}</div>` : ''}
     <div class="t-foot"><button class="bump" data-bump="${o.id}">${allMine ? 'Bump · order ready' : 'Ready ✓'}</button></div>
   </article>`;
 }
@@ -356,7 +412,7 @@ function selectScreen(id) {
 // ---------- Settings ----------
 $('#settingsBtn').onclick = () => {
   $('#warnMins').value = state.warnMins; $('#lateMins').value = state.lateMins;
-  $('#soundOn').checked = state.soundOn; $('#speakOn').checked = state.speakOn; $('#railOn').checked = state.railOn;
+  $('#soundOn').checked = state.soundOn; $('#speakOn').checked = state.speakOn; $('#notifyOn').checked = notifying() || (state.screen === 'all' && !!state.notifyOn); $('#railOn').checked = state.railOn;
   draft = { ...state.config.assign };
   staffDraft = state.staff.map((p) => ({ ...p })); renderStaff();
   renderAssign();
@@ -378,7 +434,8 @@ $('#assign').addEventListener('click', (e) => {
 $('#settingsClose').onclick = async () => {
   state.warnMins = Math.max(1, Number($('#warnMins').value) || 6);
   state.lateMins = Math.max(state.warnMins + 1, Number($('#lateMins').value) || 12);
-  state.soundOn = $('#soundOn').checked; state.speakOn = $('#speakOn').checked; state.railOn = $('#railOn').checked;
+  state.soundOn = $('#soundOn').checked; state.speakOn = $('#speakOn').checked;
+  if ($('#notifyOn').checked !== notifying()) state.notifyOn = $('#notifyOn').checked; state.railOn = $('#railOn').checked;
   save(); $('#settings').close(); render();
   if (JSON.stringify(staffDraft) !== JSON.stringify(state.staff)) {
     try { state.staff = await api('/api/kds/staff', { method: 'PUT', body: JSON.stringify(staffDraft) }); render(); }
@@ -421,6 +478,26 @@ function pickVoice() {
   voice = vs.find((v) => v.lang === 'en-GB' && v.localService) || vs.find((v) => v.lang === 'en-GB') || vs.find((v) => v.lang?.startsWith('en'));
 }
 window.speechSynthesis?.addEventListener?.('voiceschanged', pickVoice);
+function speak(text) {
+  if (!state.speakOn || !window.speechSynthesis || !audio) return;
+  const u = new SpeechSynthesisUtterance(text);
+  if (!voice) pickVoice();
+  if (voice) u.voice = voice;
+  u.lang = voice?.lang || 'en-GB'; u.rate = 0.95;
+  setTimeout(() => speechSynthesis.speak(u), 700);
+}
+function tones(notes, vol = 0.4) {
+  if (!state.soundOn || !audio) return;
+  const t = audio.currentTime;
+  notes.forEach(([f, d]) => {
+    const osc = audio.createOscillator(); const g = audio.createGain();
+    osc.frequency.value = f; osc.type = 'sine';
+    g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(vol, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.35);
+    osc.connect(g).connect(audio.destination); osc.start(t + d); osc.stop(t + d + 0.4);
+  });
+}
+const readyChime = () => tones([[660, 0], [880, 0.15], [1100, 0.3]]); // rising: ready to collect
+const softTone = () => tones([[740, 0]], 0.2);                         // gentle: someone started
 function announce(order) {
   if (!state.speakOn || !window.speechSynthesis || !audio) return;
   const u = new SpeechSynthesisUtterance(orderSpeech(order, visibleLines(order)));

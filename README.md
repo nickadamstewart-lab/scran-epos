@@ -121,6 +121,11 @@ payment never show).
   (and their colour) by default. The All screen shows who has each part of the order.
 - **Linked orders**: separate orders for the same table (same `table_ref`, or linked by the till with `group_id`)
   sit side by side with a "Same table as …" tag, so they can be cooked and served together.
+- **Kitchen → front of house notifications**: when the kitchen starts an order, front of house gets a pop-up
+  ("Brendan has started Alex's kitchen items · Table 4") and a soft tone. When the kitchen finishes its part, front of
+  house gets a green "ready to collect" pop-up, a rising chime and (voice on) "Alex's kitchen items are ready to collect".
+  Ready pop-ups stay until tapped. Front of house tickets also show how the kitchen is getting on. On by default for
+  every screen except Kitchen; change it per unit under ⚙.
 - **Tickets** run oldest first with a live timer that turns amber, then flashes red (6 and 12 minutes by default,
   change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
   show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.
