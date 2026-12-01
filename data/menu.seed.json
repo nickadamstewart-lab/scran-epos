@@ -1,0 +1,42 @@
+{
+  "_note": "PLACEHOLDER menu. Will be replaced with Scran's real menu from the ordering site. Prices are in pounds.",
+  "modifier_groups": {
+    "burger_extras": { "name": "Extras", "min": 0, "max": 5, "options": [
+      { "name": "Extra patty", "price": 2.5 }, { "name": "Bacon", "price": 1.5 },
+      { "name": "Extra cheese", "price": 0.8 }, { "name": "Jalapeños", "price": 0.5 },
+      { "name": "Onion rings", "price": 1.0 } ] },
+    "burger_remove": { "name": "Remove", "min": 0, "max": 4, "options": [
+      { "name": "No onion" }, { "name": "No pickles" }, { "name": "No sauce" }, { "name": "No salad" } ] },
+    "make_it_meal": { "name": "Make it a meal?", "min": 0, "max": 1, "options": [
+      { "name": "Meal: fries + can", "price": 3.5 } ] },
+    "fries_size": { "name": "Size", "min": 1, "max": 1, "options": [
+      { "name": "Regular", "default": true }, { "name": "Large", "price": 1.0 } ] },
+    "loaded_topping": { "name": "Topping", "min": 1, "max": 1, "options": [
+      { "name": "Cheese & bacon" }, { "name": "Chilli cheese" }, { "name": "Garlic parmesan" } ] },
+    "wing_sauce": { "name": "Sauce", "min": 1, "max": 1, "options": [
+      { "name": "Buffalo", "default": true }, { "name": "BBQ" }, { "name": "Honey garlic" }, { "name": "Naked" } ] },
+    "dip": { "name": "Dips", "min": 0, "max": 3, "options": [
+      { "name": "Garlic mayo", "price": 0.6 }, { "name": "Chipotle mayo", "price": 0.6 }, { "name": "Blue cheese", "price": 0.6 } ] },
+    "can_flavour": { "name": "Flavour", "min": 1, "max": 1, "options": [
+      { "name": "Coke" }, { "name": "Diet Coke" }, { "name": "Fanta" }, { "name": "Sprite" } ] }
+  },
+  "categories": [
+    { "name": "Burgers", "colour": "#e4572e", "station": "grill", "items": [
+      { "name": "Classic Smash", "price": 8.5, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] },
+      { "name": "Double Smash", "price": 10.5, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] },
+      { "name": "Crispy Chicken", "price": 9.0, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] },
+      { "name": "Veggie Stack", "price": 8.5, "modifiers": ["burger_extras", "burger_remove", "make_it_meal"] } ] },
+    { "name": "Wings", "colour": "#f3a712", "station": "fryer", "items": [
+      { "name": "6 Wings", "price": 6.5, "modifiers": ["wing_sauce", "dip"] },
+      { "name": "12 Wings", "price": 11.5, "modifiers": ["wing_sauce", "dip"] } ] },
+    { "name": "Fries & Sides", "colour": "#29335c", "station": "fryer", "items": [
+      { "name": "Fries", "price": 3.0, "modifiers": ["fries_size", "dip"] },
+      { "name": "Loaded Fries", "price": 6.0, "modifiers": ["loaded_topping", "dip"] },
+      { "name": "Onion Rings", "price": 3.5, "modifiers": ["dip"] },
+      { "name": "Mac & Cheese Bites", "price": 4.5, "modifiers": ["dip"] } ] },
+    { "name": "Drinks", "colour": "#669bbc", "station": "front", "items": [
+      { "name": "Can", "price": 1.5, "modifiers": ["can_flavour"] },
+      { "name": "Bottled Water", "price": 1.2 },
+      { "name": "Milkshake", "price": 4.5 } ] }
+  ]
+}

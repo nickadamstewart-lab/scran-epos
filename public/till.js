@@ -1,0 +1,288 @@
+// Scran till front end. Vanilla JS, no build step, so it runs on any tablet browser.
+const $ = (s) => document.querySelector(s);
+const gbp = (p) => '£' + (p / 100).toFixed(2);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const state = {
+  menu: { categories: [] },
+  catId: null,
+  basket: [],          // { key, item, mods: [modifier], qty, notes, unit }
+  orderType: 'takeaway',
+  orders: [],
+  orderFilter: 'open',
+};
+
+// ---------- API ----------
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+  return body;
+}
+
+async function loadMenu() {
+  state.menu = await api('/api/menu');
+  if (!state.menu.categories.some((c) => c.id === state.catId)) state.catId = state.menu.categories[0]?.id ?? null;
+  renderCats(); renderItems();
+}
+
+async function loadOrders() {
+  state.orders = await api('/api/orders');
+  renderOrders();
+}
+
+// ---------- Live updates (the kitchen display will listen to the same feed) ----------
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => { $('#conn').classList.add('on'); loadOrders(); };
+  ws.onclose = () => { $('#conn').classList.remove('on'); setTimeout(connect, 2000); };
+  ws.onmessage = (e) => {
+    const { type, data } = JSON.parse(e.data);
+    if (type === 'menu.updated') { state.menu = data; renderCats(); renderItems(); }
+    if (type === 'order.created' || type === 'order.updated') {
+      const i = state.orders.findIndex((o) => o.id === data.id);
+      if (i >= 0) state.orders[i] = data; else state.orders.unshift(data);
+      renderOrders();
+    }
+  };
+}
+
+// ---------- Menu ----------
+function renderCats() {
+  $('#cats').innerHTML = state.menu.categories.map((c) =>
+    `<button data-cat="${c.id}" class="${c.id === state.catId ? 'on' : ''}" style="--c:${esc(c.colour || '')}">${esc(c.name)}</button>`).join('');
+}
+function currentCat() { return state.menu.categories.find((c) => c.id === state.catId); }
+function renderItems() {
+  const cat = currentCat();
+  $('#items').innerHTML = (cat?.items || []).map((i) =>
+    `<button class="item" data-item="${i.id}" style="--c:${esc(cat.colour || '')}"><span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`).join('');
+}
+$('#cats').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cat]'); if (!b) return;
+  state.catId = Number(b.dataset.cat); renderCats(); renderItems();
+});
+$('#items').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-item]'); if (!b) return;
+  const item = currentCat().items.find((i) => i.id === Number(b.dataset.item));
+  // Items with no options, or only optional ones, go straight in; tap the basket line to edit later
+  if (item.modifier_groups.length === 0) addToBasket(item, [], 1, '');
+  else openMods(item);
+});
+
+// ---------- Options sheet ----------
+let modCtx = null; // { item, selected: Set<modId>, qty, editKey }
+function openMods(item, existing) {
+  modCtx = {
+    item,
+    selected: new Set(existing ? existing.mods.map((m) => m.id) : item.modifier_groups.flatMap((g) => g.modifiers.filter((m) => m.is_default).map((m) => m.id))),
+    qty: existing?.qty ?? 1,
+    editKey: existing?.key ?? null,
+  };
+  $('#modTitle').textContent = item.name;
+  $('#modNote').value = existing?.notes ?? '';
+  $('#modAdd').textContent = existing ? 'Update' : 'Add';
+  renderMods();
+  $('#modDialog').showModal();
+}
+function selectedMods() {
+  return modCtx.item.modifier_groups.flatMap((g) => g.modifiers.filter((m) => modCtx.selected.has(m.id)).map((m) => ({ ...m, group_id: g.id, group_name: g.name })));
+}
+function renderMods() {
+  const { item, selected, qty } = modCtx;
+  $('#modGroups').innerHTML = item.modifier_groups.map((g) => {
+    const rule = g.min_select > 0 ? `<span class="req">${g.min_select === g.max_select ? `choose ${g.min_select}` : `choose ${g.min_select}–${g.max_select}`}</span>` : (g.max_select > 1 ? `up to ${g.max_select}` : 'optional');
+    return `<div class="group"><h3>${esc(g.name)} · ${rule}</h3><div class="opts">${g.modifiers.map((m) =>
+      `<button type="button" class="opt ${selected.has(m.id) ? 'on' : ''}" data-g="${g.id}" data-m="${m.id}"><span>${esc(m.name)}</span>${m.price_pence ? `<small>+${gbp(m.price_pence)}</small>` : ''}</button>`).join('')}</div></div>`;
+  }).join('');
+  const unit = item.price_pence + selectedMods().reduce((s, m) => s + m.price_pence, 0);
+  $('#modPrice').textContent = gbp(unit * qty);
+  $('#modQty').textContent = qty;
+  $('#modAdd').disabled = !item.modifier_groups.every((g) => g.modifiers.filter((m) => selected.has(m.id)).length >= g.min_select);
+}
+$('#modGroups').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-m]'); if (!b) return;
+  const g = modCtx.item.modifier_groups.find((x) => x.id === Number(b.dataset.g));
+  const id = Number(b.dataset.m);
+  const inGroup = g.modifiers.filter((m) => modCtx.selected.has(m.id));
+  if (modCtx.selected.has(id)) {
+    if (!(g.max_select === 1 && g.min_select === 1)) modCtx.selected.delete(id);
+  } else if (g.max_select === 1) {
+    inGroup.forEach((m) => modCtx.selected.delete(m.id)); modCtx.selected.add(id);
+  } else if (inGroup.length < g.max_select) {
+    modCtx.selected.add(id);
+  }
+  renderMods();
+});
+$('#modDialog').addEventListener('click', (e) => {
+  const q = e.target.closest('[data-q]'); if (!q) return;
+  modCtx.qty = Math.max(1, Math.min(99, modCtx.qty + Number(q.dataset.q))); renderMods();
+});
+$('#modCancel').onclick = () => $('#modDialog').close();
+$('#modForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const mods = selectedMods();
+  const notes = $('#modNote').value.trim();
+  if (modCtx.editKey) state.basket = state.basket.filter((l) => l.key !== modCtx.editKey);
+  addToBasket(modCtx.item, mods, modCtx.qty, notes);
+  $('#modDialog').close();
+});
+
+// ---------- Basket ----------
+let lineSeq = 0;
+function addToBasket(item, mods, qty, notes) {
+  const sig = `${item.id}|${mods.map((m) => m.id).sort().join(',')}|${notes}`;
+  const same = state.basket.find((l) => l.sig === sig);
+  if (same) same.qty = Math.min(99, same.qty + qty);
+  else state.basket.push({ key: String(++lineSeq), sig, item, mods, qty, notes, unit: item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0) });
+  renderBasket();
+}
+const basketTotal = () => state.basket.reduce((s, l) => s + l.unit * l.qty, 0);
+function renderBasket() {
+  $('#lines').innerHTML = state.basket.length ? state.basket.map((l) => `
+    <li class="line" data-key="${l.key}">
+      <div class="q"><button data-d="1">+</button><span>${l.qty}</span><button data-d="-1">−</button></div>
+      <div data-edit>
+        <div class="n">${esc(l.item.name)}</div>
+        ${l.mods.length ? `<div class="m">${l.mods.map((m) => esc(m.name)).join(', ')}</div>` : ''}
+        ${l.notes ? `<div class="note">“${esc(l.notes)}”</div>` : ''}
+      </div>
+      <div class="lp">${gbp(l.unit * l.qty)}</div>
+    </li>`).join('') : '<li class="empty">Tap items to start an order</li>';
+  $('#total').textContent = gbp(basketTotal());
+  $('#payBtn').disabled = state.basket.length === 0;
+  document.querySelectorAll('.order-type button').forEach((b) => b.classList.toggle('on', b.dataset.type === state.orderType));
+}
+$('#lines').addEventListener('click', (e) => {
+  const li = e.target.closest('.line'); if (!li) return;
+  const line = state.basket.find((l) => l.key === li.dataset.key);
+  const d = e.target.closest('[data-d]');
+  if (d) {
+    line.qty += Number(d.dataset.d);
+    if (line.qty <= 0) state.basket = state.basket.filter((l) => l !== line);
+    renderBasket();
+  } else if (e.target.closest('[data-edit]') && line.item.modifier_groups.length) {
+    openMods(line.item, line);
+  }
+});
+document.querySelector('.order-type').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-type]'); if (!b) return;
+  state.orderType = b.dataset.type; renderBasket();
+});
+$('#clearBtn').onclick = () => { if (state.basket.length && confirmClear()) { state.basket = []; renderBasket(); } };
+let clearArmed = 0;
+function confirmClear() { // tap twice within 2s to clear, avoids a blocking browser dialog
+  const now = Date.now();
+  if (now - clearArmed < 2000) { clearArmed = 0; $('#clearBtn').textContent = 'Clear'; return true; }
+  clearArmed = now; $('#clearBtn').textContent = 'Tap again';
+  setTimeout(() => { $('#clearBtn').textContent = 'Clear'; }, 2000);
+  return false;
+}
+
+// ---------- Payment ----------
+let payMethod = null;
+$('#payBtn').onclick = () => {
+  payMethod = null;
+  $('#custName').value = '';
+  $('#cashGiven').value = '';
+  $('#payError').hidden = true;
+  const total = basketTotal();
+  $('#payTotal').textContent = gbp(total);
+  const notes = [500, 1000, 2000, 5000].filter((n) => n >= total).slice(0, 3);
+  $('#quickCash').innerHTML = [`<button type="button" data-cash="${total}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
+  renderPay();
+  $('#payDialog').showModal();
+};
+function cashGivenPence() {
+  const v = parseFloat($('#cashGiven').value);
+  return Number.isFinite(v) ? Math.round(v * 100) : null;
+}
+function renderPay() {
+  document.querySelectorAll('[data-pay]').forEach((b) => b.classList.toggle('on', b.dataset.pay === payMethod));
+  $('#cashPanel').hidden = payMethod !== 'cash';
+  const total = basketTotal();
+  const given = cashGivenPence();
+  $('#changeDue').textContent = gbp(given != null && given >= total ? given - total : 0);
+  $('#payConfirm').disabled = !payMethod || (payMethod === 'cash' && (given == null || given < total));
+}
+document.querySelector('.pay-methods').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pay]'); if (!b) return;
+  payMethod = b.dataset.pay; renderPay();
+});
+$('#quickCash').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cash]'); if (!b) return;
+  $('#cashGiven').value = (Number(b.dataset.cash) / 100).toFixed(2); renderPay();
+});
+$('#cashGiven').addEventListener('input', renderPay);
+$('#payCancel').onclick = () => $('#payDialog').close();
+$('#payConfirm').onclick = async () => {
+  $('#payConfirm').disabled = true;
+  try {
+    const order = await api('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        order_type: state.orderType,
+        customer_name: $('#custName').value,
+        payment_method: payMethod,
+        cash_tendered_pence: payMethod === 'cash' ? cashGivenPence() : undefined,
+        lines: state.basket.map((l) => ({ item_id: l.item.id, quantity: l.qty, modifier_ids: l.mods.map((m) => m.id), notes: l.notes })),
+      }),
+    });
+    $('#payDialog').close();
+    showDone(order);
+    state.basket = []; renderBasket();
+  } catch (err) {
+    $('#payError').textContent = err.message; $('#payError').hidden = false; $('#payConfirm').disabled = false;
+  }
+};
+function showDone(order) {
+  $('#doneNumber').textContent = order.number;
+  const change = order.cash_tendered_pence != null ? ` · Change ${gbp(order.cash_tendered_pence - order.total_pence)}` : '';
+  $('#doneDetail').textContent = `${order.customer_name ? order.customer_name + ' · ' : ''}${order.order_type === 'eat_in' ? 'Eat in' : 'Takeaway'} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
+  $('#doneDialog').showModal();
+}
+$('#doneBtn').onclick = () => $('#doneDialog').close();
+
+// ---------- Today's orders ----------
+const OPEN = ['new', 'preparing', 'ready'];
+const NEXT = { new: 'preparing', preparing: 'ready', ready: 'collected' };
+const NEXT_LABEL = { new: 'Start', preparing: 'Mark ready', ready: 'Collected' };
+function renderOrders() {
+  $('#openCount').textContent = state.orders.filter((o) => OPEN.includes(o.status)).length;
+  const list = state.orderFilter === 'open' ? state.orders.filter((o) => OPEN.includes(o.status)) : state.orders;
+  $('#orderList').innerHTML = list.length ? list.map((o) => `
+    <li class="order-card">
+      <div class="num">${o.number}</div>
+      <div>
+        <span class="status ${o.status}">${o.status}</span>
+        <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${o.order_type === 'eat_in' ? 'Eat in' : 'Takeaway'}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
+        <ul>${o.lines.map((l) => `<li>${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}</li>`).join('')}</ul>
+      </div>
+      <div class="acts">
+        ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}
+        ${OPEN.includes(o.status) ? `<button data-o="${o.id}" data-s="cancelled">Cancel</button>` : ''}
+      </div>
+    </li>`).join('') : '<li class="meta">No orders here yet.</li>';
+}
+$('#ordersBtn').onclick = () => { renderOrders(); $('#ordersDialog').showModal(); };
+$('#ordersClose').onclick = () => $('#ordersDialog').close();
+$('#orderFilter').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-f]'); if (!b) return;
+  state.orderFilter = b.dataset.f;
+  document.querySelectorAll('#orderFilter button').forEach((x) => x.classList.toggle('on', x === b));
+  renderOrders();
+});
+$('#orderList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-o]'); if (!b) return;
+  b.disabled = true;
+  try { await api(`/api/orders/${b.dataset.o}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.s }) }); }
+  catch (err) { b.disabled = false; alert(err.message); }
+});
+
+// ---------- Clock ----------
+const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }); };
+tick(); setInterval(tick, 10_000);
+
+renderBasket();
+loadMenu().catch((e) => { $('#items').innerHTML = `<p class="error">Couldn't load the menu: ${esc(e.message)}</p>`; });
+connect();

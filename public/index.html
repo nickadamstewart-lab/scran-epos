@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#151515">
+  <title>Scran Till</title>
+  <link rel="stylesheet" href="till.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">SCRAN <span>till</span></div>
+    <div class="topbar-right">
+      <button class="ghost" id="ordersBtn">Today's orders <span class="badge" id="openCount">0</span></button>
+      <span class="conn" id="conn" title="Live connection"></span>
+      <span class="clock" id="clock"></span>
+    </div>
+  </header>
+
+  <main class="till">
+    <nav class="cats" id="cats"></nav>
+    <section class="items" id="items"></section>
+    <aside class="basket">
+      <div class="order-type" role="group" aria-label="Order type">
+        <button data-type="eat_in">Eat in</button>
+        <button data-type="takeaway">Takeaway</button>
+      </div>
+      <ul class="lines" id="lines"></ul>
+      <div class="totals">
+        <div class="row total"><span>Total</span><span id="total">£0.00</span></div>
+        <div class="basket-actions">
+          <button class="ghost" id="clearBtn">Clear</button>
+          <button class="primary" id="payBtn" disabled>Take payment</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Item options -->
+  <dialog id="modDialog" class="sheet">
+    <form method="dialog" id="modForm">
+      <header><h2 id="modTitle"></h2><span class="price" id="modPrice"></span></header>
+      <div class="groups" id="modGroups"></div>
+      <label class="notes">Note for kitchen <input id="modNote" maxlength="120" placeholder="e.g. well done, allergy"></label>
+      <footer>
+        <div class="qty"><button type="button" data-q="-1">−</button><span id="modQty">1</span><button type="button" data-q="1">+</button></div>
+        <button type="button" class="ghost" value="cancel" id="modCancel">Cancel</button>
+        <button type="submit" class="primary" id="modAdd">Add</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Payment -->
+  <dialog id="payDialog" class="sheet">
+    <form method="dialog" id="payForm">
+      <header><h2>Take payment</h2><span class="price big" id="payTotal"></span></header>
+      <label class="notes">Customer name (optional) <input id="custName" maxlength="40" autocomplete="off"></label>
+      <div class="pay-methods">
+        <button type="button" data-pay="card" class="pay-card">Card<small>on the card reader</small></button>
+        <button type="button" data-pay="cash" class="pay-cash">Cash</button>
+      </div>
+      <div class="cash" id="cashPanel" hidden>
+        <div class="quick" id="quickCash"></div>
+        <label class="notes">Cash given <input id="cashGiven" inputmode="decimal" placeholder="0.00"></label>
+        <div class="change">Change: <strong id="changeDue">£0.00</strong></div>
+      </div>
+      <p class="error" id="payError" hidden></p>
+      <footer>
+        <button type="button" class="ghost" id="payCancel">Back</button>
+        <button type="button" class="primary" id="payConfirm" disabled>Confirm order</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Done -->
+  <dialog id="doneDialog" class="sheet done">
+    <p>Order number</p>
+    <div class="ticket" id="doneNumber"></div>
+    <p id="doneDetail"></p>
+    <button class="primary" id="doneBtn">Next order</button>
+  </dialog>
+
+  <!-- Today's orders -->
+  <dialog id="ordersDialog" class="sheet wide">
+    <header><h2>Today's orders</h2><button class="ghost" id="ordersClose">Close</button></header>
+    <div class="order-filter" id="orderFilter">
+      <button data-f="open" class="on">Open</button><button data-f="all">All</button>
+    </div>
+    <ul class="order-list" id="orderList"></ul>
+  </dialog>
+
+  <script type="module" src="till.js"></script>
+</body>
+</html>

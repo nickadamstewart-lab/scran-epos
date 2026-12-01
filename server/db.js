@@ -1,0 +1,309 @@
+// SQLite storage for menu and orders. Prices are always stored in pence (GBP).
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+export const ORDER_STATUSES = ['new', 'preparing', 'ready', 'collected', 'cancelled'];
+export const ORDER_TYPES = ['eat_in', 'takeaway'];
+export const PAYMENT_METHODS = ['card', 'cash', 'unpaid'];
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS categories (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  colour TEXT,
+  sort INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY,
+  category_id INTEGER NOT NULL REFERENCES categories(id),
+  name TEXT NOT NULL,
+  description TEXT,
+  price_pence INTEGER NOT NULL,
+  sort INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  -- which kitchen station should see this item on the KDS (grill, fryer, drinks...)
+  station TEXT
+);
+
+-- A group of choices, e.g. "Size" (pick exactly 1) or "Extras" (pick 0..5)
+CREATE TABLE IF NOT EXISTS modifier_groups (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  min_select INTEGER NOT NULL DEFAULT 0,
+  max_select INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS modifiers (
+  id INTEGER PRIMARY KEY,
+  group_id INTEGER NOT NULL REFERENCES modifier_groups(id),
+  name TEXT NOT NULL,
+  price_pence INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS item_modifier_groups (
+  item_id INTEGER NOT NULL REFERENCES items(id),
+  group_id INTEGER NOT NULL REFERENCES modifier_groups(id),
+  sort INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (item_id, group_id)
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY,
+  number INTEGER NOT NULL,            -- ticket number shown to customer, resets daily
+  business_day TEXT NOT NULL,         -- YYYY-MM-DD (Europe/London)
+  order_type TEXT NOT NULL,           -- eat_in | takeaway
+  customer_name TEXT,
+  table_ref TEXT,
+  notes TEXT,
+  status TEXT NOT NULL DEFAULT 'new', -- new | preparing | ready | collected | cancelled
+  payment_method TEXT NOT NULL,       -- card | cash | unpaid
+  subtotal_pence INTEGER NOT NULL,
+  total_pence INTEGER NOT NULL,
+  cash_tendered_pence INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (business_day, number)
+);
+
+-- Lines snapshot the name and price at time of sale so menu edits never change old orders
+CREATE TABLE IF NOT EXISTS order_lines (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  item_id INTEGER REFERENCES items(id),
+  name TEXT NOT NULL,
+  station TEXT,
+  quantity INTEGER NOT NULL,
+  unit_price_pence INTEGER NOT NULL,  -- item price + modifiers, per unit
+  line_total_pence INTEGER NOT NULL,
+  notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS order_line_modifiers (
+  id INTEGER PRIMARY KEY,
+  line_id INTEGER NOT NULL REFERENCES order_lines(id),
+  modifier_id INTEGER REFERENCES modifiers(id),
+  group_name TEXT NOT NULL,
+  name TEXT NOT NULL,
+  price_pence INTEGER NOT NULL
+);
+
+-- Status history: lets the KDS work out prep times later
+CREATE TABLE IF NOT EXISTS order_events (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  status TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_day ON orders(business_day);
+`;
+
+export function openDb(file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA);
+  return db;
+}
+
+export function londonDay(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(date);
+}
+
+function tx(db, fn) {
+  db.exec('BEGIN');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+// ---------- Menu ----------
+
+export function getMenu(db) {
+  const categories = db.prepare('SELECT * FROM categories WHERE active = 1 ORDER BY sort, id').all();
+  const items = db.prepare('SELECT * FROM items WHERE active = 1 ORDER BY sort, id').all();
+  const groups = db.prepare('SELECT * FROM modifier_groups ORDER BY id').all();
+  const mods = db.prepare('SELECT * FROM modifiers WHERE active = 1 ORDER BY sort, id').all();
+  const links = db.prepare('SELECT * FROM item_modifier_groups ORDER BY sort').all();
+
+  const groupMap = new Map(groups.map((g) => [g.id, { ...g, modifiers: [] }]));
+  for (const m of mods) groupMap.get(m.group_id)?.modifiers.push({
+    id: m.id, name: m.name, price_pence: m.price_pence, is_default: !!m.is_default,
+  });
+
+  const itemGroups = new Map();
+  for (const l of links) {
+    if (!itemGroups.has(l.item_id)) itemGroups.set(l.item_id, []);
+    itemGroups.get(l.item_id).push(l.group_id);
+  }
+
+  return {
+    categories: categories.map((c) => ({
+      id: c.id, name: c.name, colour: c.colour,
+      items: items.filter((i) => i.category_id === c.id).map((i) => ({
+        id: i.id, name: i.name, description: i.description,
+        price_pence: i.price_pence, station: i.station,
+        modifier_groups: (itemGroups.get(i.id) || []).map((gid) => groupMap.get(gid)).filter(Boolean),
+      })),
+    })),
+  };
+}
+
+// Replace the whole menu from a JSON document (see data/menu.seed.json for the shape)
+export function importMenu(db, menu) {
+  return tx(db, () => {
+    // Soft-delete the old menu so past order lines keep valid item ids; links are rebuilt.
+    db.exec('UPDATE categories SET active = 0; UPDATE items SET active = 0; UPDATE modifiers SET active = 0;');
+    db.exec('DELETE FROM item_modifier_groups');
+
+    const groupIds = new Map();
+    const insGroup = db.prepare('INSERT INTO modifier_groups (name, min_select, max_select) VALUES (?, ?, ?)');
+    const insMod = db.prepare('INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) VALUES (?, ?, ?, ?, ?)');
+    for (const [key, g] of Object.entries(menu.modifier_groups || {})) {
+      const { lastInsertRowid: gid } = insGroup.run(g.name, g.min ?? 0, g.max ?? 1);
+      groupIds.set(key, Number(gid));
+      (g.options || []).forEach((o, i) => insMod.run(gid, o.name, toPence(o.price ?? 0), i, o.default ? 1 : 0));
+    }
+
+    const insCat = db.prepare('INSERT INTO categories (name, colour, sort) VALUES (?, ?, ?)');
+    const insItem = db.prepare('INSERT INTO items (category_id, name, description, price_pence, sort, station) VALUES (?, ?, ?, ?, ?, ?)');
+    const insLink = db.prepare('INSERT INTO item_modifier_groups (item_id, group_id, sort) VALUES (?, ?, ?)');
+    (menu.categories || []).forEach((c, ci) => {
+      const { lastInsertRowid: cid } = insCat.run(c.name, c.colour ?? null, ci);
+      (c.items || []).forEach((it, ii) => {
+        const { lastInsertRowid: iid } = insItem.run(cid, it.name, it.description ?? null, toPence(it.price), ii, it.station ?? c.station ?? null);
+        (it.modifiers || []).forEach((key, gi) => {
+          const gid = groupIds.get(key);
+          if (!gid) throw new Error(`Item "${it.name}" uses unknown modifier group "${key}"`);
+          insLink.run(iid, gid, gi);
+        });
+      });
+    });
+  });
+}
+
+function toPence(pounds) {
+  return Math.round(Number(pounds) * 100);
+}
+
+// ---------- Orders ----------
+
+export class OrderError extends Error {
+  constructor(msg) { super(msg); this.status = 400; }
+}
+
+/**
+ * Create an order. Prices are always recalculated server-side from the menu;
+ * the client only sends ids, quantities and notes.
+ * input: { order_type, customer_name?, table_ref?, notes?, payment_method, cash_tendered_pence?,
+ *          lines: [{ item_id, quantity, modifier_ids: [], notes? }] }
+ */
+export function createOrder(db, input, now = new Date()) {
+  if (!ORDER_TYPES.includes(input.order_type)) throw new OrderError('order_type must be eat_in or takeaway');
+  if (!PAYMENT_METHODS.includes(input.payment_method)) throw new OrderError('payment_method must be card, cash or unpaid');
+  if (!Array.isArray(input.lines) || input.lines.length === 0) throw new OrderError('Order has no items');
+
+  const getItem = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1');
+  const getLinks = db.prepare(`SELECT g.* FROM item_modifier_groups l JOIN modifier_groups g ON g.id = l.group_id WHERE l.item_id = ?`);
+  const getMod = db.prepare('SELECT m.*, g.name AS group_name FROM modifiers m JOIN modifier_groups g ON g.id = m.group_id WHERE m.id = ? AND m.active = 1');
+
+  const priced = input.lines.map((line) => {
+    const item = getItem.get(line.item_id);
+    if (!item) throw new OrderError(`Unknown item ${line.item_id}`);
+    const qty = Number(line.quantity ?? 1);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${item.name}`);
+
+    const groups = getLinks.all(item.id);
+    const allowed = new Set(groups.map((g) => g.id));
+    const mods = (line.modifier_ids || []).map((id) => {
+      const m = getMod.get(id);
+      if (!m || !allowed.has(m.group_id)) throw new OrderError(`Option ${id} is not available on ${item.name}`);
+      return m;
+    });
+    for (const g of groups) {
+      const n = mods.filter((m) => m.group_id === g.id).length;
+      if (n < g.min_select) throw new OrderError(`${item.name}: choose at least ${g.min_select} from ${g.name}`);
+      if (n > g.max_select) throw new OrderError(`${item.name}: choose at most ${g.max_select} from ${g.name}`);
+    }
+    const unit = item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0);
+    return { item, qty, mods, unit, total: unit * qty, notes: line.notes?.trim() || null };
+  });
+
+  const subtotal = priced.reduce((s, l) => s + l.total, 0);
+  const total = subtotal; // UK menu prices are VAT-inclusive; discounts can slot in here later
+  if (input.payment_method === 'cash' && input.cash_tendered_pence != null && input.cash_tendered_pence < total) {
+    throw new OrderError('Cash tendered is less than the total');
+  }
+
+  const day = londonDay(now);
+  const ts = now.toISOString();
+
+  const id = tx(db, () => {
+    const { n } = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day);
+    const { lastInsertRowid } = db.prepare(`INSERT INTO orders
+      (number, business_day, order_type, customer_name, table_ref, notes, status, payment_method,
+       subtotal_pence, total_pence, cash_tendered_pence, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?)`).run(
+      n, day, input.order_type, input.customer_name?.trim() || null, input.table_ref?.trim() || null,
+      input.notes?.trim() || null, input.payment_method, subtotal, total,
+      input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null, ts, ts,
+    );
+    const orderId = Number(lastInsertRowid);
+    const insLine = db.prepare(`INSERT INTO order_lines
+      (order_id, item_id, name, station, quantity, unit_price_pence, line_total_pence, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insMod = db.prepare(`INSERT INTO order_line_modifiers (line_id, modifier_id, group_name, name, price_pence) VALUES (?, ?, ?, ?, ?)`);
+    for (const l of priced) {
+      const { lastInsertRowid: lineId } = insLine.run(orderId, l.item.id, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes);
+      for (const m of l.mods) insMod.run(lineId, m.id, m.group_name, m.name, m.price_pence);
+    }
+    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, 'new', ts);
+    return orderId;
+  });
+  return getOrder(db, id);
+}
+
+export function getOrder(db, id) {
+  const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  if (!o) return null;
+  const lines = db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY id').all(id);
+  const mods = db.prepare(`SELECT m.* FROM order_line_modifiers m JOIN order_lines l ON l.id = m.line_id WHERE l.order_id = ? ORDER BY m.id`).all(id);
+  return {
+    ...o,
+    lines: lines.map((l) => ({ ...l, modifiers: mods.filter((m) => m.line_id === l.id) })),
+  };
+}
+
+export function listOrders(db, { status, day } = {}) {
+  const where = [];
+  const args = [];
+  if (day) { where.push('business_day = ?'); args.push(day); }
+  if (status) {
+    const list = String(status).split(',').filter((s) => ORDER_STATUSES.includes(s));
+    if (list.length) { where.push(`status IN (${list.map(() => '?').join(',')})`); args.push(...list); }
+  }
+  const sql = `SELECT id FROM orders ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 200`;
+  return db.prepare(sql).all(...args).map((r) => getOrder(db, r.id));
+}
+
+export function setOrderStatus(db, id, status, now = new Date()) {
+  if (!ORDER_STATUSES.includes(status)) throw new OrderError(`Unknown status ${status}`);
+  const ts = now.toISOString();
+  const res = db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(status, ts, id);
+  if (res.changes === 0) return null;
+  db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, status, ts);
+  return getOrder(db, id);
+}

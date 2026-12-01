@@ -1,0 +1,18 @@
+{
+  "name": "scran-epos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scran EPOS till (phase one) with a live order feed for a future kitchen display",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --no-warnings server/index.js",
+    "dev": "node --no-warnings --watch server/index.js",
+    "seed": "node --no-warnings server/seed.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "ws": "^8.18.0"
+  }
+}
