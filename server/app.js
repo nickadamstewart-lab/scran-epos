@@ -2,7 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
-  setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, OrderError } from './db.js';
+  setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder, OrderError } from './db.js';
 
 import { mountKds } from './kds.js';
 
@@ -49,6 +49,14 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     res.json(menu);
   });
 
+  // Cafe floor plan
+  app.get('/api/tables', (_req, res) => res.json(getTables(db)));
+  app.put('/api/tables', (req, res) => {
+    const tables = setTables(db, req.body);
+    broadcast('tables.updated', tables);
+    res.json(tables);
+  });
+
   app.get('/api/orders', (req, res) => {
     const day = req.query.day === 'all' ? undefined : (req.query.day || londonDay());
     res.json(listOrders(db, { status: req.query.status, day }));
@@ -65,7 +73,25 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     const awaitCard = req.body.payment_method === 'card' && reader.mode !== 'manual';
     const order = createOrder(db, req.body, new Date(), { awaitCard });
     if (!awaitCard) broadcast('order.created', order);
+    // Linking may have put an existing order into a new group
+    if (order.group_id != null) {
+      for (const o of listOrders(db, { day: order.business_day })) if (o.group_id === order.group_id && o.id !== order.id) broadcast('order.updated', o);
+    }
     res.status(201).json(order);
+  });
+
+  // Link orders that belong together (same table, or a group ordering separately)
+  app.post('/api/orders/:id/link', (req, res) => {
+    const changed = linkOrders(db, Number(req.params.id), Number(req.body.to_order_id));
+    if (!changed) return res.status(404).json({ error: 'Not found' });
+    changed.forEach((o) => broadcast('order.updated', o));
+    res.json(changed);
+  });
+  app.delete('/api/orders/:id/link', (req, res) => {
+    const changed = unlinkOrder(db, Number(req.params.id));
+    if (!changed) return res.status(404).json({ error: 'Not found' });
+    changed.forEach((o) => broadcast('order.updated', o));
+    res.json(changed);
   });
 
   // ----- Card reader -----

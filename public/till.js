@@ -13,6 +13,9 @@ const state = {
   soldOutMode: false,
   cardMode: 'manual', // terminal | simulate | manual, from /api/config
   deliveriesEnabled: true,
+  tables: [],          // floor plan from /api/tables
+  tableRef: null,      // table chosen for the current eat-in order
+  linkFrom: null,      // order id being linked from the Today's orders list
 };
 // state.squareAppId is set from /api/config in square_app mode
 const TYPE_LABEL = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection', delivery: 'Delivery' };
@@ -44,11 +47,12 @@ function connect() {
   ws.onmessage = (e) => {
     const { type, data } = JSON.parse(e.data);
     if (type === 'menu.updated') { state.menu = data; renderCats(); renderItems(); }
+    if (type === 'tables.updated') { state.tables = data; if ($('#floorDialog').open && !floor.edit) renderFloor(); }
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; renderBasket(); }
     if (type === 'order.created' || type === 'order.updated') {
       const i = state.orders.findIndex((o) => o.id === data.id);
       if (i >= 0) state.orders[i] = data; else state.orders.unshift(data);
-      renderOrders();
+      renderOrders(); renderBasket();
     }
   };
 }
@@ -178,6 +182,9 @@ function renderBasket() {
   $('#total').textContent = gbp(basketTotal());
   $('#payBtn').disabled = state.basket.length === 0;
   if (!state.deliveriesEnabled && state.orderType === 'delivery') state.orderType = 'takeaway';
+  $('#tablePick').hidden = state.orderType !== 'eat_in';
+  $('#tablePick').textContent = state.tableRef ? `Table ${state.tableRef}${busyOn(state.tableRef).length ? ' · already has orders' : ''}` : 'Choose table';
+  $('#tablePick').classList.toggle('set', !!state.tableRef);
   document.querySelectorAll('.order-type button').forEach((b) => b.classList.toggle('on', b.dataset.type === state.orderType));
   $('#deliveryType').classList.toggle('off', !state.deliveriesEnabled);
   $('#deliveryType').disabled = !state.deliveriesEnabled;
@@ -218,6 +225,10 @@ $('#payBtn').onclick = () => {
   $('#custName').value = '';
   $('#custPhone').value = ''; $('#custAddress').value = '';
   $('#deliveryFields').hidden = state.orderType !== 'delivery';
+  const onTable = state.orderType === 'eat_in' && state.tableRef ? busyOn(state.tableRef) : [];
+  $('#linkRow').hidden = !onTable.length;
+  $('#linkCheck').checked = true;
+  if (onTable.length) $('#linkText').textContent = `Link with Table ${state.tableRef}'s order${onTable.length > 1 ? 's' : ''} ${onTable.map((o) => '#' + o.number + (o.customer_name ? ` (${o.customer_name})` : '')).join(', ')}`;
   $('#cashGiven').value = '';
   $('#payError').hidden = true;
   const total = basketTotal();
@@ -263,6 +274,8 @@ $('#payConfirm').onclick = async () => {
       body: JSON.stringify({
         order_type: state.orderType,
         customer_name: $('#custName').value,
+        table_ref: state.orderType === 'eat_in' ? state.tableRef : undefined,
+        link_to_order_id: !$('#linkRow').hidden && $('#linkCheck').checked ? busyOn(state.tableRef)[0]?.id : undefined,
         customer_phone: state.orderType === 'delivery' ? $('#custPhone').value : undefined,
         delivery_address: state.orderType === 'delivery' ? $('#custAddress').value : undefined,
         payment_method: payMethod,
@@ -271,7 +284,7 @@ $('#payConfirm').onclick = async () => {
       }),
     });
     $('#payDialog').close();
-    state.basket = []; renderBasket();
+    state.basket = []; state.tableRef = null; renderBasket();
     if (order.status === 'pending_payment') startCard(order);
     else showDone(order);
   } catch (err) {
@@ -281,7 +294,7 @@ $('#payConfirm').onclick = async () => {
 function showDone(order) {
   $('#doneNumber').textContent = order.number;
   const change = order.cash_tendered_pence != null ? ` · Change ${gbp(order.cash_tendered_pence - order.total_pence)}` : '';
-  $('#doneDetail').textContent = `${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
+  $('#doneDetail').textContent = `${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
   $('#doneDialog').showModal();
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
@@ -398,11 +411,15 @@ const NEXT_LABEL = { new: 'Start', preparing: 'Mark ready', ready: 'Collected' }
 function renderOrders() {
   $('#openCount').textContent = state.orders.filter((o) => OPEN.includes(o.status)).length;
   const list = state.orderFilter === 'open' ? state.orders.filter((o) => OPEN.includes(o.status)) : state.orders;
-  $('#orderList').innerHTML = list.length ? list.map((o) => `
-    <li class="order-card">
+  const from = state.orders.find((o) => o.id === state.linkFrom);
+  const banner = from ? `<li class="link-banner"><span>Tap "Link here" on the order to join #${from.number} with</span><button data-linkcancel>Cancel</button></li>` : '';
+  $('#orderList').innerHTML = banner + (list.length ? list.map((o) => `
+    <li class="order-card ${state.linkFrom && state.linkFrom !== o.id ? 'link-target' : ''}">
       <div class="num">${o.number}</div>
       <div>
         <span class="status ${o.status}">${o.status}</span>
+        ${o.table_ref ? `<span class="grp">Table ${esc(o.table_ref)}</span>` : ''}
+        ${o.group_id != null ? `<span class="grp">Linked: ${state.orders.filter((x) => x.group_id === o.group_id && x.id !== o.id).map((x) => '#' + x.number).join(' ')}</span>` : ''}
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
         ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(o.customer_phone)}</div>` : ''}
         <ul>${o.lines.map((l) => `<li>${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}</li>`).join('')}</ul>
@@ -410,11 +427,14 @@ function renderOrders() {
       <div class="acts">
         ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}
         ${OPEN.includes(o.status) ? `<button data-o="${o.id}" data-s="cancelled">Cancel</button>` : ''}
+        ${state.linkFrom && state.linkFrom !== o.id && OPEN.includes(o.status) ? `<button data-linkto="${o.id}">Link here</button>` : ''}
+        ${!state.linkFrom && OPEN.includes(o.status) ? `<button data-linkfrom="${o.id}">Link…</button>` : ''}
+        ${!state.linkFrom && o.group_id != null ? `<button data-unlink="${o.id}">Unlink</button>` : ''}
       </div>
-    </li>`).join('') : '<li class="meta">No orders here yet.</li>';
+    </li>`).join('') : '<li class="meta">No orders here yet.</li>');
 }
 $('#ordersBtn').onclick = () => { renderOrders(); $('#ordersDialog').showModal(); };
-$('#ordersClose').onclick = () => $('#ordersDialog').close();
+$('#ordersClose').onclick = () => { state.linkFrom = null; $('#ordersDialog').close(); };
 $('#orderFilter').addEventListener('click', (e) => {
   const b = e.target.closest('[data-f]'); if (!b) return;
   state.orderFilter = b.dataset.f;
@@ -422,17 +442,114 @@ $('#orderFilter').addEventListener('click', (e) => {
   renderOrders();
 });
 $('#orderList').addEventListener('click', async (e) => {
+  const l = e.target.closest('[data-linkfrom],[data-linkto],[data-unlink],[data-linkcancel]');
+  if (l) {
+    try {
+      if (l.dataset.linkfrom) state.linkFrom = Number(l.dataset.linkfrom);
+      else if (l.dataset.linkcancel != null) state.linkFrom = null;
+      else if (l.dataset.linkto) {
+        await api(`/api/orders/${state.linkFrom}/link`, { method: 'POST', body: JSON.stringify({ to_order_id: Number(l.dataset.linkto) }) });
+        state.linkFrom = null;
+      } else if (l.dataset.unlink) await api(`/api/orders/${l.dataset.unlink}/link`, { method: 'DELETE' });
+    } catch (err) { l.textContent = err.message; }
+    renderOrders();
+    return;
+  }
   const b = e.target.closest('[data-o]'); if (!b) return;
   b.disabled = true;
   try { await api(`/api/orders/${b.dataset.o}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.s }) }); }
   catch (err) { b.disabled = false; b.textContent = err.message; }
 });
 
+// ---------- Floor plan ----------
+const SVGNS = 'http://www.w3.org/2000/svg';
+const floor = { edit: null, sel: -1, drag: null };
+// Open orders sitting at a table, newest first
+function busyOn(label) {
+  return state.orders.filter((o) => o.table_ref === label && ['new', 'preparing', 'ready'].includes(o.status));
+}
+function renderFloor() {
+  const tables = floor.edit || state.tables;
+  const svg = $('#floorSvg');
+  svg.classList.toggle('editing', !!floor.edit);
+  svg.innerHTML = tables.map((t, i) => {
+    const busy = !floor.edit && busyOn(t.label);
+    const sel = floor.edit ? i === floor.sel : t.label === state.tableRef;
+    const cx = t.x + t.w / 2, cy = t.y + t.h / 2;
+    const shape = t.shape === 'round'
+      ? `<ellipse class="shape" cx="${cx}" cy="${cy}" rx="${t.w / 2}" ry="${t.h / 2}"/>`
+      : `<rect class="shape" x="${t.x}" y="${t.y}" width="${t.w}" height="${t.h}" rx="12"/>`;
+    const sub = busy && busy.length ? busy.map((o) => '#' + o.number).join(' ') : `${t.seats} seats`;
+    return `<g class="tbl ${busy && busy.length ? 'busy' : ''} ${sel ? 'sel' : ''}" data-i="${i}">${shape}
+      <text class="lbl" x="${cx}" y="${cy - (t.h > 70 ? 10 : 0)}">${esc(t.label)}</text>
+      ${t.h > 70 ? `<text class="sub" x="${cx}" y="${cy + 26}">${esc(sub)}</text>` : ''}</g>`;
+  }).join('');
+  $('#floorTitle').textContent = floor.edit ? 'Edit floor plan' : 'Choose a table';
+  $('#floorEditBar').hidden = !floor.edit;
+  $('#floorEdit').hidden = !!floor.edit;
+  $('#floorNone').hidden = !!floor.edit;
+  $('#feCancel').hidden = $('#feSave').hidden = !floor.edit;
+  if (floor.edit) {
+    const t = floor.edit[floor.sel];
+    for (const id of ['#feLabel', '#feSeats', '#feShape', '#feDelete', '#feWider', '#feNarrower']) $(id).disabled = !t;
+    $('#feLabel').value = t?.label ?? ''; $('#feSeats').value = t?.seats ?? '';
+    $('#feShape').textContent = t?.shape === 'round' ? 'Make square' : 'Make round';
+  }
+}
+function svgPoint(evt) {
+  const svg = $('#floorSvg'); const pt = svg.createSVGPoint();
+  pt.x = evt.clientX; pt.y = evt.clientY;
+  return pt.matrixTransform(svg.getScreenCTM().inverse());
+}
+$('#tablePick').onclick = () => { floor.edit = null; $('#floorError').hidden = true; renderFloor(); $('#floorDialog').showModal(); };
+$('#floorClose').onclick = () => { floor.edit = null; $('#floorDialog').close(); };
+$('#floorNone').onclick = () => { state.tableRef = null; $('#floorDialog').close(); renderBasket(); };
+$('#floorSvg').addEventListener('pointerdown', (e) => {
+  const g = e.target.closest('.tbl'); if (!g) { if (floor.edit) { floor.sel = -1; renderFloor(); } return; }
+  const i = Number(g.dataset.i);
+  if (!floor.edit) { state.tableRef = state.tables[i].label; $('#floorDialog').close(); renderBasket(); return; }
+  floor.sel = i;
+  const p = svgPoint(e); const t = floor.edit[i];
+  floor.drag = { dx: p.x - t.x, dy: p.y - t.y };
+  $('#floorSvg').setPointerCapture(e.pointerId);
+  renderFloor();
+});
+$('#floorSvg').addEventListener('pointermove', (e) => {
+  if (!floor.edit || !floor.drag) return;
+  const p = svgPoint(e); const t = floor.edit[floor.sel];
+  t.x = Math.max(0, Math.min(1000 - t.w, Math.round((p.x - floor.drag.dx) / 10) * 10));
+  t.y = Math.max(0, Math.min(600 - t.h, Math.round((p.y - floor.drag.dy) / 10) * 10));
+  renderFloor();
+});
+$('#floorSvg').addEventListener('pointerup', () => { floor.drag = null; });
+$('#floorEdit').onclick = () => { floor.edit = state.tables.map((t) => ({ ...t })); floor.sel = -1; renderFloor(); };
+$('#feCancel').onclick = () => { floor.edit = null; $('#floorError').hidden = true; renderFloor(); };
+const selT = () => floor.edit?.[floor.sel];
+$('#feLabel').addEventListener('input', () => { if (selT()) { selT().label = $('#feLabel').value; renderFloorKeepFocus('#feLabel'); } });
+$('#feSeats').addEventListener('input', () => { if (selT()) { selT().seats = Number($('#feSeats').value) || 1; renderFloorKeepFocus('#feSeats'); } });
+function renderFloorKeepFocus(id) { const el = $(id); const pos = el.selectionStart; renderFloor(); el.focus(); try { el.setSelectionRange(pos, pos); } catch {} }
+$('#feShape').onclick = () => { const t = selT(); if (!t) return; t.shape = t.shape === 'round' ? 'rect' : 'round'; if (t.shape === 'round') t.h = t.w = Math.min(t.w, 160); renderFloor(); };
+$('#feWider').onclick = () => { const t = selT(); if (!t) return; t.w = Math.min(600, t.w + 20); if (t.shape === 'round') t.h = t.w; renderFloor(); };
+$('#feNarrower').onclick = () => { const t = selT(); if (!t) return; t.w = Math.max(40, t.w - 20); if (t.shape === 'round') t.h = t.w; renderFloor(); };
+$('#feDelete').onclick = () => { if (floor.sel < 0) return; floor.edit.splice(floor.sel, 1); floor.sel = -1; renderFloor(); };
+$('#feAdd').onclick = () => {
+  const nums = floor.edit.map((t) => Number(t.label)).filter(Number.isFinite);
+  floor.edit.push({ label: String((nums.length ? Math.max(...nums) : 0) + 1), x: 440, y: 250, w: 120, h: 90, shape: 'rect', seats: 4 });
+  floor.sel = floor.edit.length - 1; renderFloor();
+};
+$('#feSave').onclick = async () => {
+  try {
+    state.tables = await api('/api/tables', { method: 'PUT', body: JSON.stringify(floor.edit) });
+    floor.edit = null; $('#floorError').hidden = true; renderFloor();
+  } catch (err) { $('#floorError').textContent = err.message; $('#floorError').hidden = false; }
+};
+
 // ---------- Clock ----------
 const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }); };
 tick(); setInterval(tick, 10_000);
 
 renderBasket();
+api('/api/tables').then((t) => { state.tables = t; }).catch(() => {});
 api('/api/config').then((c) => {
   state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; renderBasket();
 }).catch(() => {});

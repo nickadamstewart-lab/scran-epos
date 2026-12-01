@@ -1,12 +1,13 @@
 // Builds a single self-contained HTML file that runs the till in a browser with no server,
 // using an in-browser fake API. For demos only; real orders go through the server.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { openDb, importMenu, getMenu } from '../server/db.js';
+import { openDb, importMenu, getMenu, getTables } from '../server/db.js';
 
 const out = process.argv[2] || 'dist/preview.html';
 const db = openDb(':memory:');
 importMenu(db, JSON.parse(readFileSync('data/menu.seed.json', 'utf8')));
 const menu = getMenu(db);
+const tables = getTables(db);
 
 const shim = `
 (() => {
@@ -18,6 +19,13 @@ const shim = `
   // Fake card reader: approves 4 seconds after the amount is sent, unless cancelled first
   const checkouts = new Map();
   const settings = { deliveries_enabled: true };
+  let TABLES = ${JSON.stringify(tables)};
+  const group = (o, to) => {
+    const g = to.group_id ?? to.id; to.group_id = g;
+    const mine = o.group_id != null ? orders.filter(x => x.group_id === o.group_id) : [o];
+    mine.forEach(x => { x.group_id = g; });
+    orders.filter(x => x.group_id === g).forEach(x => setTimeout(() => emit('order.updated', x)));
+  };
   const cardState = (o) => {
     const c = checkouts.get(o.card_checkout_id);
     if (c.cancelled) return { id: c.id, status: 'cancelled', reason: 'SELLER_CANCELED' };
@@ -28,10 +36,22 @@ const shim = `
   window.fetch = async (url, opts = {}) => {
     const body = opts.body ? JSON.parse(opts.body) : null;
     const method = opts.method || 'GET';
+    let m;
     if (url === '/api/config') return json({ card_mode: 'simulate', ...settings });
     if (url === '/api/settings' && method === 'PATCH') { Object.assign(settings, body); setTimeout(() => emit('settings.updated', settings)); return json(settings); }
     if (url === '/api/menu') return json(MENU);
-    let m;
+    if (url === '/api/tables' && method === 'GET') return json(TABLES);
+    if (url === '/api/tables' && method === 'PUT') { TABLES = body.map(t => ({ ...t, label: String(t.label).trim() })); setTimeout(() => emit('tables.updated', TABLES)); return json(TABLES); }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/link$/))) {
+      const o = orders.find(x => x.id === Number(m[1]));
+      if (method === 'POST') { group(o, orders.find(x => x.id === body.to_order_id)); return json([o]); }
+      const g = o.group_id; o.group_id = null; setTimeout(() => emit('order.updated', o));
+      const rest = orders.filter(x => x.group_id === g);
+      if (rest.length && !rest.some(x => x.id === g)) rest.forEach(x => { x.group_id = rest[rest.length - 1].id; });
+      if (rest.length === 1) rest[0].group_id = null;
+      rest.forEach(x => setTimeout(() => emit('order.updated', x)));
+      return json([o]);
+    }
     if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && method === 'PATCH') { items.get(Number(m[1])).sold_out = !!body.sold_out; return json(MENU); }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(card|card\\/cancel|cash)$/))) {
       const o = orders.find(x => x.id === Number(m[1]));
@@ -56,10 +76,12 @@ const shim = `
       const total = lines.reduce((s, l) => s + l.line_total_pence, 0);
       const now = new Date().toISOString();
       const card = body.payment_method === 'card';
-      const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
+      const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, table_ref: body.table_ref || null, group_id: null, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
         status: card ? 'pending_payment' : 'new', payment_method: body.payment_method, subtotal_pence: total, total_pence: total,
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
-      orders.unshift(o); if (!card) setTimeout(() => emit('order.created', o)); return json(o, 201);
+      orders.unshift(o);
+      if (body.link_to_order_id) group(o, orders.find(x => x.id === body.link_to_order_id));
+      if (!card) setTimeout(() => emit('order.created', o)); return json(o, 201);
     }
     return json({ error: 'Not found' }, 404);
   };

@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS orders (
   customer_name TEXT,
   customer_phone TEXT,
   delivery_address TEXT,
-  table_ref TEXT,
+  table_ref TEXT,                     -- floor plan table label, e.g. "4"
+  group_id INTEGER,                   -- linked orders share this (id of the group's first order)
   notes TEXT,
   status TEXT NOT NULL DEFAULT 'new', -- new | preparing | ready | collected | cancelled
   payment_method TEXT NOT NULL,       -- card | cash | unpaid
@@ -108,6 +109,16 @@ CREATE TABLE IF NOT EXISTS order_events (
   at TEXT NOT NULL
 );
 
+-- Cafe floor plan. Coordinates are on a 1000 x 600 plan.
+CREATE TABLE IF NOT EXISTS floor_tables (
+  id INTEGER PRIMARY KEY,
+  label TEXT NOT NULL UNIQUE,
+  x INTEGER NOT NULL, y INTEGER NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+  shape TEXT NOT NULL DEFAULT 'rect', -- rect | round
+  seats INTEGER NOT NULL DEFAULT 2,
+  sort INTEGER NOT NULL DEFAULT 0
+);
+
 -- Simple key/value settings, e.g. deliveries_enabled
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -127,9 +138,10 @@ export function openDb(file) {
   const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
   if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
-  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT']]) {
+  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER']]) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
+  if (db.prepare('SELECT COUNT(*) AS n FROM floor_tables').get().n === 0) setTables(db, DEFAULT_TABLES);
   return db;
 }
 
@@ -240,6 +252,10 @@ export class OrderError extends Error {
 export function createOrder(db, input, now = new Date(), { awaitCard = false } = {}) {
   if (!ORDER_TYPES.includes(input.order_type)) throw new OrderError('order_type must be eat_in, takeaway or collection');
   if (input.order_type === 'collection' && !input.customer_name?.trim()) throw new OrderError('Collection orders need a customer name');
+  if (input.table_ref != null && String(input.table_ref).trim() !== '') {
+    if (!db.prepare('SELECT 1 FROM floor_tables WHERE label = ?').get(String(input.table_ref).trim())) throw new OrderError(`No table called ${input.table_ref}`);
+  }
+  if (input.link_to_order_id != null) openOrderForLink(db, Number(input.link_to_order_id));
   if (input.order_type === 'delivery') {
     if (!getSettings(db).deliveries_enabled) throw new OrderError('Deliveries are switched off');
     if (!input.customer_name?.trim() || !input.customer_phone?.trim() || !input.delivery_address?.trim()) {
@@ -294,7 +310,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
       n, day, input.order_type, input.customer_name?.trim() || null,
       input.order_type === 'delivery' ? input.customer_phone.trim() : (input.customer_phone?.trim() || null),
       input.order_type === 'delivery' ? input.delivery_address.trim() : null,
-      input.table_ref?.trim() || null,
+      input.table_ref != null ? (String(input.table_ref).trim() || null) : null,
       input.notes?.trim() || null, awaitCard ? 'pending_payment' : 'new', input.payment_method, subtotal, total,
       input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null,
       awaitCard || input.payment_method === 'unpaid' ? null : ts, ts, ts,
@@ -308,6 +324,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
       for (const m of l.mods) insMod.run(lineId, m.id, m.group_name, m.name, m.price_pence);
     }
     db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitCard ? 'pending_payment' : 'new', ts);
+    if (input.link_to_order_id != null) joinGroup(db, orderId, Number(input.link_to_order_id));
     return orderId;
   });
   return getOrder(db, id);
@@ -392,4 +409,95 @@ export function updateSettings(db, patch) {
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(v));
   }
   return getSettings(db);
+}
+
+// ---------- Floor plan ----------
+
+export const DEFAULT_TABLES = [
+  { label: '1', x: 60, y: 60, w: 120, h: 90, seats: 4 },
+  { label: '2', x: 240, y: 60, w: 120, h: 90, seats: 4 },
+  { label: '3', x: 420, y: 60, w: 120, h: 90, seats: 4 },
+  { label: '4', x: 60, y: 240, w: 100, h: 100, shape: 'round', seats: 2 },
+  { label: '5', x: 220, y: 240, w: 100, h: 100, shape: 'round', seats: 2 },
+  { label: '6', x: 380, y: 240, w: 100, h: 100, shape: 'round', seats: 2 },
+  { label: '7', x: 60, y: 430, w: 200, h: 100, seats: 6 },
+  { label: '8', x: 320, y: 430, w: 200, h: 100, seats: 6 },
+  { label: 'W1', x: 700, y: 60, w: 240, h: 70, seats: 3 },
+  { label: 'W2', x: 700, y: 170, w: 240, h: 70, seats: 3 },
+];
+
+export function getTables(db) {
+  return db.prepare('SELECT label, x, y, w, h, shape, seats FROM floor_tables ORDER BY sort, id').all().map((r) => ({ ...r }));
+}
+
+/** Replace the floor plan. Old orders keep their table_ref text. */
+export function setTables(db, tables) {
+  if (!Array.isArray(tables)) throw new OrderError('Expected a list of tables');
+  const seen = new Set();
+  const clean = tables.map((t) => {
+    const label = String(t.label ?? '').trim().slice(0, 12);
+    if (!label) throw new OrderError('Every table needs a name');
+    if (seen.has(label)) throw new OrderError(`Two tables are called ${label}`);
+    seen.add(label);
+    const num = (v, min, max) => Math.max(min, Math.min(max, Math.round(Number(v) || 0)));
+    return { label, x: num(t.x, 0, 1000), y: num(t.y, 0, 600), w: num(t.w || 100, 30, 600), h: num(t.h || 80, 30, 600),
+      shape: t.shape === 'round' ? 'round' : 'rect', seats: num(t.seats ?? 2, 1, 30) };
+  });
+  return tx(db, () => {
+    db.exec('DELETE FROM floor_tables');
+    const ins = db.prepare('INSERT INTO floor_tables (label, x, y, w, h, shape, seats, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    clean.forEach((t, i) => ins.run(t.label, t.x, t.y, t.w, t.h, t.shape, t.seats, i));
+    return getTables(db);
+  });
+}
+
+// ---------- Linked orders ----------
+
+const LINKABLE = ['pending_payment', 'new', 'preparing', 'ready'];
+
+function openOrderForLink(db, id) {
+  const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  if (!o) throw new OrderError(`No order ${id} to link to`);
+  if (!LINKABLE.includes(o.status)) throw new OrderError(`Order ${o.number} is already ${o.status}`);
+  return o;
+}
+
+// Put order `id` in the same group as `toId`. Returns ids of orders whose group changed.
+function joinGroup(db, id, toId) {
+  const target = openOrderForLink(db, toId);
+  const me = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  const group = target.group_id ?? target.id;
+  const changed = new Set();
+  if (target.group_id == null) { db.prepare('UPDATE orders SET group_id = ? WHERE id = ?').run(group, target.id); changed.add(target.id); }
+  // If I was already in a group, bring the whole group across
+  const mine = me.group_id != null ? db.prepare('SELECT id FROM orders WHERE group_id = ?').all(me.group_id).map((r) => r.id) : [id];
+  for (const oid of mine) { db.prepare('UPDATE orders SET group_id = ? WHERE id = ?').run(group, oid); changed.add(oid); }
+  return [...changed];
+}
+
+/** Link two existing orders. Returns every order that changed. */
+export function linkOrders(db, id, toId) {
+  if (id === toId) throw new OrderError('Cannot link an order to itself');
+  if (!db.prepare('SELECT 1 FROM orders WHERE id = ?').get(id)) return null;
+  const ids = tx(db, () => joinGroup(db, id, toId));
+  return ids.map((oid) => getOrder(db, oid));
+}
+
+/** Take an order out of its group. A group left with one order is dissolved. */
+export function unlinkOrder(db, id) {
+  const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  if (!o) return null;
+  if (o.group_id == null) return [getOrder(db, id)];
+  return tx(db, () => {
+    const changed = new Set([id]);
+    db.prepare('UPDATE orders SET group_id = NULL WHERE id = ?').run(id);
+    let rest = db.prepare('SELECT id FROM orders WHERE group_id = ? ORDER BY id').all(o.group_id).map((r) => r.id);
+    if (rest.length && !rest.includes(o.group_id)) {
+      // The group was named after this order: rename it after the next oldest
+      db.prepare('UPDATE orders SET group_id = ? WHERE group_id = ?').run(rest[0], o.group_id);
+      rest.forEach((r) => changed.add(r));
+    }
+    if (rest.length === 1) { db.prepare('UPDATE orders SET group_id = NULL WHERE id = ?').run(rest[0]); changed.add(rest[0]); }
+    return [...changed].map((oid) => getOrder(db, oid));
+  });
 }

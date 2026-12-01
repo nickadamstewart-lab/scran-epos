@@ -32,6 +32,7 @@
         <button data-type="collection">Collection</button>
         <button data-type="delivery" id="deliveryType">Delivery</button>
       </div>
+      <button class="table-pick" id="tablePick" hidden>Choose table</button>
       <ul class="lines" id="lines"></ul>
       <div class="totals">
         <div class="row total"><span>Total</span><span id="total">£0.00</span></div>
@@ -66,6 +67,7 @@
         <label class="notes">Phone number <input id="custPhone" type="tel" inputmode="tel" maxlength="20" autocomplete="off"></label>
         <label class="notes">Delivery address <input id="custAddress" maxlength="160" autocomplete="off" placeholder="House number, street, postcode"></label>
       </div>
+      <label class="link-row" id="linkRow" hidden><input type="checkbox" id="linkCheck" checked> <span id="linkText"></span></label>
       <div class="pay-methods">
         <button type="button" data-pay="card" class="pay-card">Card<small id="cardHint">on the card machine</small></button>
         <button type="button" data-pay="cash" class="pay-cash">Cash</button>
@@ -81,6 +83,31 @@
         <button type="button" class="primary" id="payConfirm" disabled>Confirm order</button>
       </footer>
     </form>
+  </dialog>
+
+  <!-- Floor plan -->
+  <dialog id="floorDialog" class="sheet wide floor">
+    <header>
+      <h2 id="floorTitle">Choose a table</h2>
+      <div class="floor-head-btns"><button type="button" class="ghost" id="floorEdit">Edit layout</button><button type="button" class="ghost" id="floorClose">Close</button></div>
+    </header>
+    <svg id="floorSvg" viewBox="0 0 1000 600" role="group" aria-label="Cafe floor plan"></svg>
+    <div class="floor-edit" id="floorEditBar" hidden>
+      <label>Name <input id="feLabel" maxlength="12"></label>
+      <label>Seats <input id="feSeats" inputmode="numeric" maxlength="2"></label>
+      <button type="button" class="ghost" id="feShape">Make round</button>
+      <button type="button" class="ghost" id="feWider">Wider</button>
+      <button type="button" class="ghost" id="feNarrower">Narrower</button>
+      <button type="button" class="ghost" id="feDelete">Delete table</button>
+      <button type="button" class="ghost" id="feAdd">Add table</button>
+      <span class="floor-hint">Drag tables to match the cafe.</span>
+    </div>
+    <footer>
+      <p class="error" id="floorError" hidden></p>
+      <button type="button" class="ghost" id="floorNone">No table</button>
+      <button type="button" class="ghost" id="feCancel" hidden>Cancel</button>
+      <button type="button" class="primary" id="feSave" hidden>Save layout</button>
+    </footer>
   </dialog>
 
   <!-- Card reader -->

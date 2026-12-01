@@ -130,3 +130,27 @@ dialog.card-wait footer { justify-content: center; flex-wrap: wrap; }
 .delivery-toggle.off b { color: #ff8a7a; }
 .order-card .addr { color: var(--text); font-size: 14px; margin-top: 4px; }
 .kitchen-link { text-decoration: none; display: inline-flex; align-items: center; border-radius: var(--radius); font-weight: 600; }
+
+.table-pick { margin: 0 12px 6px; padding: 14px; background: var(--panel2); font-weight: 700; border: 2px dashed var(--line); }
+.table-pick.set { border-style: solid; border-color: var(--accent); }
+.link-row { display: flex; gap: 10px; align-items: center; margin-top: 14px; padding: 12px; background: var(--panel2); border-radius: 10px; font-weight: 600; }
+.link-row input { width: 24px; height: 24px; margin: 0; accent-color: var(--accent); }
+dialog.floor { width: min(1100px, 97vw); }
+.floor-head-btns { display: flex; gap: 8px; }
+#floorSvg { width: 100%; height: auto; background: #1a1a1a; border: 1px solid var(--line); border-radius: 12px; touch-action: none; display: block; }
+#floorSvg .tbl { cursor: pointer; }
+#floorSvg .tbl .shape { fill: #2f2f2f; stroke: #555; stroke-width: 3; }
+#floorSvg .tbl.busy .shape { fill: #3d1713; stroke: var(--accent); }
+#floorSvg .tbl.sel .shape { stroke: #fff; stroke-width: 6; }
+#floorSvg .tbl .lbl { fill: var(--text); font: 800 34px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+#floorSvg .tbl .sub { fill: var(--muted); font: 600 16px system-ui, sans-serif; text-anchor: middle; pointer-events: none; }
+#floorSvg .tbl.busy .sub { fill: #ff8a7a; }
+#floorSvg.editing .tbl { cursor: grab; }
+#floorSvg.editing .tbl.sel .shape { stroke: var(--accent); stroke-dasharray: 10 6; }
+.floor-edit { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-top: 12px; }
+.floor-edit label { color: var(--muted); font-size: 14px; }
+.floor-edit input { width: 110px; height: 48px; }
+.floor-hint { color: var(--muted); font-size: 14px; margin-left: auto; }
+.order-card .grp { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: #3d1713; color: #ff8a7a; font-size: 13px; font-weight: 700; }
+.order-card.link-target { outline: 3px dashed var(--accent); }
+.link-banner { background: #3d1713; color: #ffd2cc; padding: 12px; border-radius: 10px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }

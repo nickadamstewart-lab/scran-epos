@@ -71,6 +71,9 @@ Sandbox testing: Square provides test device IDs that approve or decline without
   so menu changes never alter past orders
 - **order_events**: status history (lets the KDS measure prep times)
 
+Eat-in orders can have a `table_ref` picked from the floor plan (edit it on the till with "Edit layout").
+Linked orders share `group_id` (the id of the group's first order); set at checkout with `link_to_order_id`.
+
 Order types: eat in, takeaway, collection (needs a name), delivery (needs name, `customer_phone`, `delivery_address`;
 refused while `deliveries_enabled` is off).
 
@@ -85,6 +88,9 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 | GET | `/api/orders?status=new,preparing&day=YYYY-MM-DD\|all` | Orders, today by default |
 | POST | `/api/orders` | `{order_type, payment_method, customer_name?, cash_tendered_pence?, lines:[{item_id, quantity, modifier_ids, notes}]}` |
 | PATCH | `/api/orders/:id` | `{status}` |
+| GET/PUT | `/api/tables` | Cafe floor plan `[{label, x, y, w, h, shape, seats}]` on a 1000x600 plan; PUT broadcasts `tables.updated` |
+| POST | `/api/orders/:id/link` | `{to_order_id}` link orders; changed orders broadcast as `order.updated` |
+| DELETE | `/api/orders/:id/link` | Take an order out of its group |
 | GET/PATCH | `/api/settings` | `{deliveries_enabled}`; PATCH broadcasts `settings.updated` |
 | POST | `/api/orders/:id/square-app` | Result from the Square app hand-off |
 | GET | `/api/config` | `{card_mode: terminal\|simulate\|manual}` |
