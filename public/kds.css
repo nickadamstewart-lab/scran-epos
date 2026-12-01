@@ -18,8 +18,8 @@ button:disabled { opacity: .4; cursor: default; }
 .brand .mark { height: 40px; }
 .brand .word { height: 22px; }
 .brand span { color: var(--muted); font-size: 15px; margin-left: 2px; }
-.stations { display: flex; gap: 8px; flex: 1; justify-content: center; }
-.stations button { background: var(--panel); padding: 10px 18px; font-weight: 700; }
+.stations { display: flex; gap: 8px; flex: 1; justify-content: center; min-width: 0; }
+.stations button { background: var(--panel); padding: 10px 18px; font-weight: 700; white-space: nowrap; flex: none; }
 .stations button.on { background: var(--accent); color: var(--on-accent); }
 .stations .n { display: inline-block; min-width: 22px; margin-left: 6px; padding: 0 6px; border-radius: 999px; background: rgba(255,255,255,.15); font-size: 14px; }
 .topbar-right { display: flex; gap: 12px; align-items: center; }
@@ -30,10 +30,10 @@ button:disabled { opacity: .4; cursor: default; }
 
 /* Tickets flow left to right, oldest first, then wrap */
 .board { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; align-content: start; align-items: start; }
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); grid-auto-rows: max-content; gap: 14px; align-content: start; align-items: start; }
 .board .empty { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 80px 0; font-size: 20px; }
 
-.ticket { background: var(--panel); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; border: 2px solid transparent; }
+.ticket { min-height: max-content; background: var(--panel); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; border: 2px solid transparent; }
 .ticket.fresh { animation: flash 1.2s ease-out 3; }
 @keyframes flash { 0% { border-color: #fff; } 100% { border-color: transparent; } }
 .t-head { padding: 10px 12px; background: var(--panel2); display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center; }
@@ -151,3 +151,15 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 [hidden] { display: none !important; }
 .t-info .link { display: inline-block; margin-top: 2px; padding: 2px 8px; border-radius: 8px; background: #3a2f12; color: #ffd27a; font-weight: 700; }
 .ticket.linked { box-shadow: 0 0 0 2px #ffd27a55; }
+@media (max-width: 1100px) {
+  .topbar { gap: 10px; padding: 0 10px; }
+  .stations button { padding: 10px 12px; }
+  #recallBtn .lbl { display: none; }
+}
+@media (max-width: 600px) {
+  .topbar { height: auto; flex-wrap: wrap; padding: 8px 10px; }
+  .stations { order: 3; flex-basis: 100%; justify-content: flex-start; overflow-x: auto; }
+  .clock { display: none; } .topbar-right { margin-left: auto; gap: 8px; }
+  .board { grid-template-columns: minmax(0, 1fr); }
+}
+.pill { white-space: nowrap; }
