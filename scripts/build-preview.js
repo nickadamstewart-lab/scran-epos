@@ -49,7 +49,7 @@ const shim = `
       member: m ? { id: m.id, name: m.name, sausages: m.sausages, reward_ready: m.reward_ready } : null };
   };
   // Loyalty: 1 sausage per £10 spent, 5 sausages = £5 off (balances worked out from orders, like the server)
-  const LOYALTY = { spend_per_sausage_pence: 1000, sausages_for_reward: 5, reward_pence: 500 };
+  const LOYALTY = { min_spend_pence: 1000, sausages_for_reward: 5, reward_pence: 500 };
   const customers = [];
   const counts = (o) => !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
   const member = (id) => {
@@ -57,16 +57,15 @@ const shim = `
     const mine = orders.filter(o => o.customer_id === id);
     const spend = mine.filter(counts).reduce((t, o) => t + o.total_pence, 0);
     const used = mine.filter(o => o.status !== 'cancelled').reduce((t, o) => t + (o.loyalty_sausages_used || 0), 0);
-    const sausages = Math.floor(spend / 1000) - used;
-    return { ...c, spend_pence: spend, sausages, to_next_pence: 1000 - spend % 1000, reward_ready: sausages >= 5 };
+    const sausages = mine.filter(o => counts(o) && o.total_pence >= 1000).length - used;
+    return { ...c, spend_pence: spend, sausages, reward_ready: sausages >= 5 };
   };
   const phoneOf = (raw) => { let d = String(raw || '').replace(/\\D/g, ''); if (d.startsWith('44')) d = '0' + d.slice(2); return d; };
   const withLoyalty = (o) => {
     if (o.customer_id == null) return o;
     const c = member(o.customer_id);
-    const before = orders.filter(x => x.customer_id === o.customer_id && x.id < o.id && counts(x)).reduce((t, x) => t + x.total_pence, 0);
-    o.loyalty = { customer_id: c.id, name: c.name, sausages: c.sausages, to_next_pence: c.to_next_pence, reward_ready: c.reward_ready,
-      earned: counts(o) ? Math.floor((before + o.total_pence) / 1000) - Math.floor(before / 1000) : 0, used: o.loyalty_sausages_used };
+    o.loyalty = { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready,
+      earned: counts(o) && o.total_pence >= 1000 ? 1 : 0, used: o.loyalty_sausages_used };
     return o;
   };
   const refresh = (o) => { withLoyalty(o); o.paid_pence = o.payments.reduce((s, p) => s + p.amount_pence, 0); o.remaining_pence = o.status === 'pending_payment' ? Math.max(0, o.total_pence - o.paid_pence) : 0; return o; };

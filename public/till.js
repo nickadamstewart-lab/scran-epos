@@ -14,7 +14,7 @@ const state = {
   soldOutMode: false,
   cardMode: 'manual', // terminal | simulate | manual, from /api/config
   deliveriesEnabled: true,
-  loyalty: { spend_per_sausage_pence: 1000, sausages_for_reward: 5, reward_pence: 500 }, // from /api/config
+  loyalty: { min_spend_pence: 1000, sausages_for_reward: 5, reward_pence: 500 }, // from /api/config
   member: null, // loyalty member on the order being paid
   useReward: false,
   tables: [],          // floor plan from /api/tables
@@ -316,6 +316,7 @@ function cashGivenPence() {
   return Number.isFinite(v) ? Math.round(v * 100) : null;
 }
 function renderPay() {
+  if (state.member) renderMember();
   document.querySelectorAll('[data-pay]').forEach((b) => b.classList.toggle('on', b.dataset.pay === payMethod));
   $('#cashPanel').hidden = payMethod !== 'cash';
   $('#compPanel').hidden = payMethod !== 'comp';
@@ -808,7 +809,7 @@ $('#reportBtn').onclick = async () => {
 $('#reportClose').onclick = () => $('#reportDialog').close();
 
 // ---------- Loyalty ----------
-// 1 sausage for every £10 spent, 5 sausages = £5 off. Members are found by phone, name or email.
+// 1 sausage for each order of £10 or more, 5 sausages = £5 off. Members are found by phone, name or email.
 // A little sausage per stamp: full colour when earned, faded when still to earn
 const SAUSAGE = '<svg viewBox="0 0 40 20" aria-hidden="true"><path class="tie" d="M3 10 L0 6 M3 10 L0 14 M37 10 L40 6 M37 10 L40 14"/><rect class="body" x="3" y="3" width="34" height="14" rx="7"/><path class="shine" d="M10 7 Q20 5 30 7"/></svg>';
 const sausages = (n) => Array.from({ length: state.loyalty.sausages_for_reward }, (_, i) => `<i class="sausage ${i < n ? 'got' : ''}">${SAUSAGE}</i>`).join('');
@@ -819,7 +820,8 @@ function renderMember() {
   $('#loyaltyBtn').textContent = m ? 'Change member' : 'Loyalty search';
   if (!m) return;
   $('#memberInfo').innerHTML = `<b>${esc(m.name)}</b> · <span class="sausages" title="${m.sausages} of ${state.loyalty.sausages_for_reward} sausages">${sausages(m.sausages)}</span> ${m.sausages}/${state.loyalty.sausages_for_reward}`
-    + (m.reward_ready ? ' · <b class="ready">Reward ready</b>' : ` · ${gbp(m.to_next_pence)} to the next sausage`);
+    + (m.reward_ready ? ' · <b class="ready">Reward ready</b>' : '')
+    + (payTotal() >= state.loyalty.min_spend_pence ? ' · <b class="ready">earns a sausage</b>' : ` · spend ${gbp(state.loyalty.min_spend_pence)} in one order for a sausage`);
   $('#useReward').checked = state.useReward;
   $('#rewardText').textContent = `Use ${state.loyalty.sausages_for_reward} sausages: ${gbp(state.loyalty.reward_pence)} off`;
 }
