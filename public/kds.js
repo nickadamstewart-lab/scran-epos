@@ -56,6 +56,7 @@ async function loadMenu() {
   const menu = await api('/api/menu');
   state.categories = menu.categories.map((c) => c.name);
   state.catOfItem = new Map(menu.categories.flatMap((c) => c.items.map((i) => [i.id, c.name])));
+  state.stationItems = menu.categories.flatMap((c) => c.items.map((i) => ({ station: i.station, cat: c.name })));
   render();
 }
 async function loadScreens() {
@@ -101,7 +102,13 @@ function connect() {
 function upsert(order, type) {
   const prev = state.orders.get(order.id);
   if (!OPEN.includes(order.status)) {
-    if (prev && order.status === 'cancelled') toast(`Order ${order.number} was cancelled`);
+    // A void must reach the cook straight away, so it stays on screen until someone taps it
+    const mine = prev && (state.screen === 'all' || visibleLines(prev).length > 0);
+    if (mine && order.status === 'cancelled') {
+      notice('void', order, `STOP: ${order.customer_name ? esc(order.customer_name) + "'s order" : 'Order ' + order.number} was cancelled${order.void_reason ? ` (${esc(order.void_reason)})` : ''}`);
+      tones([[440, 0], [330, 0.25]], 0.45);
+      speak(`Stop. ${order.customer_name ? sayable(order.customer_name) + "'s order" : 'An order'} has been cancelled`);
+    }
     state.orders.delete(order.id);
     render(); return;
   }
@@ -162,8 +169,8 @@ function notice(kind, o, html, who) {
 }
 function renderNotices() {
   $('#notices').innerHTML = state.notices.map((n) => `<button class="notice ${n.kind}" data-n="${n.id}" ${n.colour ? `style="--c:${esc(n.colour)}"` : ''}>
-    <span class="ic">${n.kind === 'ready' ? '✅' : '👩‍🍳'}</span><span class="tx">${n.html}</span>
-    <span class="tm">${new Date(n.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}${n.kind === 'ready' ? ' · tap when collected' : ''}</span></button>`).join('');
+    <span class="ic">${n.kind === 'ready' ? '✅' : n.kind === 'void' ? '⛔' : '👩‍🍳'}</span><span class="tx">${n.html}</span>
+    <span class="tm">${new Date(n.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}${n.kind === 'ready' ? ' · tap when collected' : n.kind === 'void' ? ' · tap to clear' : ''}</span></button>`).join('');
 }
 $('#notices').addEventListener('click', (e) => {
   const b = e.target.closest('[data-n]'); if (!b) return;
@@ -174,8 +181,17 @@ $('#notices').addEventListener('click', (e) => {
 // Each item goes to the screen its menu category is assigned to; anything unassigned goes to the default screen.
 const screenOf = (line) => {
   const cat = line.category ?? state.catOfItem.get(line.item_id);
+  if (cat == null && line.station) return stationScreen(line.station); // custom items typed in at the till
   return state.config.assign[cat] || state.config.default;
 };
+// A custom item has a station but no menu category: send it where most of that station's menu items go
+function stationScreen(station) {
+  const votes = {};
+  for (const i of state.stationItems || []) if (i.station === station) {
+    const sc = state.config.assign[i.cat] || state.config.default; votes[sc] = (votes[sc] || 0) + 1;
+  }
+  return Object.entries(votes).sort((a, b) => b[1] - a[1])[0]?.[0] || state.config.default;
+}
 const screenName = (id) => state.config.screens.find((s) => s.id === id)?.name || id;
 const onScreen = (line, sc = state.screen) => sc === 'all' || !state.config.default || screenOf(line) === sc;
 const visibleLines = (o, sc) => o.lines.filter((l) => onScreen(l, sc));
