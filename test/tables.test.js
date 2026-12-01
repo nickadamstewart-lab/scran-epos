@@ -10,7 +10,7 @@ const order = (db, extra = {}) => createOrder(db, { order_type: 'eat_in', paymen
 
 test('a default floor plan exists and can be replaced', () => {
   const db = fresh();
-  assert.ok(getTables(db).length >= 8);
+  assert.equal(getTables(db).length, 5);
   const t = setTables(db, [{ label: ' 12 ', x: 5000, y: -3, w: 90, h: 90, shape: 'round', seats: 4 }]);
   assert.deepEqual(t, [{ label: '12', x: 1000, y: 0, w: 90, h: 90, shape: 'round', seats: 4 }]);
   assert.throws(() => setTables(db, [{ label: 'A' }, { label: 'A' }]), /Two tables/);

@@ -162,3 +162,4 @@ dialog.floor { width: min(1100px, 97vw); }
 .who-list button { padding: 22px 12px; font-size: 20px; font-weight: 800; background: var(--panel2); border-left: 8px solid var(--c, var(--accent)); text-align: left; }
 .who-list button.on { outline: 3px solid var(--c, var(--accent)); }
 .staff-chip { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: 13px; font-weight: 700; color: #fff; background: var(--c, #555); }
+.floor-edit[hidden] { display: none; }

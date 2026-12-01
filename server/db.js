@@ -414,17 +414,13 @@ export function updateSettings(db, patch) {
 
 // ---------- Floor plan ----------
 
+// Scran's layout: five tables of four. Top left, top middle, middle right, bottom left, bottom middle.
 export const DEFAULT_TABLES = [
-  { label: '1', x: 60, y: 60, w: 120, h: 90, seats: 4 },
-  { label: '2', x: 240, y: 60, w: 120, h: 90, seats: 4 },
-  { label: '3', x: 420, y: 60, w: 120, h: 90, seats: 4 },
-  { label: '4', x: 60, y: 240, w: 100, h: 100, shape: 'round', seats: 2 },
-  { label: '5', x: 220, y: 240, w: 100, h: 100, shape: 'round', seats: 2 },
-  { label: '6', x: 380, y: 240, w: 100, h: 100, shape: 'round', seats: 2 },
-  { label: '7', x: 60, y: 430, w: 200, h: 100, seats: 6 },
-  { label: '8', x: 320, y: 430, w: 200, h: 100, seats: 6 },
-  { label: 'W1', x: 700, y: 60, w: 240, h: 70, seats: 3 },
-  { label: 'W2', x: 700, y: 170, w: 240, h: 70, seats: 3 },
+  { label: '1', x: 80, y: 60, w: 170, h: 120, seats: 4 },
+  { label: '2', x: 415, y: 60, w: 170, h: 120, seats: 4 },
+  { label: '3', x: 750, y: 240, w: 170, h: 120, seats: 4 },
+  { label: '4', x: 80, y: 420, w: 170, h: 120, seats: 4 },
+  { label: '5', x: 415, y: 420, w: 170, h: 120, seats: 4 },
 ];
 
 export function getTables(db) {
