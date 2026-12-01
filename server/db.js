@@ -6,7 +6,10 @@ import { dirname } from 'node:path';
 // pending_payment: waiting on the card reader; the kitchen never sees these
 export const ORDER_STATUSES = ['pending_payment', 'new', 'preparing', 'ready', 'collected', 'cancelled'];
 export const ORDER_TYPES = ['eat_in', 'takeaway', 'collection', 'delivery'];
-export const PAYMENT_METHODS = ['card', 'cash', 'unpaid'];
+// card/cash: paid in full at the till. split: several payments (see order_payments).
+// comp: given free (manager's call, reason recorded). unpaid: pay later.
+export const PAYMENT_METHODS = ['card', 'cash', 'split', 'comp', 'unpaid'];
+export const DISCOUNT_KINDS = ['percent', 'amount'];
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS categories (
@@ -66,6 +69,13 @@ CREATE TABLE IF NOT EXISTS orders (
   table_ref TEXT,                     -- floor plan table label, e.g. "4"
   group_id INTEGER,                   -- linked orders share this (id of the group's first order)
   taken_by TEXT,                      -- staff id (KDS team list) of who took the order on the till
+  discount_kind TEXT,                 -- percent | amount | comp
+  discount_value INTEGER,             -- percent (1-100) or pence
+  discount_pence INTEGER NOT NULL DEFAULT 0,
+  discount_reason TEXT,
+  void_reason TEXT,
+  voided_by TEXT,
+  voided_at TEXT,
   notes TEXT,
   status TEXT NOT NULL DEFAULT 'new', -- new | preparing | ready | collected | cancelled
   payment_method TEXT NOT NULL,       -- card | cash | unpaid
@@ -101,6 +111,19 @@ CREATE TABLE IF NOT EXISTS order_line_modifiers (
   name TEXT NOT NULL,
   price_pence INTEGER NOT NULL
 );
+
+-- Every payment taken against an order. A split bill has several.
+CREATE TABLE IF NOT EXISTS order_payments (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  method TEXT NOT NULL,               -- card | cash
+  amount_pence INTEGER NOT NULL,
+  cash_tendered_pence INTEGER,
+  card_payment_id TEXT,
+  taken_by TEXT,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payments_order ON order_payments(order_id);
 
 -- Status history: lets the KDS work out prep times later
 CREATE TABLE IF NOT EXISTS order_events (
@@ -139,7 +162,8 @@ export function openDb(file) {
   const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
   if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
-  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER'], ['taken_by', 'TEXT']]) {
+  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER'], ['taken_by', 'TEXT'], ['discount_kind', 'TEXT'], ['discount_value', 'INTEGER'],
+    ['discount_pence', 'INTEGER NOT NULL DEFAULT 0'], ['discount_reason', 'TEXT'], ['void_reason', 'TEXT'], ['voided_by', 'TEXT'], ['voided_at', 'TEXT']]) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
   if (db.prepare('SELECT COUNT(*) AS n FROM floor_tables').get().n === 0) setTables(db, DEFAULT_TABLES);
@@ -251,6 +275,8 @@ export class OrderError extends Error {
  *          lines: [{ item_id, quantity, modifier_ids: [], notes? }] }
  */
 export function createOrder(db, input, now = new Date(), { awaitCard = false } = {}) {
+  // Split bills are paid afterwards in parts, so they wait like card-reader orders
+  const awaitPayment = awaitCard || input.payment_method === 'split';
   if (!ORDER_TYPES.includes(input.order_type)) throw new OrderError('order_type must be eat_in, takeaway or collection');
   if (input.order_type === 'collection' && !input.customer_name?.trim()) throw new OrderError('Collection orders need a customer name');
   if (input.table_ref != null && String(input.table_ref).trim() !== '') {
@@ -263,7 +289,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
       throw new OrderError('Delivery orders need a name, phone number and address');
     }
   }
-  if (!PAYMENT_METHODS.includes(input.payment_method)) throw new OrderError('payment_method must be card, cash or unpaid');
+  if (!PAYMENT_METHODS.includes(input.payment_method)) throw new OrderError('payment_method must be card, cash, split, comp or unpaid');
   if (!Array.isArray(input.lines) || input.lines.length === 0) throw new OrderError('Order has no items');
 
   const getItem = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1');
@@ -271,6 +297,16 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   const getMod = db.prepare('SELECT m.*, g.name AS group_name FROM modifiers m JOIN modifier_groups g ON g.id = m.group_id WHERE m.id = ? AND m.active = 1');
 
   const priced = input.lines.map((line) => {
+    // Open-price item for anything not on the menu
+    if (line.item_id == null && line.custom_name != null) {
+      const name = String(line.custom_name).trim().slice(0, 60);
+      const price = Number(line.custom_price_pence);
+      const qty = Number(line.quantity ?? 1);
+      if (!name) throw new OrderError('Custom item needs a name');
+      if (!Number.isInteger(price) || price < 0 || price > 50000) throw new OrderError(`Bad price for ${name}`);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${name}`);
+      return { item: { id: null, name, station: line.station || 'kitchen' }, qty, mods: [], unit: price, total: price * qty, notes: line.notes?.trim() || null };
+    }
     const item = getItem.get(line.item_id);
     if (!item) throw new OrderError(`Unknown item ${line.item_id}`);
     if (item.sold_out) throw new OrderError(`${item.name} is sold out`);
@@ -294,7 +330,9 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   });
 
   const subtotal = priced.reduce((s, l) => s + l.total, 0);
-  const total = subtotal; // UK menu prices are VAT-inclusive; discounts can slot in here later
+  // UK menu prices are VAT-inclusive, so discounts come straight off the total
+  const disc = priceDiscount(subtotal, input);
+  const total = subtotal - disc.pence;
   if (input.payment_method === 'cash' && input.cash_tendered_pence != null && input.cash_tendered_pence < total) {
     throw new OrderError('Cash tendered is less than the total');
   }
@@ -305,26 +343,31 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   const id = tx(db, () => {
     const { n } = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day);
     const { lastInsertRowid } = db.prepare(`INSERT INTO orders
-      (number, business_day, order_type, taken_by, customer_name, customer_phone, delivery_address, table_ref, notes, status, payment_method,
+      (number, business_day, order_type, taken_by, discount_kind, discount_value, discount_pence, discount_reason, customer_name, customer_phone, delivery_address, table_ref, notes, status, payment_method,
        subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      n, day, input.order_type, input.taken_by || null, input.customer_name?.trim() || null,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      n, day, input.order_type, input.taken_by || null, disc.kind, disc.value, disc.pence, disc.reason, input.customer_name?.trim() || null,
       input.order_type === 'delivery' ? input.customer_phone.trim() : (input.customer_phone?.trim() || null),
       input.order_type === 'delivery' ? input.delivery_address.trim() : null,
       input.table_ref != null ? (String(input.table_ref).trim() || null) : null,
-      input.notes?.trim() || null, awaitCard ? 'pending_payment' : 'new', input.payment_method, subtotal, total,
+      input.notes?.trim() || null, awaitPayment ? 'pending_payment' : 'new', input.payment_method, subtotal, total,
       input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null,
-      awaitCard || input.payment_method === 'unpaid' ? null : ts, ts, ts,
+      awaitPayment || input.payment_method === 'unpaid' ? null : ts, ts, ts,
     );
     const orderId = Number(lastInsertRowid);
     const insLine = db.prepare(`INSERT INTO order_lines
       (order_id, item_id, name, station, quantity, unit_price_pence, line_total_pence, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     const insMod = db.prepare(`INSERT INTO order_line_modifiers (line_id, modifier_id, group_name, name, price_pence) VALUES (?, ?, ?, ?, ?)`);
     for (const l of priced) {
-      const { lastInsertRowid: lineId } = insLine.run(orderId, l.item.id, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes);
+      const { lastInsertRowid: lineId } = insLine.run(orderId, l.item.id ?? null, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes);
       for (const m of l.mods) insMod.run(lineId, m.id, m.group_name, m.name, m.price_pence);
     }
-    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitCard ? 'pending_payment' : 'new', ts);
+    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitPayment ? 'pending_payment' : 'new', ts);
+    // Paid in full at the till: record it in the payments ledger too
+    if (!awaitPayment && ['cash', 'card'].includes(input.payment_method) && total > 0) {
+      db.prepare(`INSERT INTO order_payments (order_id, method, amount_pence, cash_tendered_pence, taken_by, at) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(orderId, input.payment_method, total, input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null, input.taken_by || null, ts);
+    }
     if (input.link_to_order_id != null) joinGroup(db, orderId, Number(input.link_to_order_id));
     return orderId;
   });
@@ -336,8 +379,13 @@ export function getOrder(db, id) {
   if (!o) return null;
   const lines = db.prepare('SELECT * FROM order_lines WHERE order_id = ? ORDER BY id').all(id);
   const mods = db.prepare(`SELECT m.* FROM order_line_modifiers m JOIN order_lines l ON l.id = m.line_id WHERE l.order_id = ? ORDER BY m.id`).all(id);
+  const payments = db.prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY id').all(id).map((p) => ({ ...p }));
+  const paid = payments.reduce((t, p) => t + p.amount_pence, 0);
   return {
     ...o,
+    paid_pence: paid,
+    remaining_pence: Math.max(0, o.total_pence - paid),
+    payments,
     lines: lines.map((l) => ({ ...l, modifiers: mods.filter((m) => m.line_id === l.id) })),
   };
 }
@@ -370,25 +418,160 @@ export function setCardCheckout(db, id, checkoutId) {
   return getOrder(db, id);
 }
 
-/** Card approved on the reader: record it and release the order to the kitchen. */
-export function markCardPaid(db, id, paymentId, now = new Date()) {
-  const ts = now.toISOString();
-  const res = db.prepare(`UPDATE orders SET status = 'new', payment_method = 'card', card_payment_id = ?, paid_at = ?, updated_at = ?
-    WHERE id = ? AND status = 'pending_payment'`).run(paymentId, ts, ts, id);
-  if (res.changes) db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
-  return { order: getOrder(db, id), changed: res.changes > 0 };
+/**
+ * Take one payment against an order that is waiting to be paid (card reader, split bill).
+ * When the order is fully paid it is released to the kitchen. Returns { order, released }.
+ */
+export function recordPayment(db, id, { method, amount_pence, cash_tendered_pence, card_payment_id, taken_by } = {}, now = new Date()) {
+  if (!['cash', 'card'].includes(method)) throw new OrderError('Payment must be cash or card');
+  return tx(db, () => {
+    const o = getOrder(db, id);
+    if (!o) throw Object.assign(new Error('Not found'), { status: 404 });
+    if (card_payment_id && o.payments.some((p) => p.card_payment_id === card_payment_id)) return { order: o, released: false };
+    if (o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
+    const amount = amount_pence == null ? o.remaining_pence : Number(amount_pence);
+    if (!Number.isInteger(amount) || amount <= 0) throw new OrderError('Enter an amount to pay');
+    if (amount > o.remaining_pence) throw new OrderError(`Only ${(o.remaining_pence / 100).toFixed(2)} is left to pay`);
+    if (method === 'cash' && cash_tendered_pence != null && cash_tendered_pence < amount) throw new OrderError('Cash tendered is less than the total');
+    const ts = now.toISOString();
+    db.prepare(`INSERT INTO order_payments (order_id, method, amount_pence, cash_tendered_pence, card_payment_id, taken_by, at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, method, amount, method === 'cash' ? (cash_tendered_pence ?? null) : null, card_payment_id ?? null, taken_by ?? null, ts);
+    if (amount < o.remaining_pence) {
+      db.prepare('UPDATE orders SET updated_at = ? WHERE id = ?').run(ts, id);
+      return { order: getOrder(db, id), released: false };
+    }
+    const methods = new Set([...o.payments.map((p) => p.method), method]);
+    const single = o.payments.length === 0 && o.payment_method !== 'split';
+    db.prepare(`UPDATE orders SET status = 'new', payment_method = ?, card_payment_id = COALESCE(?, card_payment_id),
+      cash_tendered_pence = ?, paid_at = ?, updated_at = ? WHERE id = ?`).run(
+      single || methods.size === 1 && o.payment_method !== 'split' ? method : 'split',
+      card_payment_id ?? null, single && method === 'cash' ? (cash_tendered_pence ?? null) : o.cash_tendered_pence, ts, ts, id);
+    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
+    return { order: getOrder(db, id), released: true };
+  });
 }
 
-/** Card failed and the customer pays cash instead. */
+/** Card approved on the reader. amount defaults to whatever is left to pay. */
+export function markCardPaid(db, id, paymentId, now = new Date(), amountPence = null) {
+  const o = getOrder(db, id);
+  if (o && o.status !== 'pending_payment') return { order: o, changed: false };
+  const r = recordPayment(db, id, { method: 'card', amount_pence: amountPence, card_payment_id: paymentId || `card-${Date.now()}` }, now);
+  return { order: r.order, changed: r.released };
+}
+
+/** Card failed and the customer pays the rest in cash instead. */
 export function payPendingWithCash(db, id, cashTenderedPence, now = new Date()) {
   const o = getOrder(db, id);
   if (!o || o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
-  if (cashTenderedPence != null && cashTenderedPence < o.total_pence) throw new OrderError('Cash tendered is less than the total');
+  return recordPayment(db, id, { method: 'cash', cash_tendered_pence: cashTenderedPence }, now).order;
+}
+
+// ---------- Discounts, comps and voids ----------
+
+/** Works out an order-level discount. input.discount = { kind: 'percent'|'amount', value, reason }; comp = free. */
+function priceDiscount(subtotal, input) {
+  if (input.payment_method === 'comp') {
+    const reason = String(input.discount?.reason ?? input.comp_reason ?? '').trim();
+    if (!reason) throw new OrderError('Say why the bill is comped');
+    return { kind: 'comp', value: 100, pence: subtotal, reason };
+  }
+  const d = input.discount;
+  if (!d) return { kind: null, value: null, pence: 0, reason: null };
+  if (!DISCOUNT_KINDS.includes(d.kind)) throw new OrderError('Discount must be a percentage or an amount');
+  const value = Number(d.value);
+  const reason = String(d.reason ?? '').trim();
+  if (!reason) throw new OrderError('Say why the discount is given');
+  let pence;
+  if (d.kind === 'percent') {
+    if (!Number.isInteger(value) || value < 1 || value > 100) throw new OrderError('Discount must be 1 to 100%');
+    pence = Math.round((subtotal * value) / 100);
+  } else {
+    if (!Number.isInteger(value) || value < 1) throw new OrderError('Enter a discount amount');
+    if (value > subtotal) throw new OrderError('Discount is more than the bill');
+    pence = value;
+  }
+  return { kind: d.kind, value, pence, reason: reason.slice(0, 80) };
+}
+
+/** Comp an order that hasn't been paid yet: it becomes free and goes to the kitchen. */
+export function compOrder(db, id, { reason, by } = {}, now = new Date()) {
+  const o = getOrder(db, id);
+  if (!o) return null;
+  if (o.status !== 'pending_payment' || o.paid_pence > 0) throw new OrderError('Only unpaid bills can be comped. Void a paid bill instead.');
+  if (!String(reason ?? '').trim()) throw new OrderError('Say why the bill is comped');
   const ts = now.toISOString();
-  db.prepare(`UPDATE orders SET status = 'new', payment_method = 'cash', cash_tendered_pence = ?, paid_at = ?, updated_at = ? WHERE id = ?`)
-    .run(cashTenderedPence ?? null, ts, ts, id);
+  db.prepare(`UPDATE orders SET discount_kind = 'comp', discount_value = 100, discount_pence = subtotal_pence, discount_reason = ?,
+    total_pence = 0, payment_method = 'comp', status = 'new', paid_at = ?, updated_at = ?, taken_by = COALESCE(taken_by, ?) WHERE id = ?`)
+    .run(String(reason).trim().slice(0, 80), ts, ts, by ?? null, id);
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
   return getOrder(db, id);
+}
+
+/**
+ * Void a bill: it is cancelled with a reason and who did it. If money was taken, refund_due_pence says
+ * how much to give back (card refunds are done on the card machine / Square for now).
+ */
+export function voidOrder(db, id, { reason, by } = {}, now = new Date()) {
+  const o = getOrder(db, id);
+  if (!o) return null;
+  if (o.status === 'cancelled') throw new OrderError('Order is already void');
+  if (!String(reason ?? '').trim()) throw new OrderError('Say why the bill is voided');
+  const ts = now.toISOString();
+  db.prepare(`UPDATE orders SET status = 'cancelled', void_reason = ?, voided_by = ?, voided_at = ?, updated_at = ? WHERE id = ?`)
+    .run(String(reason).trim().slice(0, 80), by ?? null, ts, ts, id);
+  db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'cancelled', ts);
+  const after = getOrder(db, id);
+  return { ...after, refund_due_pence: after.paid_pence, refund_by_method: after.payments.reduce((m, p) => ({ ...m, [p.method]: (m[p.method] || 0) + p.amount_pence }), {}) };
+}
+
+// ---------- Most popular ----------
+
+/**
+ * The most ordered menu items over the last `days` days, most ordered first, counted by quantity.
+ * Voided and unpaid orders don't count; custom items and items no longer on the menu are left out.
+ */
+export function popularItems(db, { days = 28, limit = 20, now = new Date() } = {}) {
+  const since = new Date(now.getTime() - days * 86400000).toISOString();
+  return db.prepare(`SELECT l.item_id, SUM(l.quantity) AS count FROM order_lines l
+      JOIN orders o ON o.id = l.order_id JOIN items i ON i.id = l.item_id
+      WHERE o.status NOT IN ('cancelled', 'pending_payment') AND o.created_at >= ? AND i.active = 1
+      GROUP BY l.item_id ORDER BY count DESC, MAX(o.created_at) DESC LIMIT ?`)
+    .all(since, Math.max(1, Math.min(60, Number(limit) || 20))).map((r) => ({ item_id: r.item_id, count: r.count }));
+}
+
+// ---------- End of day ----------
+
+/** Takings for one day, for cashing up. */
+export function dayReport(db, day = londonDay()) {
+  const orders = db.prepare('SELECT * FROM orders WHERE business_day = ?').all(day);
+  const live = orders.filter((o) => o.status !== 'cancelled' && o.status !== 'pending_payment');
+  const voids = orders.filter((o) => o.status === 'cancelled' && o.voided_at);
+  const sum = (list, f) => list.reduce((t, o) => t + (f(o) || 0), 0);
+  const pays = db.prepare(`SELECT p.method, p.amount_pence, o.status FROM order_payments p JOIN orders o ON o.id = p.order_id WHERE o.business_day = ?`).all(day);
+  const takings = {};
+  for (const p of pays) if (p.status !== 'cancelled') takings[p.method] = (takings[p.method] || 0) + p.amount_pence;
+  const refunds = {};
+  for (const p of pays) if (p.status === 'cancelled') refunds[p.method] = (refunds[p.method] || 0) + p.amount_pence;
+  const byType = {};
+  for (const o of live) {
+    byType[o.order_type] ??= { orders: 0, total_pence: 0 };
+    byType[o.order_type].orders++; byType[o.order_type].total_pence += o.total_pence;
+  }
+  const comps = live.filter((o) => o.discount_kind === 'comp');
+  const discounted = live.filter((o) => o.discount_kind && o.discount_kind !== 'comp');
+  return {
+    day,
+    orders: live.length,
+    gross_pence: sum(live, (o) => o.subtotal_pence),
+    discounts: { count: discounted.length, pence: sum(discounted, (o) => o.discount_pence) },
+    comps: { count: comps.length, pence: sum(comps, (o) => o.discount_pence) },
+    net_pence: sum(live, (o) => o.total_pence),
+    takings_pence: takings, // by payment method
+    unpaid_pence: sum(live.filter((o) => o.payment_method === 'unpaid'), (o) => o.total_pence),
+    voids: { count: voids.length, pence: sum(voids, (o) => o.total_pence), refunded_pence: refunds },
+    by_type: byType,
+    average_pence: live.length ? Math.round(sum(live, (o) => o.total_pence) / live.length) : 0,
+  };
 }
 
 // ---------- Settings ----------

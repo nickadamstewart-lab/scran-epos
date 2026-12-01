@@ -36,9 +36,11 @@
       <button class="table-pick" id="tablePick" hidden>Choose table</button>
       <ul class="lines" id="lines"></ul>
       <div class="totals">
+        <div class="row sub" id="discRow" hidden><span id="discLabel"></span><span><span id="discAmt"></span> <button class="x" id="discRemove" aria-label="Remove discount">×</button></span></div>
         <div class="row total"><span>Total</span><span id="total">£0.00</span></div>
         <div class="basket-actions">
           <button class="ghost" id="clearBtn">Clear</button>
+          <button class="ghost" id="discBtn">Discount</button>
           <button class="primary" id="payBtn" disabled>Take payment</button>
         </div>
       </div>
@@ -72,6 +74,13 @@
       <div class="pay-methods">
         <button type="button" data-pay="card" class="pay-card">Card<small id="cardHint">on the card machine</small></button>
         <button type="button" data-pay="cash" class="pay-cash">Cash</button>
+        <button type="button" data-pay="split" class="pay-split">Split bill<small>pay in parts</small></button>
+        <button type="button" data-pay="comp" class="pay-comp">Comp<small>on the house</small></button>
+      </div>
+      <div class="reasons" id="compPanel" hidden>
+        <p class="notes">Why is it comped?</p>
+        <div class="chips" id="compReasons"></div>
+        <input id="compOther" maxlength="80" placeholder="Other reason">
       </div>
       <div class="cash" id="cashPanel" hidden>
         <div class="quick" id="quickCash"></div>
@@ -90,6 +99,71 @@
   <dialog id="whoDialog" class="sheet">
     <header><h2>Who's taking orders?</h2><button type="button" class="ghost" id="whoClose">Close</button></header>
     <div class="who-list" id="whoList"></div>
+  </dialog>
+
+  <!-- Discount -->
+  <dialog id="discDialog" class="sheet">
+    <header><h2>Discount</h2><span class="price" id="discPreview"></span></header>
+    <div class="chips big" id="discPresets"></div>
+    <div class="disc-custom">
+      <label class="notes">Custom % <input id="discPct" inputmode="numeric" maxlength="3" placeholder="e.g. 15"></label>
+      <label class="notes">or £ off <input id="discAmtIn" inputmode="decimal" maxlength="7" placeholder="e.g. 2.00"></label>
+    </div>
+    <p class="notes">Reason</p>
+    <div class="chips" id="discReasons"></div>
+    <input id="discOther" maxlength="80" placeholder="Other reason">
+    <p class="error" id="discError" hidden></p>
+    <footer><button type="button" class="ghost" id="discCancel">Cancel</button><button type="button" class="primary" id="discApply" disabled>Apply discount</button></footer>
+  </dialog>
+
+  <!-- Custom item -->
+  <dialog id="customDialog" class="sheet">
+    <header><h2>Custom item</h2></header>
+    <label class="notes">What is it? <input id="customName" maxlength="60" placeholder="e.g. Birthday cake slice"></label>
+    <label class="notes">Price £ <input id="customPrice" inputmode="decimal" maxlength="7" placeholder="0.00"></label>
+    <footer><button type="button" class="ghost" id="customCancel">Cancel</button><button type="button" class="primary" id="customAdd" disabled>Add</button></footer>
+  </dialog>
+
+  <!-- Split bill -->
+  <dialog id="splitDialog" class="sheet wide">
+    <header><h2>Split bill <span class="muted" id="splitNum"></span></h2><span class="price big" id="splitLeft"></span></header>
+    <p class="split-summary" id="splitSummary"></p>
+    <div class="split-modes">
+      <div><p class="notes">Split equally</p><div class="chips big" id="splitEqual"></div></div>
+      <div><p class="notes">Or pay for items</p><ul class="split-items" id="splitItems"></ul></div>
+      <div><label class="notes">Or an amount £ <input id="splitAmount" inputmode="decimal" maxlength="7"></label></div>
+    </div>
+    <div class="split-pay">
+      <div class="split-part">This payment: <strong id="splitPart">£0.00</strong></div>
+      <div class="cash" id="splitCash" hidden>
+        <div class="quick" id="splitQuick"></div>
+        <label class="notes">Cash given <input id="splitGiven" inputmode="decimal" placeholder="0.00"></label>
+        <div class="change">Change: <strong id="splitChange">£0.00</strong></div>
+      </div>
+    </div>
+    <p class="error" id="splitError" hidden></p>
+    <footer>
+      <button type="button" class="ghost" id="splitClose">Close</button>
+      <button type="button" class="ghost" id="splitCashBtn" disabled>Pay part by cash</button>
+      <button type="button" class="primary" id="splitCardBtn" disabled>Pay part by card</button>
+    </footer>
+  </dialog>
+
+  <!-- Void -->
+  <dialog id="voidDialog" class="sheet">
+    <header><h2>Void order <span id="voidNum"></span></h2><span class="price" id="voidTotal"></span></header>
+    <p class="notes">Why is it voided?</p>
+    <div class="chips" id="voidReasons"></div>
+    <input id="voidOther" maxlength="80" placeholder="Other reason">
+    <p class="refund" id="voidRefund" hidden></p>
+    <p class="error" id="voidError" hidden></p>
+    <footer><button type="button" class="ghost" id="voidCancel">Back</button><button type="button" class="primary danger" id="voidConfirm" disabled>Void order</button></footer>
+  </dialog>
+
+  <!-- End of day -->
+  <dialog id="reportDialog" class="sheet wide">
+    <header><h2>End of day <span class="muted" id="reportDay"></span></h2><button type="button" class="ghost" id="reportClose">Close</button></header>
+    <div id="reportBody"></div>
   </dialog>
 
   <!-- Floor plan -->
@@ -141,7 +215,7 @@
 
   <!-- Today's orders -->
   <dialog id="ordersDialog" class="sheet wide">
-    <header><h2>Today's orders</h2><button class="ghost" id="ordersClose">Close</button></header>
+    <header><h2>Today's orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="ordersClose">Close</button></div></header>
     <div class="order-filter" id="orderFilter">
       <button data-f="open" class="on">Open</button><button data-f="all">All</button>
     </div>

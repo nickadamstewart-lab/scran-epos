@@ -103,6 +103,19 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 
 The server always re-prices orders from the menu and checks option rules, so the till can't send a wrong price.
 
+## Bills: discounts, comps, split, void, end of day
+
+- **Discount**: the Discount button on the basket takes 10/20/50%, £1/£2 off, or any % or £ amount. A reason is required. The server works out the discount again and stores it with the order (`discount_kind`, `discount_value`, `discount_pence`, `discount_reason`).
+- **Comp**: pay method "Comp" makes the bill free and needs a reason. An unpaid bill can also be comped from Today's orders.
+- **Split bill**: the order is saved as `pending_payment` and paid in parts (equally 2 to 6 ways, by item, or any amount), each part by cash or card. Payments are kept in `order_payments`. The order shows `paid_pence` and `remaining_pence`, and goes to the kitchen once it is fully paid. Close the split screen and it stays on Today's orders under "Take payment".
+- **Void**: the Void button on Today's orders cancels an order and records the reason and who did it. If money was taken, it shows how much to refund and how. Card refunds are done on the card machine or in Square for now.
+- **Custom item**: the "+ Custom item" tile adds anything at any price (up to £500).
+- **End of day**: the button on Today's orders shows net sales, cash and card taken, discounts, comps, voids and a breakdown by order type (`GET /api/reports/day?day=YYYY-MM-DD`).
+
+## Popular tab
+
+The first tab on the till, "★ Popular", lists the most ordered items from the last 4 weeks, highest first, counted by quantity (`GET /api/popular`). Voided and unpaid orders and custom items don't count. It updates by itself after each order, and the till opens on it once at least 4 items have history.
+
 ## Kitchen display (KDS)
 
 Open `http://<till-machine-ip>:3000/kds.html` on any tablet or TV in the kitchen. It runs off the same

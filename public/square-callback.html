@@ -9,16 +9,17 @@
 const params = new URLSearchParams(location.search);
 let data = {};
 try { data = JSON.parse(params.get('data') || '{}'); } catch {}
-const orderId = data.state || sessionStorage.getItem('scran.pendingOrder');
+// state is "orderId:amountPence" (amount is the part paid when splitting a bill)
+const [orderId, amount] = String(data.state || sessionStorage.getItem('scran.pendingOrder') || '').split(':');
 const back = (q) => location.replace('/?' + q);
 if (!orderId) back('');
 else {
   fetch(`/api/orders/${encodeURIComponent(orderId)}/square-app`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status: data.status, transaction_id: data.transaction_id, client_transaction_id: data.client_transaction_id, error_code: data.error_code }),
+    body: JSON.stringify({ status: data.status, transaction_id: data.transaction_id, client_transaction_id: data.client_transaction_id, error_code: data.error_code, amount_pence: amount ? Number(amount) : null }),
   }).then((r) => r.json()).then((r) => {
     sessionStorage.removeItem('scran.pendingOrder');
-    back(r.paid ? `paid=${orderId}` : `unpaid=${orderId}&reason=${encodeURIComponent(r.error_code || data.error_code || '')}`);
+    back(r.paid ? `paid=${orderId}${amount ? `&amount=${amount}` : ''}` : `unpaid=${orderId}&reason=${encodeURIComponent(r.error_code || data.error_code || '')}`);
   }).catch(() => back(`unpaid=${orderId}&reason=network`));
 }
 </script>

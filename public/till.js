@@ -6,6 +6,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const state = {
   menu: { categories: [] },
   catId: null,
+  popular: [], // [{ item_id, count }] most ordered first (last 4 weeks)
   basket: [],          // { key, item, mods: [modifier], qty, notes, unit }
   orderType: 'takeaway',
   orders: [],
@@ -18,6 +19,12 @@ const state = {
   linkFrom: null,      // order id being linked from the Today's orders list
   staff: [],           // team list from /api/kds/staff
   takenBy: null,       // staff id on this till, remembered on this device
+  discount: null,      // { kind: 'percent'|'amount', value, reason, label } for the current basket
+};
+const REASONS = {
+  discount: ['Staff', 'Loyalty', 'Regular', 'Complaint', 'Manager'],
+  comp: ['Complaint', 'Wrong order', 'Staff meal', 'Owner', 'Long wait'],
+  void: ['Wrong order', 'Customer left', 'Mistake', 'Test order', 'Refund'],
 };
 try { state.takenBy = localStorage.getItem('scran.takenBy'); } catch {}
 const staffById = (id) => state.staff.find((p) => p.id === id);
@@ -34,9 +41,19 @@ async function api(path, opts = {}) {
 
 async function loadMenu() {
   state.menu = await api('/api/menu');
-  if (!state.menu.categories.some((c) => c.id === state.catId)) state.catId = state.menu.categories[0]?.id ?? null;
+  await loadPopular(false);
+  // Open on Popular once there's enough history to be useful
+  if (state.catId == null) state.catId = state.popular.length >= 4 ? 'popular' : state.menu.categories[0]?.id ?? null;
+  if (state.catId !== 'popular' && !state.menu.categories.some((c) => c.id === state.catId)) state.catId = state.menu.categories[0]?.id ?? null;
   renderCats(); renderItems();
 }
+// Most ordered items, refreshed shortly after each new order
+async function loadPopular(render = true) {
+  try { state.popular = await api('/api/popular'); } catch { state.popular = []; }
+  if (render && state.catId === 'popular') renderItems();
+}
+let popularTimer;
+const refreshPopular = () => { clearTimeout(popularTimer); popularTimer = setTimeout(loadPopular, 1500); };
 
 async function loadOrders() {
   state.orders = await api('/api/orders');
@@ -54,6 +71,7 @@ function connect() {
     if (type === 'kds.staff') { state.staff = data; renderWho(); renderOrders(); }
     if (type === 'tables.updated') { state.tables = data; if ($('#floorDialog').open && !floor.edit) renderFloor(); }
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; renderBasket(); }
+    if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
     if (type === 'order.created' || type === 'order.updated') {
       const i = state.orders.findIndex((o) => o.id === data.id);
       if (i >= 0) state.orders[i] = data; else state.orders.unshift(data);
@@ -64,20 +82,30 @@ function connect() {
 
 // ---------- Menu ----------
 function renderCats() {
-  $('#cats').innerHTML = state.menu.categories.map((c) =>
+  $('#cats').innerHTML = `<button data-cat="popular" class="popular ${state.catId === 'popular' ? 'on' : ''}">★ Popular</button>` + state.menu.categories.map((c) =>
     `<button data-cat="${c.id}" class="${c.id === state.catId ? 'on' : ''}" style="--c:${esc(c.colour || '')}">${esc(c.name)}</button>`).join('');
 }
-function currentCat() { return state.menu.categories.find((c) => c.id === state.catId); }
+const POPULAR_SHOWN = 20;
+function popularCat() {
+  const byId = new Map(state.menu.categories.flatMap((c) => c.items.map((i) => [i.id, { ...i, colour: c.colour }])));
+  const items = state.popular.map((p) => byId.get(p.item_id) && { ...byId.get(p.item_id), ordered: p.count }).filter(Boolean).slice(0, POPULAR_SHOWN);
+  return { id: 'popular', name: 'Popular', items };
+}
+function currentCat() { return state.catId === 'popular' ? popularCat() : state.menu.categories.find((c) => c.id === state.catId); }
 function renderItems() {
   const cat = currentCat();
-  $('#items').innerHTML = (cat?.items || []).map((i) =>
-    `<button class="item ${i.sold_out ? 'out' : ''}" data-item="${i.id}" style="--c:${esc(cat.colour || '')}"><span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`).join('');
+  const popular = cat?.id === 'popular';
+  $('#items').innerHTML = (popular && !cat.items.length ? '<p class="meta popular-empty">Popular fills in by itself as orders come in: the most ordered item goes first.</p>' : '')
+    + (cat?.items || []).map((i, n) =>
+    `<button class="item ${i.sold_out ? 'out' : ''}" data-item="${i.id}" style="--c:${esc(i.colour || cat.colour || '')}">${popular ? `<span class="rank" title="Ordered ${i.ordered} in the last 4 weeks">${n + 1}</span>` : ''}<span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`).join('')
+    + (popular ? '' : '<button class="item custom" data-custom><span class="name">+ Custom item</span><span class="p">any price</span></button>');
 }
 $('#cats').addEventListener('click', (e) => {
   const b = e.target.closest('[data-cat]'); if (!b) return;
-  state.catId = Number(b.dataset.cat); renderCats(); renderItems();
+  state.catId = b.dataset.cat === 'popular' ? 'popular' : Number(b.dataset.cat); renderCats(); renderItems();
 });
 $('#items').addEventListener('click', (e) => {
+  if (e.target.closest('[data-custom]') && !state.soldOutMode) { $('#customName').value = ''; $('#customPrice').value = ''; renderCustom(); $('#customDialog').showModal(); return; }
   const b = e.target.closest('[data-item]'); if (!b) return;
   const item = currentCat().items.find((i) => i.id === Number(b.dataset.item));
   if (state.soldOutMode) {
@@ -166,13 +194,19 @@ $('#modForm').addEventListener('submit', (e) => {
 // ---------- Basket ----------
 let lineSeq = 0;
 function addToBasket(item, mods, qty, notes) {
-  const sig = `${item.id}|${mods.map((m) => m.id).sort().join(',')}|${notes}`;
+  const sig = `${item.id ?? 'c:' + item.name + ':' + item.price_pence}|${mods.map((m) => m.id).sort().join(',')}|${notes}`;
   const same = state.basket.find((l) => l.sig === sig);
   if (same) same.qty = Math.min(99, same.qty + qty);
   else state.basket.push({ key: String(++lineSeq), sig, item, mods, qty, notes, unit: item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0) });
   renderBasket();
 }
-const basketTotal = () => state.basket.reduce((s, l) => s + l.unit * l.qty, 0);
+const basketSubtotal = () => state.basket.reduce((s, l) => s + l.unit * l.qty, 0);
+// Same maths as the server (priceDiscount in server/db.js)
+function discountOf(sub, d = state.discount) {
+  if (!d) return 0;
+  return d.kind === 'percent' ? Math.round((sub * d.value) / 100) : Math.min(d.value, sub);
+}
+const basketTotal = () => basketSubtotal() - discountOf(basketSubtotal());
 function renderBasket() {
   $('#lines').innerHTML = state.basket.length ? state.basket.map((l) => `
     <li class="line" data-key="${l.key}">
@@ -185,6 +219,9 @@ function renderBasket() {
       <div class="lp">${gbp(l.unit * l.qty)}</div>
     </li>`).join('') : '<li class="empty">Tap items to start an order</li>';
   $('#total').textContent = gbp(basketTotal());
+  $('#discRow').hidden = !state.discount || !state.basket.length;
+  if (state.discount) { $('#discLabel').textContent = `Discount · ${state.discount.label} · ${state.discount.reason}`; $('#discAmt').textContent = '−' + gbp(discountOf(basketSubtotal())); }
+  $('#discBtn').disabled = !state.basket.length;
   $('#payBtn').disabled = state.basket.length === 0;
   if (!state.deliveriesEnabled && state.orderType === 'delivery') state.orderType = 'takeaway';
   $('#tablePick').hidden = state.orderType !== 'eat_in';
@@ -213,7 +250,7 @@ document.querySelector('.order-type').addEventListener('click', (e) => {
   const b = e.target.closest('[data-type]'); if (!b) return;
   state.orderType = b.dataset.type; renderBasket();
 });
-$('#clearBtn').onclick = () => { if (state.basket.length && confirmClear()) { state.basket = []; renderBasket(); } };
+$('#clearBtn').onclick = () => { if (state.basket.length && confirmClear()) { state.basket = []; state.discount = null; renderBasket(); } };
 let clearArmed = 0;
 function confirmClear() { // tap twice within 2s to clear, avoids a blocking browser dialog
   const now = Date.now();
@@ -225,6 +262,10 @@ function confirmClear() { // tap twice within 2s to clear, avoids a blocking bro
 
 // ---------- Payment ----------
 let payMethod = null;
+let compReason = null;
+function renderChips(sel, list, current) {
+  $(sel).innerHTML = list.map((r) => `<button type="button" data-reason="${esc(r)}" class="${r === current ? 'on' : ''}">${esc(r)}</button>`).join('');
+}
 // ---------- Who's on the till ----------
 let whoThenPay = false;
 function renderWho() {
@@ -258,6 +299,7 @@ $('#payBtn').onclick = () => {
   if (onTable.length) $('#linkText').textContent = `Link with Table ${state.tableRef}'s order${onTable.length > 1 ? 's' : ''} ${onTable.map((o) => '#' + o.number + (o.customer_name ? ` (${o.customer_name})` : '')).join(', ')}`;
   $('#cashGiven').value = '';
   $('#payError').hidden = true;
+  $('#compOther').value = ''; compReason = null; renderChips('#compReasons', REASONS.comp, null);
   const total = basketTotal();
   $('#payTotal').textContent = gbp(total);
   $('#custLabel').textContent = { collection: 'Customer name (needed for collection)', delivery: 'Customer name' }[state.orderType] || 'Customer name (optional)';
@@ -274,13 +316,19 @@ function cashGivenPence() {
 function renderPay() {
   document.querySelectorAll('[data-pay]').forEach((b) => b.classList.toggle('on', b.dataset.pay === payMethod));
   $('#cashPanel').hidden = payMethod !== 'cash';
+  $('#compPanel').hidden = payMethod !== 'comp';
+  const compWhy = $('#compOther').value.trim() || compReason;
   const total = basketTotal();
   const given = cashGivenPence();
   $('#changeDue').textContent = gbp(given != null && given >= total ? given - total : 0);
   const needsName = (state.orderType === 'collection' || state.orderType === 'delivery') && !$('#custName').value.trim();
   const needsAddress = state.orderType === 'delivery' && (!$('#custPhone').value.trim() || !$('#custAddress').value.trim());
-  $('#payConfirm').disabled = !payMethod || needsName || needsAddress || (payMethod === 'cash' && (given == null || given < total));
-  $('#payConfirm').textContent = needsName ? 'Name needed' : needsAddress ? 'Phone and address needed' : (payMethod === 'card' && state.cardMode !== 'manual' ? (state.cardMode === 'terminal' ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
+  $('#payConfirm').disabled = !payMethod || needsName || needsAddress || (payMethod === 'cash' && (given == null || given < total)) || (payMethod === 'comp' && !compWhy);
+  $('#payConfirm').textContent = needsName ? 'Name needed' : needsAddress ? 'Phone and address needed'
+    : payMethod === 'comp' ? (compWhy ? 'Comp order' : 'Reason needed')
+    : payMethod === 'split' ? 'Start split bill'
+    : (payMethod === 'card' && state.cardMode !== 'manual' ? (state.cardMode === 'terminal' ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
+  $('#payTotal').textContent = payMethod === 'comp' ? gbp(0) : gbp(total);
 }
 ['#custName', '#custPhone', '#custAddress'].forEach((id) => $(id).addEventListener('input', renderPay));
 document.querySelector('.pay-methods').addEventListener('click', (e) => {
@@ -292,6 +340,8 @@ $('#quickCash').addEventListener('click', (e) => {
   $('#cashGiven').value = (Number(b.dataset.cash) / 100).toFixed(2); renderPay();
 });
 $('#cashGiven').addEventListener('input', renderPay);
+$('#compReasons').addEventListener('click', (e) => { const b = e.target.closest('[data-reason]'); if (!b) return; compReason = b.dataset.reason; $('#compOther').value = ''; renderChips('#compReasons', REASONS.comp, compReason); renderPay(); });
+$('#compOther').addEventListener('input', () => { compReason = null; renderChips('#compReasons', REASONS.comp, null); renderPay(); });
 $('#payCancel').onclick = () => $('#payDialog').close();
 $('#payConfirm').onclick = async () => {
   $('#payConfirm').disabled = true;
@@ -308,12 +358,17 @@ $('#payConfirm').onclick = async () => {
         delivery_address: state.orderType === 'delivery' ? $('#custAddress').value : undefined,
         payment_method: payMethod,
         cash_tendered_pence: payMethod === 'cash' ? cashGivenPence() : undefined,
-        lines: state.basket.map((l) => ({ item_id: l.item.id, quantity: l.qty, modifier_ids: l.mods.map((m) => m.id), notes: l.notes })),
+        discount: payMethod !== 'comp' && state.discount ? { kind: state.discount.kind, value: state.discount.value, reason: state.discount.reason } : undefined,
+        comp_reason: payMethod === 'comp' ? ($('#compOther').value.trim() || compReason) : undefined,
+        lines: state.basket.map((l) => l.item.custom
+          ? { custom_name: l.item.name, custom_price_pence: l.item.price_pence, quantity: l.qty, notes: l.notes }
+          : { item_id: l.item.id, quantity: l.qty, modifier_ids: l.mods.map((m) => m.id), notes: l.notes }),
       }),
     });
     $('#payDialog').close();
-    state.basket = []; state.tableRef = null; renderBasket();
-    if (order.status === 'pending_payment') startCard(order);
+    state.basket = []; state.tableRef = null; state.discount = null; renderBasket();
+    if (order.status === 'pending_payment' && order.payment_method === 'split') openSplit(order);
+    else if (order.status === 'pending_payment') startCard(order);
     else showDone(order);
   } catch (err) {
     $('#payError').textContent = err.message; $('#payError').hidden = false; $('#payConfirm').disabled = false;
@@ -321,7 +376,9 @@ $('#payConfirm').onclick = async () => {
 };
 function showDone(order) {
   $('#doneNumber').textContent = order.number;
-  const change = order.cash_tendered_pence != null ? ` · Change ${gbp(order.cash_tendered_pence - order.total_pence)}` : '';
+  const lastCash = [...(order.payments || [])].reverse().find((p) => p.method === 'cash' && p.cash_tendered_pence != null);
+  const change = lastCash ? ` · Change ${gbp(lastCash.cash_tendered_pence - lastCash.amount_pence)}`
+    : order.cash_tendered_pence != null ? ` · Change ${gbp(order.cash_tendered_pence - order.total_pence)}` : '';
   const by = staffById(order.taken_by);
   $('#doneDetail').textContent = `${by ? 'Taken by ' + by.name + ' · ' : ''}${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}`;
   $('#doneDialog').showModal();
@@ -331,7 +388,11 @@ $('#doneBtn').onclick = () => $('#doneDialog').close();
 // ---------- Card reader ----------
 // The order is saved as pending_payment, the total is sent to the Square Terminal, and we poll
 // until the customer has paid. Only then does the order go to the kitchen.
-const card = { order: null, timer: null };
+const card = { order: null, amount: 0 }; // amount = this payment (a split bill pays in parts)
+// After a part payment: back to the split screen, or done when nothing is left
+function afterPayment(order) {
+  if (order.status === 'pending_payment') openSplit(order); else showDone(order);
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function cardView(status, { spinning = true, bad = false, actions = [] } = {}) {
   $('#cardStatus').textContent = status;
@@ -340,35 +401,35 @@ function cardView(status, { spinning = true, bad = false, actions = [] } = {}) {
   $('#cardActions').innerHTML = actions.map(([id, label, cls]) => `<button type="button" class="${cls || 'ghost'}" data-card="${id}">${label}</button>`).join('');
 }
 // Square Point of Sale app on the same iPad/iPhone takes the card, then returns to /square-callback.html
-function handOffToSquare(order) {
-  sessionStorage.setItem('scran.pendingOrder', String(order.id));
+function handOffToSquare(order, amount) {
+  sessionStorage.setItem('scran.pendingOrder', `${order.id}:${amount}`);
   const data = {
-    amount_money: { amount: String(order.total_pence), currency_code: 'GBP' },
+    amount_money: { amount: String(amount), currency_code: 'GBP' },
     callback_url: `${location.origin}/square-callback.html`,
     client_id: state.squareAppId,
     version: '1.3',
     notes: `Scran order ${order.number}`,
-    state: String(order.id),
+    state: `${order.id}:${amount}`,
     options: { supported_tender_types: ['CARD_FROM_READER', 'KEYED_IN_CARD'] },
   };
   location.href = 'square-commerce-v1://payment/create?data=' + encodeURIComponent(JSON.stringify(data));
 }
-async function startCard(order) {
-  card.order = order;
+async function startCard(order, amount = order.remaining_pence ?? order.total_pence) {
+  card.order = order; card.amount = amount;
   if (state.cardMode === 'square_app') {
-    $('#cardAmount').textContent = gbp(order.total_pence);
+    $('#cardAmount').textContent = gbp(amount);
     $('#cardCash').hidden = true;
     cardView('Opening Square…');
     if (!$('#cardDialog').open) $('#cardDialog').showModal();
-    handOffToSquare(order);
+    handOffToSquare(order, amount);
     return;
   }
-  $('#cardAmount').textContent = gbp(order.total_pence);
+  $('#cardAmount').textContent = gbp(amount);
   $('#cardCash').hidden = true;
   cardView('Sending to the card reader…');
   if (!$('#cardDialog').open) $('#cardDialog').showModal();
   try {
-    await api(`/api/orders/${order.id}/card`, { method: 'POST' });
+    await api(`/api/orders/${order.id}/card`, { method: 'POST', body: JSON.stringify({ amount_pence: amount }) });
     pollCard();
   } catch (err) {
     cardFailed(err.message);
@@ -382,7 +443,7 @@ async function pollCard() {
     let r;
     try { r = await api(`/api/orders/${card.order.id}/card`); }
     catch (err) { cardFailed(err.message); return; }
-    if (r.checkout.status === 'completed') { $('#cardDialog').close(); card.order = null; showDone(r.order); return; }
+    if (r.checkout.status === 'completed') { $('#cardDialog').close(); card.order = null; afterPayment(r.order); return; }
     if (r.checkout.status === 'cancelled') {
       const why = { BUYER_CANCELED: 'Customer cancelled on the reader', SELLER_CANCELED: 'Card payment cancelled', TIMED_OUT: 'Reader timed out' }[r.checkout.reason] || 'Card was not taken';
       cardFailed(why); return;
@@ -390,7 +451,8 @@ async function pollCard() {
   }
 }
 function cardFailed(message) {
-  cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['cash', 'Take cash instead'], ['void', 'Cancel order']] });
+  const partPaid = card.order && (card.order.paid_pence > 0 || card.order.payment_method === 'split');
+  cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['cash', 'Take cash instead'], partPaid ? ['back', 'Back to the bill'] : ['void', 'Cancel order']] });
 }
 $('#cardActions').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-card]'); if (!b || !card.order) return;
@@ -400,18 +462,21 @@ $('#cardActions').addEventListener('click', async (e) => {
     if (b.dataset.card === 'cancel') {
       await api(`/api/orders/${o.id}/card/cancel`, { method: 'POST' }); // the poll loop reports the outcome
     } else if (b.dataset.card === 'retry') {
-      startCard(o);
+      startCard(o, card.amount);
     } else if (b.dataset.card === 'cash') {
-      const notes = [500, 1000, 2000, 5000].filter((n) => n >= o.total_pence).slice(0, 3);
-      $('#cardQuickCash').innerHTML = [`<button type="button" data-cash="${o.total_pence}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
+      const notes = [500, 1000, 2000, 5000].filter((n) => n >= card.amount).slice(0, 3);
+      $('#cardQuickCash').innerHTML = [`<button type="button" data-cash="${card.amount}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
       $('#cardCashGiven').value = '';
       $('#cardCash').hidden = false;
       cardView('Take cash', { spinning: false, actions: [['void', 'Cancel order'], ['cashdone', 'Confirm cash', 'primary']] });
       renderCardCash();
     } else if (b.dataset.card === 'cashdone') {
       const given = cardCashPence();
-      const order = await api(`/api/orders/${o.id}/cash`, { method: 'POST', body: JSON.stringify({ cash_tendered_pence: given }) });
-      card.order = null; $('#cardDialog').close(); showDone(order);
+      const order = await api(`/api/orders/${o.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: card.amount, cash_tendered_pence: given, taken_by: state.takenBy || undefined }) });
+      card.order = null; $('#cardDialog').close(); afterPayment(order);
+    } else if (b.dataset.card === 'back') {
+      const order = await api(`/api/orders/${o.id}`);
+      card.order = null; $('#cardDialog').close(); openSplit(order);
     } else if (b.dataset.card === 'void') {
       await api(`/api/orders/${o.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'cancelled' }) });
       card.order = null; $('#cardDialog').close();
@@ -422,7 +487,7 @@ $('#cardActions').addEventListener('click', async (e) => {
 });
 function cardCashPence() { const v = parseFloat($('#cardCashGiven').value); return Number.isFinite(v) ? Math.round(v * 100) : null; }
 function renderCardCash() {
-  const given = cardCashPence(); const total = card.order?.total_pence ?? 0;
+  const given = cardCashPence(); const total = card.amount;
   $('#cardChange').textContent = gbp(given != null && given >= total ? given - total : 0);
   const ok = $('#cardActions [data-card="cashdone"]'); if (ok) ok.disabled = given == null || given < total;
 }
@@ -435,11 +500,12 @@ $('#cardDialog').addEventListener('cancel', (e) => e.preventDefault()); // Esc m
 
 // ---------- Today's orders ----------
 const OPEN = ['new', 'preparing', 'ready'];
+const SHOWN_OPEN = ['pending_payment', ...OPEN]; // unpaid split bills stay on the list until paid
 const NEXT = { new: 'preparing', preparing: 'ready', ready: 'collected' };
 const NEXT_LABEL = { new: 'Start', preparing: 'Mark ready', ready: 'Collected' };
 function renderOrders() {
   $('#openCount').textContent = state.orders.filter((o) => OPEN.includes(o.status)).length;
-  const list = state.orderFilter === 'open' ? state.orders.filter((o) => OPEN.includes(o.status)) : state.orders;
+  const list = state.orderFilter === 'open' ? state.orders.filter((o) => SHOWN_OPEN.includes(o.status)) : state.orders;
   const from = state.orders.find((o) => o.id === state.linkFrom);
   const banner = from ? `<li class="link-banner"><span>Tap "Link here" on the order to join #${from.number} with</span><button data-linkcancel>Cancel</button></li>` : '';
   $('#orderList').innerHTML = banner + (list.length ? list.map((o) => `
@@ -452,11 +518,17 @@ function renderOrders() {
         ${o.group_id != null ? `<span class="grp">Linked: ${state.orders.filter((x) => x.group_id === o.group_id && x.id !== o.id).map((x) => '#' + x.number).join(' ')}</span>` : ''}
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
         ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(o.customer_phone)}</div>` : ''}
+        ${o.discount_pence ? `<div class="meta">${o.discount_kind === 'comp' ? 'Comped' : 'Discount −' + gbp(o.discount_pence)} · ${esc(o.discount_reason || '')}</div>` : ''}
+        ${o.payments && o.payments.length > 1 ? `<div class="meta">Paid ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}</div>` : ''}
+        ${o.status === 'pending_payment' ? `<div class="meta">Still to pay ${gbp(o.remaining_pence ?? o.total_pence)}</div>` : ''}
+        ${o.status === 'cancelled' && o.void_reason ? `<div class="meta">Void · ${esc(o.void_reason)}</div>` : ''}
         <ul>${o.lines.map((l) => `<li>${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}</li>`).join('')}</ul>
       </div>
       <div class="acts">
         ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}
-        ${OPEN.includes(o.status) ? `<button data-o="${o.id}" data-s="cancelled">Cancel</button>` : ''}
+        ${o.status === 'pending_payment' ? `<button data-pay-order="${o.id}">Take payment</button>` : ''}
+        ${o.status === 'pending_payment' && !o.paid_pence ? `<button data-comp-order="${o.id}">Comp</button>` : ''}
+        ${o.status !== 'cancelled' ? `<button data-void-order="${o.id}">Void</button>` : ''}
         ${state.linkFrom && state.linkFrom !== o.id && OPEN.includes(o.status) ? `<button data-linkto="${o.id}">Link here</button>` : ''}
         ${!state.linkFrom && OPEN.includes(o.status) ? `<button data-linkfrom="${o.id}">Link…</button>` : ''}
         ${!state.linkFrom && o.group_id != null ? `<button data-unlink="${o.id}">Unlink</button>` : ''}
@@ -472,6 +544,14 @@ $('#orderFilter').addEventListener('click', (e) => {
   renderOrders();
 });
 $('#orderList').addEventListener('click', async (e) => {
+  const act = e.target.closest('[data-pay-order],[data-comp-order],[data-void-order]');
+  if (act) {
+    const o = state.orders.find((x) => x.id === Number(act.dataset.payOrder || act.dataset.compOrder || act.dataset.voidOrder));
+    if (!o) return;
+    if (act.dataset.payOrder) { $('#ordersDialog').close(); openSplit(await api(`/api/orders/${o.id}`)); }
+    else openReason(act.dataset.compOrder ? 'comp' : 'void', await api(`/api/orders/${o.id}`));
+    return;
+  }
   const l = e.target.closest('[data-linkfrom],[data-linkto],[data-unlink],[data-linkcancel]');
   if (l) {
     try {
@@ -490,6 +570,189 @@ $('#orderList').addEventListener('click', async (e) => {
   try { await api(`/api/orders/${b.dataset.o}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.s }) }); }
   catch (err) { b.disabled = false; b.textContent = err.message; }
 });
+
+// ---------- Discount ----------
+const disc = { kind: null, value: null, label: null, reason: null };
+const PRESETS = [['10%', 'percent', 10], ['20%', 'percent', 20], ['50%', 'percent', 50], ['£1 off', 'amount', 100], ['£2 off', 'amount', 200]];
+function parsePounds(v) { const n = parseFloat(v); return Number.isFinite(n) ? Math.round(n * 100) : null; }
+function renderDisc() {
+  $('#discPresets').innerHTML = PRESETS.map(([label, kind, value]) => `<button type="button" data-preset="${label}" class="${disc.label === label ? 'on' : ''}">${label}</button>`).join('');
+  renderChips('#discReasons', REASONS.discount, disc.reason);
+  const sub = basketSubtotal();
+  const ok = disc.kind && disc.value > 0 && (disc.kind === 'percent' ? disc.value <= 100 : disc.value <= sub);
+  const reason = $('#discOther').value.trim() || disc.reason;
+  $('#discPreview').textContent = ok ? `−${gbp(discountOf(sub, disc))} → ${gbp(sub - discountOf(sub, disc))}` : '';
+  $('#discApply').disabled = !ok || !reason;
+  $('#discApply').textContent = !ok ? 'Choose a discount' : !reason ? 'Reason needed' : 'Apply discount';
+  $('#discError').hidden = true;
+}
+$('#discBtn').onclick = () => {
+  Object.assign(disc, state.discount || { kind: null, value: null, label: null, reason: null });
+  $('#discPct').value = ''; $('#discAmtIn').value = ''; $('#discOther').value = state.discount && !REASONS.discount.includes(state.discount.reason) ? state.discount.reason : '';
+  renderDisc(); $('#discDialog').showModal();
+};
+$('#discPresets').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-preset]'); if (!b) return;
+  const [label, kind, value] = PRESETS.find((p) => p[0] === b.dataset.preset);
+  Object.assign(disc, { label, kind, value }); $('#discPct').value = ''; $('#discAmtIn').value = ''; renderDisc();
+});
+$('#discPct').addEventListener('input', () => { const v = parseInt($('#discPct').value, 10); $('#discAmtIn').value = ''; Object.assign(disc, { kind: 'percent', value: v || null, label: v ? `${v}%` : null }); renderDisc(); });
+$('#discAmtIn').addEventListener('input', () => { const v = parsePounds($('#discAmtIn').value); $('#discPct').value = ''; Object.assign(disc, { kind: 'amount', value: v || null, label: v ? `${gbp(v)} off` : null }); renderDisc(); });
+$('#discReasons').addEventListener('click', (e) => { const b = e.target.closest('[data-reason]'); if (!b) return; disc.reason = b.dataset.reason; $('#discOther').value = ''; renderDisc(); });
+$('#discOther').addEventListener('input', () => { disc.reason = null; renderDisc(); });
+$('#discCancel').onclick = () => $('#discDialog').close();
+$('#discApply').onclick = () => {
+  state.discount = { kind: disc.kind, value: disc.value, label: disc.label, reason: $('#discOther').value.trim() || disc.reason };
+  $('#discDialog').close(); renderBasket();
+};
+$('#discRemove').onclick = () => { state.discount = null; renderBasket(); };
+
+// ---------- Custom item ----------
+function renderCustom() { $('#customAdd').disabled = !$('#customName').value.trim() || parsePounds($('#customPrice').value) == null || parsePounds($('#customPrice').value) < 0; }
+['#customName', '#customPrice'].forEach((id) => $(id).addEventListener('input', renderCustom));
+$('#customCancel').onclick = () => $('#customDialog').close();
+$('#customAdd').onclick = () => {
+  const item = { id: null, custom: true, name: $('#customName').value.trim(), price_pence: parsePounds($('#customPrice').value), modifier_groups: [] };
+  addToBasket(item, [], 1, ''); $('#customDialog').close();
+};
+
+// ---------- Split bill ----------
+// The order is saved first (pending_payment), then paid in parts: equally, by item, or any amount.
+const split = { order: null, mode: null, ways: null, items: new Set(), paidLines: {} };
+function openSplit(order) {
+  split.order = order; split.mode = null; split.ways = null; split.items = new Set();
+  split.paidLines[order.id] ??= new Set();
+  $('#splitAmount').value = ''; $('#splitGiven').value = ''; $('#splitCash').hidden = true; $('#splitError').hidden = true;
+  renderSplit();
+  if (!$('#splitDialog').open) $('#splitDialog').showModal();
+}
+function splitPart() {
+  const o = split.order; const left = o.remaining_pence;
+  if (split.mode === 'equal') return Math.min(left, Math.ceil(o.total_pence / split.ways));
+  if (split.mode === 'items') {
+    const ratio = o.subtotal_pence ? o.total_pence / o.subtotal_pence : 1; // share any discount fairly
+    const sum = o.lines.filter((l) => split.items.has(l.id)).reduce((t, l) => t + l.line_total_pence, 0);
+    return Math.min(left, Math.round(sum * ratio));
+  }
+  if (split.mode === 'amount') return Math.min(left, parsePounds($('#splitAmount').value) || 0);
+  return 0;
+}
+function renderSplit() {
+  const o = split.order; const part = splitPart();
+  $('#splitNum').textContent = `#${o.number}`;
+  $('#splitLeft').textContent = `${gbp(o.remaining_pence)} left`;
+  $('#splitSummary').textContent = `Bill ${gbp(o.total_pence)}` + (o.payments.length ? ` · paid so far ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}` : '');
+  $('#splitEqual').innerHTML = [2, 3, 4, 5, 6].map((n) => `<button type="button" data-ways="${n}" class="${split.mode === 'equal' && split.ways === n ? 'on' : ''}">${n} ways · ${gbp(Math.ceil(o.total_pence / n))}</button>`).join('');
+  const paid = split.paidLines[o.id];
+  $('#splitItems').innerHTML = o.lines.map((l) => `<li><button type="button" data-line="${l.id}" class="${split.items.has(l.id) ? 'on' : ''}" ${paid.has(l.id) ? 'disabled' : ''}>
+    <span>${l.quantity}× ${esc(l.name)}${paid.has(l.id) ? ' · paid' : ''}</span><span>${gbp(l.line_total_pence)}</span></button></li>`).join('');
+  $('#splitPart').textContent = gbp(part);
+  const given = parsePounds($('#splitGiven').value);
+  $('#splitChange').textContent = gbp(given != null && given >= part ? given - part : 0);
+  const cashOpen = !$('#splitCash').hidden;
+  $('#splitCashBtn').disabled = part <= 0 || (cashOpen && (given == null || given < part));
+  $('#splitCashBtn').textContent = cashOpen ? `Confirm cash ${gbp(part)}` : 'Pay part by cash';
+  $('#splitCashBtn').className = cashOpen ? 'primary' : 'ghost';
+  $('#splitCardBtn').disabled = part <= 0;
+  $('#splitCardBtn').textContent = `Pay ${gbp(part)} by card`;
+}
+$('#splitEqual').addEventListener('click', (e) => { const b = e.target.closest('[data-ways]'); if (!b) return; split.mode = 'equal'; split.ways = Number(b.dataset.ways); split.items.clear(); $('#splitAmount').value = ''; renderSplit(); });
+$('#splitItems').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-line]'); if (!b) return;
+  const id = Number(b.dataset.line); split.items.has(id) ? split.items.delete(id) : split.items.add(id);
+  split.mode = split.items.size ? 'items' : null; $('#splitAmount').value = ''; renderSplit();
+});
+$('#splitAmount').addEventListener('input', () => { split.mode = 'amount'; split.items.clear(); renderSplit(); });
+$('#splitGiven').addEventListener('input', renderSplit);
+$('#splitQuick').addEventListener('click', (e) => { const b = e.target.closest('[data-cash]'); if (!b) return; $('#splitGiven').value = (Number(b.dataset.cash) / 100).toFixed(2); renderSplit(); });
+$('#splitClose').onclick = () => $('#splitDialog').close(); // the order stays "to pay" in Today's orders
+async function splitPaid(order) {
+  if (split.mode === 'items') split.items.forEach((id) => split.paidLines[order.id].add(id));
+  $('#splitDialog').close();
+  afterPayment(order);
+}
+$('#splitCashBtn').onclick = async () => {
+  const part = splitPart();
+  if ($('#splitCash').hidden) {
+    const notes = [500, 1000, 2000, 5000].filter((n) => n >= part).slice(0, 3);
+    $('#splitQuick').innerHTML = [`<button type="button" data-cash="${part}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
+    $('#splitCash').hidden = false; renderSplit(); return;
+  }
+  try {
+    const order = await api(`/api/orders/${split.order.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: part, cash_tendered_pence: parsePounds($('#splitGiven').value), taken_by: state.takenBy || undefined }) });
+    splitPaid(order);
+  } catch (err) { $('#splitError').textContent = err.message; $('#splitError').hidden = false; }
+};
+$('#splitCardBtn').onclick = async () => {
+  const part = splitPart();
+  try {
+    if (state.cardMode === 'manual') {
+      const order = await api(`/api/orders/${split.order.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'card', amount_pence: part, taken_by: state.takenBy || undefined }) });
+      splitPaid(order);
+    } else {
+      if (split.mode === 'items') split.items.forEach((id) => split.paidLines[split.order.id].add(id));
+      $('#splitDialog').close(); startCard(split.order, part);
+    }
+  } catch (err) { $('#splitError').textContent = err.message; $('#splitError').hidden = false; }
+};
+
+// ---------- Void / comp an existing order ----------
+const reasonCtx = { mode: null, order: null, reason: null };
+function openReason(mode, order) {
+  Object.assign(reasonCtx, { mode, order, reason: null });
+  $('#voidOther').value = ''; $('#voidError').hidden = true; $('#voidRefund').hidden = true;
+  $('#voidNum').textContent = `#${order.number}`;
+  $('#voidTotal').textContent = gbp(order.total_pence);
+  $('#voidDialog').querySelector('h2').firstChild.textContent = mode === 'comp' ? 'Comp order ' : 'Void order ';
+  $('#voidDialog').querySelector('.notes').textContent = mode === 'comp' ? 'Why is it comped?' : 'Why is it voided?';
+  if (mode === 'void' && order.paid_pence) {
+    $('#voidRefund').textContent = `Refund ${gbp(order.paid_pence)} to the customer: ${order.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}. Card refunds are done on the card machine or in Square.`;
+    $('#voidRefund').hidden = false;
+  }
+  renderReason(); $('#voidDialog').showModal();
+}
+function renderReason() {
+  renderChips('#voidReasons', REASONS[reasonCtx.mode], reasonCtx.reason);
+  const why = $('#voidOther').value.trim() || reasonCtx.reason;
+  $('#voidConfirm').disabled = !why;
+  $('#voidConfirm').textContent = !why ? 'Reason needed' : reasonCtx.mode === 'comp' ? 'Comp order' : 'Void order';
+}
+$('#voidReasons').addEventListener('click', (e) => { const b = e.target.closest('[data-reason]'); if (!b) return; reasonCtx.reason = b.dataset.reason; $('#voidOther').value = ''; renderReason(); });
+$('#voidOther').addEventListener('input', () => { reasonCtx.reason = null; renderReason(); });
+$('#voidCancel').onclick = () => $('#voidDialog').close();
+$('#voidConfirm').onclick = async () => {
+  const reason = $('#voidOther').value.trim() || reasonCtx.reason;
+  try {
+    const o = await api(`/api/orders/${reasonCtx.order.id}/${reasonCtx.mode}`, { method: 'POST', body: JSON.stringify({ reason, by: state.takenBy || undefined }) });
+    $('#voidDialog').close();
+    if (reasonCtx.mode === 'comp') showDone(o);
+  } catch (err) { $('#voidError').textContent = err.message; $('#voidError').hidden = false; }
+};
+
+// ---------- End of day ----------
+$('#reportBtn').onclick = async () => {
+  try {
+    const r = await api('/api/reports/day');
+    $('#reportDay').textContent = new Date(r.day + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    const t = r.takings_pence;
+    const tile = (label, value, sub = '') => `<div><small>${label}</small><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+    $('#reportBody').innerHTML = `<div class="report-grid">
+      ${tile('Net sales', gbp(r.net_pence), `${r.orders} orders · avg ${gbp(r.average_pence)}`)}
+      ${tile('Cash taken', gbp(t.cash || 0), r.voids.refunded_pence.cash ? `refund due ${gbp(r.voids.refunded_pence.cash)}` : '')}
+      ${tile('Card taken', gbp(t.card || 0), r.voids.refunded_pence.card ? `refund due ${gbp(r.voids.refunded_pence.card)}` : '')}
+      ${tile('Discounts', gbp(r.discounts.pence), `${r.discounts.count} orders`)}
+      ${tile('Comps', gbp(r.comps.pence), `${r.comps.count} orders`)}
+      ${tile('Voids', gbp(r.voids.pence), `${r.voids.count} orders`)}
+    </div>
+    <table class="report-table"><tbody>
+      <tr><td>Gross (before discounts)</td><td>${gbp(r.gross_pence)}</td></tr>
+      ${Object.entries(r.by_type).map(([k, v]) => `<tr><td>${TYPE_LABEL[k] || esc(k)} · ${v.orders} orders</td><td>${gbp(v.total_pence)}</td></tr>`).join('')}
+      ${r.unpaid_pence ? `<tr><td>Unpaid (pay later)</td><td>${gbp(r.unpaid_pence)}</td></tr>` : ''}
+    </tbody></table>`;
+    $('#reportDialog').showModal();
+  } catch (err) { console.error(err); }
+};
+$('#reportClose').onclick = () => $('#reportDialog').close();
 
 // ---------- Floor plan ----------
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -593,10 +856,10 @@ api('/api/config').then((c) => {
   history.replaceState(null, '', '/');
   try {
     const order = await api(`/api/orders/${encodeURIComponent(id)}`);
-    if (q.get('paid') && order.status !== 'pending_payment') { showDone(order); return; }
+    if (q.get('paid')) { afterPayment(order); return; }
     if (order.status !== 'pending_payment') return;
-    card.order = order;
-    $('#cardAmount').textContent = gbp(order.total_pence);
+    card.order = order; card.amount = Number(q.get('amount')) || order.remaining_pence;
+    $('#cardAmount').textContent = gbp(card.amount);
     $('#cardCash').hidden = true;
     $('#cardDialog').showModal();
     const reason = q.get('reason');

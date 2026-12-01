@@ -1,8 +1,9 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
-  setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder, OrderError } from './db.js';
+import { getMenu, importMenu, popularItems, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+  setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
+  recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
 import { mountKds, getStaff } from './kds.js';
 
@@ -74,7 +75,9 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     // Who took the order: a staff id from the team list (GET /api/kds/staff)
     if (req.body.taken_by != null && !getStaff(db).some((p) => p.id === req.body.taken_by)) throw new OrderError('Unknown staff member');
     const order = createOrder(db, req.body, new Date(), { awaitCard });
-    if (!awaitCard) broadcast('order.created', order);
+    // Only paid (or pay-later) orders go to the kitchen; an unpaid split bill is shared with the tills as an update
+    if (order.status !== 'pending_payment') broadcast('order.created', order);
+    else if (!awaitCard) broadcast('order.updated', order);
     // Linking may have put an existing order into a new group
     if (order.group_id != null) {
       for (const o of listOrders(db, { day: order.business_day })) if (o.group_id === order.group_id && o.id !== order.id) broadcast('order.updated', o);
@@ -108,7 +111,10 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     if (reader.mode === 'manual' || reader.mode === 'square_app') throw new OrderError('No card reader is connected');
     const o = pendingOrder(Number(req.params.id));
     if (o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
-    const checkout = await reader.start(o);
+    // A split bill sends just this part to the reader
+    const amount = req.body?.amount_pence == null ? o.remaining_pence : Number(req.body.amount_pence);
+    if (!Number.isInteger(amount) || amount <= 0 || amount > o.remaining_pence) throw new OrderError('Bad amount for the card reader');
+    const checkout = await reader.start({ ...o, total_pence: amount });
     setCardCheckout(db, o.id, checkout.id);
     res.json({ checkout, order: getOrder(db, o.id) });
   });
@@ -120,8 +126,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     const checkout = await reader.get(o.card_checkout_id);
     let order = o;
     if (checkout.status === 'completed') {
-      if (checkout.amount_pence != null && checkout.amount_pence !== o.total_pence) throw new Error('Card amount does not match order total');
-      const r = markCardPaid(db, o.id, checkout.payment_id);
+      if (checkout.amount_pence != null && checkout.amount_pence > o.total_pence) throw new Error('Card amount is more than the order total');
+      const r = markCardPaid(db, o.id, checkout.payment_id, new Date(), checkout.amount_pence ?? null);
       order = r.order;
       if (r.changed) broadcast('order.created', order);
     }
@@ -138,12 +144,42 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
   app.post('/api/orders/:id/square-app', (req, res) => {
     if (reader.mode !== 'square_app') throw new OrderError('Square app payments are not switched on');
     const o = pendingOrder(Number(req.params.id));
-    const { status, transaction_id, client_transaction_id, error_code } = req.body || {};
+    const { status, transaction_id, client_transaction_id, error_code, amount_pence } = req.body || {};
     if (status !== 'ok') return res.json({ paid: false, error_code: error_code || 'unknown', order: o });
-    const r = markCardPaid(db, o.id, transaction_id || client_transaction_id || 'square-app');
-    if (r.changed) broadcast('order.created', r.order);
+    const amount = amount_pence == null || amount_pence === '' ? null : Number(amount_pence);
+    const r = markCardPaid(db, o.id, transaction_id || client_transaction_id || 'square-app', new Date(), amount);
+    broadcast(r.changed ? 'order.created' : 'order.updated', r.order);
     res.json({ paid: true, order: r.order });
   });
+
+  // Split bill / pay later: take one payment (cash, or card on a standalone card machine)
+  app.post('/api/orders/:id/payments', (req, res) => {
+    const { order, released } = recordPayment(db, Number(req.params.id), req.body || {});
+    broadcast(released ? 'order.created' : 'order.updated', order);
+    res.json(order);
+  });
+
+  // Comp an unpaid bill (free, with a reason)
+  app.post('/api/orders/:id/comp', (req, res) => {
+    const order = compOrder(db, Number(req.params.id), req.body || {});
+    if (!order) return res.status(404).json({ error: 'Not found' });
+    broadcast('order.created', order);
+    res.json(order);
+  });
+
+  // Void a bill with a reason; says how much to refund if it was paid
+  app.post('/api/orders/:id/void', (req, res) => {
+    const order = voidOrder(db, Number(req.params.id), req.body || {});
+    if (!order) return res.status(404).json({ error: 'Not found' });
+    broadcast('order.updated', order);
+    res.json(order);
+  });
+
+  // Most ordered items, for the till's Popular tab
+  app.get('/api/popular', (req, res) => res.json(popularItems(db, { days: Number(req.query.days) || 28, limit: req.query.limit })));
+
+  // End-of-day takings
+  app.get('/api/reports/day', (req, res) => res.json(dayReport(db, req.query.day || londonDay())));
 
   // Card didn't work: take cash for the same order instead
   app.post('/api/orders/:id/cash', (req, res) => {
