@@ -278,7 +278,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   // Split bills are paid afterwards in parts, so they wait like card-reader orders
   const awaitPayment = awaitCard || input.payment_method === 'split';
   if (!ORDER_TYPES.includes(input.order_type)) throw new OrderError('order_type must be eat_in, takeaway or collection');
-  if (input.order_type === 'collection' && !input.customer_name?.trim()) throw new OrderError('Collection orders need a customer name');
+  if (!String(input.customer_name ?? '').trim()) throw new OrderError('Every order needs a customer name');
   if (input.table_ref != null && String(input.table_ref).trim() !== '') {
     if (!db.prepare('SELECT 1 FROM floor_tables WHERE label = ?').get(String(input.table_ref).trim())) throw new OrderError(`No table called ${input.table_ref}`);
   }

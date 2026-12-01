@@ -22,7 +22,7 @@ async function start(reader) {
   return { call, events, coke, close: () => server.close() };
 }
 
-test('collection orders need a name', async () => {
+test('every order needs a customer name', async () => {
   const t = await start({ mode: 'manual' });
   const r = await t.call('POST', '/api/orders', { order_type: 'collection', payment_method: 'cash', lines: [{ item_id: t.coke.id }] });
   assert.equal(r.status, 400); assert.match(r.body.error, /name/);
@@ -34,7 +34,7 @@ test('collection orders need a name', async () => {
 test('manual card mode records card and sends straight to kitchen', async () => {
   const t = await start({ mode: 'manual' });
   assert.equal((await t.call('GET', '/api/config')).body.card_mode, 'manual');
-  const r = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] });
+  const r = await t.call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] });
   assert.equal(r.body.status, 'new');
   assert.equal(t.events[0].type, 'order.created');
   t.close();
@@ -42,7 +42,7 @@ test('manual card mode records card and sends straight to kitchen', async () => 
 
 test('card reader: order waits for payment, then goes to the kitchen', async () => {
   const t = await start(simulatedReader(0));
-  const { body: o } = await t.call('POST', '/api/orders', { order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: t.coke.id, quantity: 2 }] });
+  const { body: o } = await t.call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: t.coke.id, quantity: 2 }] });
   assert.equal(o.status, 'pending_payment');
   assert.equal(t.events.length, 0, 'kitchen must not see unpaid card orders');
   const started = await t.call('POST', `/api/orders/${o.id}/card`);
@@ -58,7 +58,7 @@ test('card reader: order waits for payment, then goes to the kitchen', async () 
 
 test('card reader: cancelled card can be paid with cash instead', async () => {
   const t = await start(simulatedReader(60_000));
-  const { body: o } = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] });
+  const { body: o } = await t.call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] });
   await t.call('POST', `/api/orders/${o.id}/card`);
   const c = await t.call('POST', `/api/orders/${o.id}/card/cancel`);
   assert.equal(c.body.checkout.status, 'cancelled');
@@ -98,7 +98,7 @@ test('Square errors are reported clearly', async () => {
 
 test('delivery orders need details and can be switched off', async () => {
   const t = await start({ mode: 'manual' });
-  const base = { order_type: 'delivery', payment_method: 'card', lines: [{ item_id: t.coke.id }] };
+  const base = { customer_name: 'Sam', order_type: 'delivery', payment_method: 'card', lines: [{ item_id: t.coke.id }] };
   assert.match((await t.call('POST', '/api/orders', { ...base, customer_name: 'Ann' })).body.error, /phone number and address/);
   const ok = await t.call('POST', '/api/orders', { ...base, customer_name: 'Ann', customer_phone: '07700 900123', delivery_address: '1 High St, S65 2NW' });
   assert.equal(ok.status, 201);
@@ -110,7 +110,7 @@ test('delivery orders need details and can be switched off', async () => {
   assert.equal((await t.call('GET', '/api/config')).body.deliveries_enabled, false);
   const refused = await t.call('POST', '/api/orders', { ...base, customer_name: 'Ann', customer_phone: '1', delivery_address: 'x' });
   assert.equal(refused.status, 400); assert.match(refused.body.error, /switched off/);
-  assert.equal((await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] })).status, 201);
+  assert.equal((await t.call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] })).status, 201);
   assert.equal((await t.call('PATCH', '/api/settings', { deliveries_enabled: 'nope' })).status, 400);
   t.close();
 });
@@ -120,7 +120,7 @@ test('Square app hand-off: order waits, callback releases it to the kitchen', as
   const t = await start(reader);
   const cfg = (await t.call('GET', '/api/config')).body;
   assert.deepEqual([cfg.card_mode, cfg.square_application_id], ['square_app', 'sq0idp-test']);
-  const { body: o } = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] });
+  const { body: o } = await t.call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: t.coke.id }] });
   assert.equal(o.status, 'pending_payment');
   const failed = await t.call('POST', `/api/orders/${o.id}/square-app`, { status: 'error', error_code: 'payment_canceled' });
   assert.equal(failed.body.paid, false); assert.equal(t.events.length, 0);
@@ -136,9 +136,9 @@ test('orders record which staff member took them', async () => {
   const t = await start({ mode: 'manual' });
   const staff = (await t.call('GET', '/api/kds/staff')).body;
   assert.ok(staff.length > 0);
-  const ok = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'cash', taken_by: staff[0].id, lines: [{ item_id: t.coke.id }] });
+  const ok = await t.call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash', taken_by: staff[0].id, lines: [{ item_id: t.coke.id }] });
   assert.equal(ok.status, 201); assert.equal(ok.body.taken_by, staff[0].id);
-  const bad = await t.call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'cash', taken_by: 'nobody', lines: [{ item_id: t.coke.id }] });
+  const bad = await t.call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash', taken_by: 'nobody', lines: [{ item_id: t.coke.id }] });
   assert.equal(bad.status, 400); assert.match(bad.body.error, /Unknown staff/);
   t.close();
 });

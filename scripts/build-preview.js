@@ -120,7 +120,7 @@ const shim = `
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'GET') return json(orders.find(x => x.id === Number(m[1])));
     if (url.startsWith('/api/orders') && method === 'GET') return json(orders);
     if (url === '/api/orders' && method === 'POST') {
-      if (body.order_type === 'collection' && !(body.customer_name || '').trim()) return json({ error: 'Collection orders need a customer name' }, 400);
+      if (!(body.customer_name || '').trim()) return json({ error: 'Every order needs a customer name' }, 400);
       if (body.order_type === 'delivery' && !settings.deliveries_enabled) return json({ error: 'Deliveries are switched off' }, 400);
       const lines = body.lines.map((l, i) => {
         if (l.custom_name != null) {

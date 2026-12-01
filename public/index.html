@@ -65,7 +65,6 @@
   <dialog id="payDialog" class="sheet">
     <form method="dialog" id="payForm">
       <header><h2>Take payment</h2><span class="price big" id="payTotal"></span></header>
-      <label class="notes"><span id="custLabel">Customer name (optional)</span> <input id="custName" maxlength="40" autocomplete="off"></label>
       <div id="deliveryFields" hidden>
         <label class="notes">Phone number <input id="custPhone" type="tel" inputmode="tel" maxlength="20" autocomplete="off"></label>
         <label class="notes">Delivery address <input id="custAddress" maxlength="160" autocomplete="off" placeholder="House number, street, postcode"></label>
@@ -87,6 +86,7 @@
         <label class="notes">Cash given <input id="cashGiven" inputmode="decimal" placeholder="0.00"></label>
         <div class="change">Change: <strong id="changeDue">£0.00</strong></div>
       </div>
+      <label class="notes cust-name"><span id="custLabel">Customer name</span> <input id="custName" maxlength="40" autocomplete="off" autocapitalize="words" placeholder="Name for the order"></label>
       <p class="error" id="payError" hidden></p>
       <footer>
         <button type="button" class="ghost" id="payCancel">Back</button>

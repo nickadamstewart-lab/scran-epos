@@ -302,7 +302,6 @@ $('#payBtn').onclick = () => {
   $('#compOther').value = ''; compReason = null; renderChips('#compReasons', REASONS.comp, null);
   const total = basketTotal();
   $('#payTotal').textContent = gbp(total);
-  $('#custLabel').textContent = { collection: 'Customer name (needed for collection)', delivery: 'Customer name' }[state.orderType] || 'Customer name (optional)';
   $('#cardHint').textContent = { terminal: 'sent to the card reader', simulate: 'test reader', manual: 'on the card machine', square_app: 'in the Square app' }[state.cardMode];
   const notes = [500, 1000, 2000, 5000].filter((n) => n >= total).slice(0, 3);
   $('#quickCash').innerHTML = [`<button type="button" data-cash="${total}">Exact</button>`, ...notes.map((n) => `<button type="button" data-cash="${n}">${gbp(n)}</button>`)].join('');
@@ -321,11 +320,14 @@ function renderPay() {
   const total = basketTotal();
   const given = cashGivenPence();
   $('#changeDue').textContent = gbp(given != null && given >= total ? given - total : 0);
-  const needsName = (state.orderType === 'collection' || state.orderType === 'delivery') && !$('#custName').value.trim();
+  // Every order needs a name: it's the last thing asked before confirming
+  const needsName = !$('#custName').value.trim();
   const needsAddress = state.orderType === 'delivery' && (!$('#custPhone').value.trim() || !$('#custAddress').value.trim());
   $('#payConfirm').disabled = !payMethod || needsName || needsAddress || (payMethod === 'cash' && (given == null || given < total)) || (payMethod === 'comp' && !compWhy);
-  $('#payConfirm').textContent = needsName ? 'Name needed' : needsAddress ? 'Phone and address needed'
-    : payMethod === 'comp' ? (compWhy ? 'Comp order' : 'Reason needed')
+  const cashShort = payMethod === 'cash' && (given == null || given < total);
+  $('#payConfirm').textContent = !payMethod ? 'Choose how they pay' : needsAddress ? 'Phone and address needed'
+    : payMethod === 'comp' && !compWhy ? 'Reason needed' : cashShort ? 'Enter cash given' : needsName ? 'Customer name needed'
+    : payMethod === 'comp' ? 'Comp order'
     : payMethod === 'split' ? 'Start split bill'
     : (payMethod === 'card' && state.cardMode !== 'manual' ? (state.cardMode === 'terminal' ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
   $('#payTotal').textContent = payMethod === 'comp' ? gbp(0) : gbp(total);

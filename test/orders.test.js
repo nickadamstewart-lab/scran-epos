@@ -27,7 +27,7 @@ test('order is priced server-side including options', () => {
   const db = fresh(); const menu = getMenu(db); const it = find(menu, 'Bacon Sandwich');
   const large = opt(it, 'What type of bread would you like?', 'Large Breadcake (Extra meat)');
   const egg = opt(it, 'Do you want to add anything?', '1 Egg');
-  const o = createOrder(db, { order_type: 'takeaway', payment_method: 'card', lines: [{
+  const o = createOrder(db, { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'card', lines: [{
     item_id: it.id, quantity: 2, notes: 'crispy', modifier_ids: [large.id, opt(it, 'Would you like Lurpack butter?', 'Butter').id, egg.id] }] });
   assert.equal(o.total_pence, 2 * (395 + 200 + 100));
   assert.equal(o.number, 1);
@@ -38,34 +38,34 @@ test('order is priced server-side including options', () => {
 
 test('required choices are enforced', () => {
   const db = fresh(); const it = find(getMenu(db), 'Bacon Sandwich');
-  assert.throws(() => createOrder(db, { order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: it.id }] }), /choose at least 1/);
+  assert.throws(() => createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: it.id }] }), /choose at least 1/);
 });
 
 test('single-choice groups reject two picks', () => {
   const db = fresh(); const menu = getMenu(db); const it = find(menu, 'Bacon Sandwich');
   const line = bacon(menu, [opt(it, 'What type of bread would you like?', 'White Sliced Bread').id]);
-  assert.throws(() => createOrder(db, { order_type: 'eat_in', payment_method: 'card', lines: [line] }), /at most 1/);
+  assert.throws(() => createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'card', lines: [line] }), /at most 1/);
 });
 
 test('option from another item is rejected', () => {
   const db = fresh(); const menu = getMenu(db);
   const coke = find(menu, 'Coke'); const decaf = group(find(menu, 'Latte'), 'Decaf?').modifiers[0];
-  assert.throws(() => createOrder(db, { order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: coke.id, modifier_ids: [decaf.id] }] }), /not available/);
+  assert.throws(() => createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: coke.id, modifier_ids: [decaf.id] }] }), /not available/);
 });
 
 test('sold out items cannot be ordered until back in stock', () => {
   const db = fresh(); const coke = find(getMenu(db), 'Coke');
   setItemSoldOut(db, coke.id, true);
   assert.equal(find(getMenu(db), 'Coke').sold_out, true);
-  assert.throws(() => createOrder(db, { order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: coke.id }] }), /sold out/);
+  assert.throws(() => createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: coke.id }] }), /sold out/);
   setItemSoldOut(db, coke.id, false);
-  assert.equal(createOrder(db, { order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: coke.id }] }).total_pence, 150);
+  assert.equal(createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: coke.id }] }).total_pence, 150);
 });
 
 test('ticket numbers count up per day and statuses flow', () => {
   const db = fresh(); const coke = find(getMenu(db), 'Coke');
   const day1 = new Date('2026-12-01T10:00:00Z'); const day2 = new Date('2026-12-02T10:00:00Z');
-  const base = { order_type: 'takeaway', payment_method: 'cash', cash_tendered_pence: 500, lines: [{ item_id: coke.id }] };
+  const base = { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash', cash_tendered_pence: 500, lines: [{ item_id: coke.id }] };
   assert.equal(createOrder(db, base, day1).number, 1);
   const second = createOrder(db, base, day1);
   assert.equal(second.number, 2);
@@ -76,12 +76,12 @@ test('ticket numbers count up per day and statuses flow', () => {
 
 test('short cash is rejected', () => {
   const db = fresh(); const menu = getMenu(db);
-  assert.throws(() => createOrder(db, { order_type: 'takeaway', payment_method: 'cash', cash_tendered_pence: 100, lines: [bacon(menu)] }), /less than/);
+  assert.throws(() => createOrder(db, { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash', cash_tendered_pence: 100, lines: [bacon(menu)] }), /less than/);
 });
 
 test('re-importing the menu keeps old orders intact', () => {
   const db = fresh(); const menu = getMenu(db);
-  createOrder(db, { order_type: 'takeaway', payment_method: 'card', lines: [bacon(menu)] });
+  createOrder(db, { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'card', lines: [bacon(menu)] });
   importMenu(db, seed);
   assert.equal(listOrders(db, {})[0].lines[0].name, 'Bacon Sandwich');
   assert.equal(getMenu(db).categories.length, 11);

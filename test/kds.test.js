@@ -10,13 +10,13 @@ const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.me
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); initKds(db); return db; }
 const item = (db, name) => getMenu(db).categories.flatMap((c) => c.items).find((i) => i.name === name);
 // One kitchen item and one drink, neither needs options
-const twoStation = (db, extra = {}) => createOrder(db, { order_type: 'eat_in', payment_method: 'cash', ...extra,
+const twoStation = (db, extra = {}) => createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'cash', ...extra,
   lines: [{ item_id: item(db, 'Hash Brown').id, quantity: 2 }, { item_id: item(db, 'Latte').id }] });
 
 test('KDS lists open kitchen orders oldest first, never pending card or collected ones', () => {
   const db = fresh();
   const a = twoStation(db); const b = twoStation(db); const c = twoStation(db);
-  createOrder(db, { order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: item(db, 'Coke').id }] }, new Date(), { awaitCard: true });
+  createOrder(db, { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'card', lines: [{ item_id: item(db, 'Coke').id }] }, new Date(), { awaitCard: true });
   setOrderStatus(db, c.id, 'collected');
   const list = kdsOrders(db);
   assert.deepEqual(list.map((o) => o.id), [a.id, b.id]);
@@ -67,7 +67,7 @@ test('KDS API ticks items and broadcasts to the till and other screens', async (
     return { status: res.status, body: await res.json() };
   };
   try {
-    const o = (await call('POST', '/api/orders', { order_type: 'takeaway', payment_method: 'cash',
+    const o = (await call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash',
       lines: [{ item_id: item(db, 'Hash Brown').id }, { item_id: item(db, 'Latte').id }] })).body;
     assert.equal((await call('GET', '/api/kds/orders')).body.length, 1);
     events.length = 0;
@@ -140,6 +140,6 @@ test('customer board shows first names and progress only, never delivery orders'
   claimOrder(db, b.id, 'kitchen', getStaff(db)[0].id);
   setLinesDone(db, a.id, null, true);
   const board = boardOrders(db);
-  assert.deepEqual(board.map((o) => [o.number, o.name, o.state]), [[1, 'Alex', 'ready'], [2, null, 'preparing']]);
+  assert.deepEqual(board.map((o) => [o.number, o.name, o.state]), [[1, 'Alex', 'ready'], [2, 'Sam', 'preparing']]);
   assert.deepEqual(Object.keys(board[0]).sort(), ['id', 'name', 'number', 'order_type', 'since', 'state']);
 });

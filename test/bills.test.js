@@ -7,7 +7,7 @@ const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.me
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); return db; }
 const item = (db, name) => getMenu(db).categories.flatMap((c) => c.items).find((i) => i.name === name);
 const DAY = new Date('2026-12-01T10:00:00Z');
-const cokes = (db, n, extra = {}) => createOrder(db, { order_type: 'takeaway', payment_method: 'cash', lines: [{ item_id: item(db, 'Coke').id, quantity: n }], ...extra }, DAY);
+const cokes = (db, n, extra = {}) => createOrder(db, { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash', lines: [{ item_id: item(db, 'Coke').id, quantity: n }], ...extra }, DAY);
 
 test('percentage and amount discounts come off the total and need a reason', () => {
   const db = fresh();
@@ -30,9 +30,9 @@ test('comp at checkout makes the bill free and records why', () => {
 
 test('custom open-price items', () => {
   const db = fresh();
-  const o = createOrder(db, { order_type: 'eat_in', payment_method: 'cash', lines: [{ custom_name: 'Birthday cake slice', custom_price_pence: 350, quantity: 2 }] }, DAY);
+  const o = createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'cash', lines: [{ custom_name: 'Birthday cake slice', custom_price_pence: 350, quantity: 2 }] }, DAY);
   assert.equal(o.total_pence, 700); assert.equal(o.lines[0].name, 'Birthday cake slice'); assert.equal(o.lines[0].item_id, null);
-  assert.throws(() => createOrder(db, { order_type: 'eat_in', payment_method: 'cash', lines: [{ custom_name: 'x', custom_price_pence: -1 }] }), /Bad price/);
+  assert.throws(() => createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'cash', lines: [{ custom_name: 'x', custom_price_pence: -1 }] }), /Bad price/);
 });
 
 test('split bill: several payments, released to the kitchen when fully paid', () => {
@@ -71,7 +71,7 @@ test('void needs a reason and reports the refund due', () => {
 test('end of day report adds it all up', () => {
   const db = fresh();
   cokes(db, 2);                                                                  // 300 cash
-  createOrder(db, { order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: item(db, 'Coke').id }] }, DAY); // 150 card
+  createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'card', lines: [{ item_id: item(db, 'Coke').id }] }, DAY); // 150 card
   cokes(db, 4, { discount: { kind: 'percent', value: 50, reason: 'Staff' } });   // 600 -> 300 cash
   cokes(db, 1, { payment_method: 'comp', discount: { reason: 'Complaint' } });   // 150 comp
   const v = cokes(db, 2); voidOrder(db, v.id, { reason: 'Mistake' });              // void 300, refund cash 300

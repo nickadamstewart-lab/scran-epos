@@ -6,7 +6,7 @@ import { openDb, importMenu, getMenu, createOrder, getTables, setTables, linkOrd
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); return db; }
 const coke = (db) => getMenu(db).categories.flatMap((c) => c.items).find((i) => i.name === 'Coke');
-const order = (db, extra = {}) => createOrder(db, { order_type: 'eat_in', payment_method: 'cash', lines: [{ item_id: coke(db).id }], ...extra });
+const order = (db, extra = {}) => createOrder(db, { customer_name: 'Sam', order_type: 'eat_in', payment_method: 'cash', lines: [{ item_id: coke(db).id }], ...extra });
 
 test('a default floor plan exists and can be replaced', () => {
   const db = fresh();

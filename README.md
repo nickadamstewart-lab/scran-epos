@@ -109,6 +109,7 @@ The server always re-prices orders from the menu and checks option rules, so the
 - **Comp**: pay method "Comp" makes the bill free and needs a reason. An unpaid bill can also be comped from Today's orders.
 - **Split bill**: the order is saved as `pending_payment` and paid in parts (equally 2 to 6 ways, by item, or any amount), each part by cash or card. Payments are kept in `order_payments`. The order shows `paid_pence` and `remaining_pence`, and goes to the kitchen once it is fully paid. Close the split screen and it stays on Today's orders under "Take payment".
 - **Void**: the Void button on Today's orders cancels an order and records the reason and who did it. If money was taken, it shows how much to refund and how. Card refunds are done on the card machine or in Square for now.
+- **Customer name**: every order needs one. It is the last thing asked on the payment screen, after how they pay.
 - **Custom item**: the "+ Custom item" tile adds anything at any price (up to £500).
 - **End of day**: the button on Today's orders shows net sales, cash and card taken, discounts, comps, voids and a breakdown by order type (`GET /api/reports/day?day=YYYY-MM-DD`).
 
