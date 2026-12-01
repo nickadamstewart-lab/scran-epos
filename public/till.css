@@ -206,7 +206,14 @@ dialog.floor { width: min(1100px, 97vw); }
 .member-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; padding: 10px 12px; background: var(--panel2); border-left: 4px solid var(--accent); }
 .member-row #memberInfo { flex: 1; }
 .member-row .reward { display: flex; align-items: center; gap: 6px; font-weight: 700; }
-.sausages { letter-spacing: 2px; color: var(--accent); }
+.sausages { display: inline-flex; gap: 3px; vertical-align: middle; }
+.sausage svg { width: 30px; height: 15px; display: block; }
+.sausage .body { fill: transparent; stroke: #6b5a52; stroke-width: 2; }
+.sausage .tie { stroke: #6b5a52; stroke-width: 2; stroke-linecap: round; }
+.sausage .shine { fill: none; stroke: transparent; stroke-width: 2; stroke-linecap: round; }
+.sausage.got .body { fill: #b5562b; stroke: #7a3416; }
+.sausage.got .tie { stroke: #7a3416; }
+.sausage.got .shine { stroke: rgba(255, 255, 255, .45); }
 .ready { color: var(--good, #3fb950); }
 #loyaltyDialog .search { width: 100%; font-size: 20px; padding: 12px; }
 .member-list { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }

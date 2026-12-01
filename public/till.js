@@ -773,14 +773,16 @@ $('#reportClose').onclick = () => $('#reportDialog').close();
 
 // ---------- Loyalty ----------
 // 1 sausage for every £10 spent, 5 sausages = £5 off. Members are found by phone, name or email.
-const sausages = (n) => '●'.repeat(Math.min(n, state.loyalty.sausages_for_reward)).padEnd(state.loyalty.sausages_for_reward, '○');
+// A little sausage per stamp: full colour when earned, faded when still to earn
+const SAUSAGE = '<svg viewBox="0 0 40 20" aria-hidden="true"><path class="tie" d="M3 10 L0 6 M3 10 L0 14 M37 10 L40 6 M37 10 L40 14"/><rect class="body" x="3" y="3" width="34" height="14" rx="7"/><path class="shine" d="M10 7 Q20 5 30 7"/></svg>';
+const sausages = (n) => Array.from({ length: state.loyalty.sausages_for_reward }, (_, i) => `<i class="sausage ${i < n ? 'got' : ''}">${SAUSAGE}</i>`).join('');
 const prettyPhone = (p) => (p && p.length === 11 ? `${p.slice(0, 5)} ${p.slice(5)}` : p || '');
 function renderMember() {
   const m = state.member;
   $('#memberRow').hidden = !m;
   $('#loyaltyBtn').textContent = m ? 'Change member' : 'Loyalty search';
   if (!m) return;
-  $('#memberInfo').innerHTML = `<b>${esc(m.name)}</b> · <span class="sausages" title="${m.sausages} sausages">${sausages(m.sausages)}</span> ${m.sausages}/${state.loyalty.sausages_for_reward}`
+  $('#memberInfo').innerHTML = `<b>${esc(m.name)}</b> · <span class="sausages" title="${m.sausages} of ${state.loyalty.sausages_for_reward} sausages">${sausages(m.sausages)}</span> ${m.sausages}/${state.loyalty.sausages_for_reward}`
     + (m.reward_ready ? ' · <b class="ready">Reward ready</b>' : ` · ${gbp(m.to_next_pence)} to the next sausage`);
   $('#useReward').checked = state.useReward;
   $('#rewardText').textContent = `Use ${state.loyalty.sausages_for_reward} sausages: ${gbp(state.loyalty.reward_pence)} off`;
