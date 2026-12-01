@@ -126,6 +126,10 @@ payment never show).
   house gets a green "ready to collect" pop-up, a rising chime and (voice on) "Alex's kitchen items are ready to collect".
   Ready pop-ups stay until tapped. Front of house tickets also show how the kitchen is getting on. On by default for
   every screen except Kitchen; change it per unit under ⚙.
+- **Customer order board**: open `/board.html` on a TV customers can see. Two columns, Being prepared and Ready to
+  collect, with ticket number and first name only (from `/api/board`, which leaves out addresses, phones and delivery
+  orders). A chime plays when an order becomes ready; it leaves the board once marked collected.
+- **Who took the order**: tickets show "Taken by Casey" in her colour when the till sends `taken_by` (a staff id).
 - **Tickets** run oldest first with a live timer that turns amber, then flashes red (6 and 12 minutes by default,
   change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
   show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.
@@ -149,6 +153,7 @@ KDS API (server/kds.js):
 | GET / PUT | `/api/kds/staff` | `[{id, name, colour}]` the team. PUT replaces it and broadcasts `kds.staff` |
 | GET / PUT | `/api/kds/shift` | Today's `{screenId: [staffId]}`. PUT `{screen, staff_ids}` broadcasts `kds.shift` |
 | POST | `/api/kds/orders/:id/claim` | `{screen, staff_id}` (null to unassign). Orders carry `claims: {screenId: staffId}` |
+| GET | `/api/board` | Customer board: `[{id, number, name (first name), order_type, state: received\|preparing\|ready, since}]` |
 | GET | `/api/kds/stats` | Today's `{completed, avg_minutes, max_minutes}` from order to ready |
 
 Demo without a server: `node --no-warnings scripts/build-kds-preview.js` writes `dist/kds-preview.html`.

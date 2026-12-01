@@ -1,0 +1,40 @@
+/* Customer order board: a TV front of house. Big, calm, readable from across the room. */
+:root { --bg: #151515; --panel: #1f1f1f; --line: #333; --text: #f4f4f4; --muted: #9a9a9a; --accent: #B81B0E; --ok: #3ecf6e;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; cursor: none; }
+body { display: flex; flex-direction: column; }
+.bar { flex: none; display: flex; align-items: center; gap: 24px; padding: 2vh 3vw; background: var(--accent); }
+.brand { display: flex; align-items: center; gap: 1vw; }
+.brand .mark { height: 6vh; }
+.brand .word { height: 3.4vh; filter: brightness(0) invert(1); }
+.hint { margin: 0 0 0 auto; font-size: 2.6vh; font-weight: 600; }
+.conn { width: 12px; height: 12px; border-radius: 50%; background: #ff5a5a; }
+.conn.on { background: #fff; opacity: .6; }
+.cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.col { padding: 3vh 3vw; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.col + .col { border-left: 2px solid var(--line); }
+h2 { margin: 0 0 3vh; font-size: 4.4vh; letter-spacing: -.01em; }
+.ready h2 { color: var(--ok); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22vh), 1fr)); gap: 2vh; align-content: start; }
+.tile { background: var(--panel); border-radius: 2vh; padding: 2vh 2.2vh; display: flex; flex-direction: column; gap: .6vh; min-width: 0; }
+.tile .num { font-size: 6vh; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+.tile .name { font-size: 3vh; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .st { font-size: 2vh; color: var(--muted); }
+.tile.received { opacity: .55; }
+.tile.preparing .st::after { content: ""; display: inline-block; width: 1.4em; text-align: left; animation: dots 1.4s steps(4) infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+.ready .tile { background: #173d25; border: .4vh solid var(--ok); }
+.ready .tile .num { font-size: 8vh; color: #fff; }
+.ready .tile .name { font-size: 3.6vh; }
+.ready .tile .st { color: #bfe8cc; }
+.tile.new { animation: pop 1s ease-out 3; }
+@keyframes pop { 50% { transform: scale(1.06); box-shadow: 0 0 0 1vh rgba(62,207,110,.35); } }
+.empty { color: var(--muted); font-size: 2.6vh; }
+.tile.more { justify-content: center; color: var(--muted); font-size: 3vh; font-weight: 700; background: transparent; border: .3vh dashed var(--line); }
+.start { position: fixed; inset: 0; background: rgba(10,10,10,.96); display: flex; flex-direction: column; align-items: center; justify-content: center; cursor: pointer; }
+.start img { height: 12vh; }
+.start p { color: var(--muted); font-size: 2.4vh; }
+.start[hidden] { display: none; }
+@media (orientation: portrait) { .cols { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } .col + .col { border-left: 0; border-top: 2px solid var(--line); } }
+@media (prefers-reduced-motion: reduce) { .tile.new, .tile.preparing .st::after { animation: none; } }

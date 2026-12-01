@@ -1,10 +1,12 @@
 // Builds a single self-contained HTML file that runs the kitchen display in a browser with no server,
 // using an in-browser fake API and some demo orders. For demos only.
+// Also writes the customer order board preview: node scripts/build-kds-preview.js [kds.html] [board.html]
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { openDb, importMenu, getMenu } from '../server/db.js';
 import { DEFAULT_SCREENS, DEFAULT_STAFF } from '../server/kds.js';
 
 const out = process.argv[2] || 'dist/kds-preview.html';
+const boardOut = process.argv[3] || out.replace(/[^/]+$/, 'board-preview.html');
 const db = openDb(':memory:');
 importMenu(db, JSON.parse(readFileSync('data/menu.seed.json', 'utf8')));
 const menu = getMenu(db);
@@ -36,10 +38,11 @@ const shim = `
     });
     return { id: lineId++, item_id: it.id, category: it.category, name: it.name, station: it.station, quantity, notes, modifiers: mods, done: false };
   };
+  const tillStaff = ['casey', 'bella', 'nick'];
   const add = (o, minsAgo = 0) => {
     const at = new Date(Date.now() - minsAgo * 60000).toISOString();
     const order = { id: orders.length + 1, number: orders.length + 1, status: 'new', payment_method: 'card',
-      customer_name: null, table_ref: null, notes: null, created_at: at, paid_at: at, claims: {}, ...o };
+      customer_name: null, table_ref: null, notes: null, created_at: at, paid_at: at, claims: {}, taken_by: tillStaff[orders.length % tillStaff.length], ...o };
     orders.push(order); return order;
   };
   add({ order_type: 'eat_in', table_ref: '3', lines: [line('Large Breakfast', 2, 'No beans on one'), line('Tea', 2), line('Orange Juice')] }, 14);
@@ -93,6 +96,9 @@ const shim = `
       if (body.staff_id) { o.claims[body.screen] = body.staff_id; if (o.status === 'new') o.status = 'preparing'; } else delete o.claims[body.screen];
       setTimeout(() => emit('kds.lines', clone(o))); return json(clone(o));
     }
+    if (url === '/api/board') return json(orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status) && o.order_type !== 'delivery').map(o => ({
+      id: o.id, number: o.number, name: (o.customer_name || '').split(' ')[0] || null, order_type: o.order_type,
+      state: o.status === 'ready' ? 'ready' : o.status === 'preparing' || Object.keys(o.claims).length ? 'preparing' : 'received', since: o.updated_at || o.created_at })));
     if (url === '/api/kds/orders') return json(clone(orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status))));
     if (url === '/api/kds/stats') return json({ completed: prep.length, avg_minutes: Math.round(prep.reduce((a, b) => a + b, 0) / prep.length * 10) / 10 });
     if ((m = url.match(/^\\/api\\/kds\\/orders\\/(\\d+)\\/lines$/))) {
@@ -112,11 +118,25 @@ const shim = `
   window.WebSocket = class { constructor() { listeners.add(this); setTimeout(() => this.onopen?.()); } close() {} };
 })();`;
 
-const html = readFileSync('public/kds.html', 'utf8')
-  .replace('<link rel="stylesheet" href="kds.css">', `<style>${readFileSync('public/kds.css', 'utf8')}</style>`)
-  .replace('<script type="module" src="kds.js"></script>', `<script>${shim}</script>\n<script>(() => {${readFileSync('public/kds.js', 'utf8')}})();</script>`)
-  .replace('<title>Scran Kitchen</title>', '<title>Scran Kitchen (preview)</title>')
+// Inline a page's CSS, JS and logo files, and put the fake API in front of it
+const inline = (page, extraShim = '') => readFileSync(`public/${page}.html`, 'utf8')
+  .replace(`<link rel="stylesheet" href="${page}.css">`, `<style>${readFileSync(`public/${page}.css`, 'utf8')}</style>`)
+  .replace(`<script type="module" src="${page}.js"></script>`, `<script>${shim}${extraShim}</script>\n<script>(() => {${readFileSync(`public/${page}.js`, 'utf8')}})();</script>`)
+  .replace(/<title>([^<]+)<\/title>/, '<title>$1 (preview)</title>')
   .replace(/(src|href)="brand\/([\w-]+\.png)"/g, (_, attr, f) => `${attr}="data:image/png;base64,${readFileSync('public/brand/' + f).toString('base64')}"`);
+
 mkdirSync(out.replace(/\/[^/]+$/, ''), { recursive: true });
-writeFileSync(out, html);
+writeFileSync(out, inline('kds'));
 console.log('Wrote', out);
+// On the board preview, orders also move along on their own so the board changes while you watch
+writeFileSync(boardOut, inline('board', `
+setInterval(() => {
+  window.__demoTick = (window.__demoTick || 0) + 1;
+  fetch('/api/kds/orders').then(r => r.json()).then(list => {
+    const ready = list.filter(o => o.status === 'ready');
+    if (ready.length > 3) return fetch('/api/orders/' + ready[0].id, { method: 'PATCH', body: JSON.stringify({ status: 'collected' }) });
+    const next = list.find(o => o.status !== 'ready');
+    if (next) return fetch('/api/kds/orders/' + next.id + '/lines', { method: 'POST', body: JSON.stringify({ done: true }) });
+  });
+}, 12000);`));
+console.log('Wrote', boardOut);

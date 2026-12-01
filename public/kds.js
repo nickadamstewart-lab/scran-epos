@@ -264,6 +264,7 @@ function ticketHtml(o) {
       <span class="t-time">⏱ ${e.text}</span>
       <div class="t-meta"><span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span>
         ${o.payment_method === 'unpaid' ? '<span class="unpaid">NOT PAID</span>' : ''}
+        ${person(o.taken_by) ? `<span class="taker" style="--c:${esc(person(o.taken_by).colour)}">Taken by ${esc(person(o.taken_by).name)}</span>` : ''}
 </div>
     </div>
     ${claimHtml(o)}

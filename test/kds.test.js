@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { openDb, importMenu, getMenu, createOrder, setOrderStatus } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens, setStaff, getStaff, getShift, setShift, claimOrder } from '../server/kds.js';
+import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens, setStaff, getStaff, getShift, setShift, claimOrder, boardOrders } from '../server/kds.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); initKds(db); return db; }
@@ -129,4 +129,17 @@ test('staff, shifts and claiming tickets', () => {
   assert.deepEqual(r.order.claims, { foh: 'sarah' });
   assert.deepEqual(kdsOrders(db)[0].claims, { foh: 'sarah' });
   assert.throws(() => claimOrder(db, o.id, 'kitchen', 'nobody'), /Unknown staff/);
+});
+
+test('customer board shows first names and progress only, never delivery orders', () => {
+  const db = fresh();
+  const a = twoStation(db, { customer_name: 'Alex Smith', table_ref: '4' });
+  const b = twoStation(db);
+  createOrder(db, { order_type: 'delivery', payment_method: 'cash', customer_name: 'Jo', customer_phone: '07700 900123', delivery_address: '1 High St',
+    lines: [{ item_id: item(db, 'Latte').id }] });
+  claimOrder(db, b.id, 'kitchen', getStaff(db)[0].id);
+  setLinesDone(db, a.id, null, true);
+  const board = boardOrders(db);
+  assert.deepEqual(board.map((o) => [o.number, o.name, o.state]), [[1, 'Alex', 'ready'], [2, null, 'preparing']]);
+  assert.deepEqual(Object.keys(board[0]).sort(), ['id', 'name', 'number', 'order_type', 'since', 'state']);
 });

@@ -187,10 +187,28 @@ export function prepStats(db, day = londonDay()) {
     max_minutes: mins.length ? Math.round(Math.max(...mins) * 10) / 10 : null };
 }
 
+// ---------- Customer board ----------
+/**
+ * What the customer-facing screen may show: ticket number, first name and progress only.
+ * Delivery orders are left off (those customers aren't in the shop).
+ * state: received (not started) | preparing (someone's on it) | ready (ready to collect)
+ */
+export function boardOrders(db) {
+  return kdsOrders(db).filter((o) => o.order_type !== 'delivery').map((o) => ({
+    id: o.id,
+    number: o.number,
+    name: (o.customer_name || '').trim().split(/\s+/)[0].slice(0, 16) || null,
+    order_type: o.order_type,
+    state: o.status === 'ready' ? 'ready' : o.status === 'preparing' || Object.keys(o.claims || {}).length ? 'preparing' : 'received',
+    since: o.updated_at,
+  }));
+}
+
 export function mountKds(app, db, broadcast = () => {}) {
   initKds(db);
 
   app.get('/api/kds/orders', (_req, res) => res.json(kdsOrders(db)));
+  app.get('/api/board', (_req, res) => res.json(boardOrders(db)));
   app.get('/api/kds/screens', (_req, res) => res.json(getScreens(db)));
   // { screens: [{id, name}], default: screen id, assign: { 'Category name': screen id } }
   app.put('/api/kds/screens', (req, res) => {
