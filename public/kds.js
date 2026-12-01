@@ -235,6 +235,7 @@ function render() {
     : `<div class="empty">No orders waiting${state.screen === 'all' ? '' : ' for ' + esc(screenName(state.screen))}. Nice one.</div>`;
   renderScreens();
   renderTeamBtn();
+  renderVoiceBtn();
   if (!$('#start').hidden) renderStart();
   renderRail();
   $('#recallBtn').disabled = !state.recall.length;
@@ -337,7 +338,7 @@ function renderDelivery(settings) {
   if (!shop || !('deliveries_enabled' in shop)) { b.hidden = true; return; }
   b.hidden = false;
   b.classList.toggle('off', !shop.deliveries_enabled); b.classList.toggle('confirm', pillConfirm);
-  b.textContent = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `Deliveries ${shop.deliveries_enabled ? 'on' : 'off'}`;
+  b.innerHTML = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `🛵 <span class="lbl">Deliveries </span>${shop.deliveries_enabled ? 'on' : 'off'}`;
 }
 $('#deliveryPill').onclick = async () => {
   if (!pillConfirm) { pillConfirm = true; renderDelivery(shop); setTimeout(() => { pillConfirm = false; renderDelivery(shop); }, 3000); return; }
@@ -481,6 +482,18 @@ function renderTeamBtn() {
   $('#teamBtn').hidden = state.screen === 'all';
   $('#teamBtn').innerHTML = team.length ? team.map((p) => `<span class="dot" style="--c:${esc(p.colour)}">${esc(p.name.slice(0, 1).toUpperCase())}</span>`).join('') : 'Who\'s in?';
 }
+
+// ---------- Voice on/off (one tap, in the header) ----------
+function renderVoiceBtn() {
+  const b = $('#voiceBtn');
+  b.textContent = state.speakOn ? '🔊 Voice on' : '🔇 Voice off';
+  b.classList.toggle('off', !state.speakOn);
+}
+$('#voiceBtn').onclick = () => {
+  state.speakOn = !state.speakOn;
+  if (!state.speakOn) { try { speechSynthesis.cancel(); } catch { /* no speech */ } } // stop mid-sentence too
+  save(); renderVoiceBtn();
+};
 
 // ---------- Team editor (in settings) ----------
 let staffDraft = [];
