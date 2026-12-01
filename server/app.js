@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, popularItems, customerInsight, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -152,7 +152,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
     if (status !== 'ok') return res.json({ paid: false, error_code: error_code || 'unknown', order: o });
     const amount = amount_pence == null || amount_pence === '' ? null : Number(amount_pence);
     const card = transaction_id ? await reader.cardOf?.(transaction_id).catch(() => null) : null;
-    const r = markCardPaid(db, o.id, transaction_id || client_transaction_id || 'square-app', new Date(), amount, card);
+    // Keep Square's payment id when we can look it up, so the payment can be refunded from the till later
+    const r = markCardPaid(db, o.id, card?.payment_id || transaction_id || client_transaction_id || 'square-app', new Date(), amount, card);
     broadcast(r.changed ? 'order.created' : 'order.updated', r.order);
     res.json({ paid: true, order: r.order });
   });
@@ -196,6 +197,38 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
 
   // Most ordered items, for the till's Popular tab
   app.get('/api/popular', (req, res) => res.json(popularItems(db, { days: Number(req.query.days) || 28, limit: req.query.limit })));
+
+  // Refund all or part of an order. Card money goes back to the card through Square when we have the
+  // payment on record; otherwise staff refund it on the card machine / in the Square app and we record it.
+  app.post('/api/orders/:id/refunds', async (req, res) => {
+    const body = req.body || {};
+    if (body.by != null && !getStaff(db).some((p) => p.id === body.by)) throw new OrderError('Unknown staff member');
+    const { order, plan } = planRefund(db, Number(req.params.id), body);
+    const done = [];
+    for (const step of plan) {
+      const p = step.payment;
+      const viaSquare = p.method === 'card' && reader.refund && p.card_payment_id && !/^(card-|square-app$)/.test(p.card_payment_id);
+      if (!viaSquare) { done.push({ ...step, how: p.method === 'cash' ? 'cash' : 'card_machine' }); continue; }
+      try {
+        const r = await reader.refund(p.card_payment_id, step.amount_pence, body.reason);
+        done.push({ ...step, how: 'square', square_refund_id: r.id, square_status: r.status });
+      } catch (err) {
+        // Keep any refunds that already went through, and say what failed
+        if (done.length) {
+          const saved = recordRefunds(db, order.id, done, body);
+          broadcast('order.updated', saved);
+          throw new OrderError(`Refunded ${(done.reduce((t, d) => t + d.amount_pence, 0) / 100).toFixed(2)}, then Square failed: ${err.message}`);
+        }
+        throw err;
+      }
+    }
+    const saved = recordRefunds(db, order.id, done, body);
+    broadcast('order.updated', saved);
+    res.json(saved);
+  });
+
+  // Payments and refunds for a day, for the Transactions tab
+  app.get('/api/transactions', (req, res) => res.json(listTransactions(db, { day: req.query.day || londonDay(), q: req.query.q })));
 
   // After payment: first visit or returning, last visit, their usual
   app.get('/api/orders/:id/customer', (req, res) => {

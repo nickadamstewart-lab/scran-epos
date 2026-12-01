@@ -17,7 +17,7 @@
       <button class="ghost delivery-toggle" id="deliveryToggle" title="Switch deliveries on or off">Delivery: <b>On</b></button>
       <button class="ghost" id="soldOutBtn" title="Tap items to mark them sold out or back in stock">Sold out mode</button>
       <a class="ghost kitchen-link" href="/kds.html" target="_blank" rel="noopener">Kitchen</a>
-      <button class="ghost" id="ordersBtn">Today's orders <span class="badge" id="openCount">0</span></button>
+      <button class="ghost" id="ordersBtn">Orders <span class="badge" id="openCount">0</span></button>
       <span class="conn" id="conn" title="Live connection"></span>
       <span class="clock" id="clock"></span>
     </div>
@@ -107,6 +107,26 @@
   <dialog id="whoDialog" class="sheet">
     <header><h2>Who's taking orders?</h2><button type="button" class="ghost" id="whoClose">Close</button></header>
     <div class="who-list" id="whoList"></div>
+  </dialog>
+
+  <!-- Refund -->
+  <dialog id="refundDialog" class="sheet wide">
+    <header><h2>Refund order <span id="refundNum"></span></h2><span class="price big" id="refundAmt">£0.00</span></header>
+    <p class="split-summary" id="refundSummary"></p>
+    <div class="split-grid">
+      <div><p class="notes">How much</p><div class="chips big" id="refundAll"></div>
+        <label class="notes">Or an amount £ <input id="refundAmount" inputmode="decimal" maxlength="7"></label></div>
+      <div><p class="notes">Or refund items</p><ul class="split-items" id="refundItems"></ul></div>
+    </div>
+    <p class="notes">Refund from</p>
+    <div class="chips" id="refundFrom"></div>
+    <p class="notes">Why?</p>
+    <div class="chips" id="refundReasons"></div>
+    <input id="refundOther" maxlength="80" placeholder="Other reason">
+    <p class="refund-plan" id="refundPlan"></p>
+    <p class="error" id="refundError" hidden></p>
+    <div class="refund-done" id="refundDone" hidden></div>
+    <footer><button type="button" class="ghost" id="refundCancel">Back</button><button type="button" class="primary danger" id="refundConfirm" disabled>Refund</button></footer>
   </dialog>
 
   <!-- Loyalty: find or add a member -->
@@ -240,10 +260,17 @@
 
   <!-- Today's orders -->
   <dialog id="ordersDialog" class="sheet wide">
-    <header><h2>Today's orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="ordersClose">Close</button></div></header>
-    <div class="order-filter" id="orderFilter">
-      <button data-f="open" class="on">Open</button><button data-f="all">All</button>
+    <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="ordersClose">Close</button></div></header>
+    <div class="orders-bar">
+      <div class="order-filter" id="orderFilter">
+        <button data-f="open" class="on">Live <span id="liveCount"></span></button><button data-f="done">Completed</button><button data-f="void">Voided</button><button data-f="all">All</button><button data-f="tx">Transactions</button>
+      </div>
+      <div class="orders-find">
+        <input id="ordersQ" type="search" maxlength="40" autocomplete="off" placeholder="Order no., name or card last 4">
+        <input id="ordersDay" type="date" aria-label="Day">
+      </div>
     </div>
+    <p class="meta" id="ordersNote" hidden></p>
     <ul class="order-list" id="orderList"></ul>
   </dialog>
 

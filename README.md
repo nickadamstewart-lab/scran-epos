@@ -122,6 +122,34 @@ The server always re-prices orders from the menu and checks option rules, so the
 - Balances are worked out from orders, so they never drift: voided orders take back their sausages, and voiding or comping an order that used the reward gives the 5 sausages back. Unpaid, pay-later and split bills still being paid don't earn sausages yet.
 - API: `GET /api/customers?q=`, `POST /api/customers`, `GET/PATCH /api/customers/:id`. Orders take `customer_id` and `use_loyalty_reward`, and return `loyalty` (balance, earned, used) and `loyalty_reward_pence`.
 
+## Orders screen and refunds
+
+The **Orders** button opens a screen with five tabs:
+- **Live**: to pay, new, preparing and ready
+- **Completed**
+- **Voided**
+- **All**
+- **Transactions**: every payment and refund, with times, card, staff and reasons
+
+It has a search box (order number, name or a card's last 4 digits) and a date picker for looking back at earlier days.
+
+An order is what was bought. A transaction is money moving: a split bill has several payments, and a refund is its own transaction.
+
+**Refund** works on any paid order, from today or an earlier day:
+- Refund everything, chosen items, or any amount.
+- Pick which payment it comes from, or let the till take it from the most recent payment first.
+- A reason is always needed.
+- **Card** money goes straight back to the card through Square's Refunds API (`POST /v2/refunds`) when the till took the payment (terminal mode, or square_app mode with `SQUARE_ACCESS_TOKEN`). Otherwise the till records it and tells staff to do it on the card machine or in the Square app.
+- **Cash** is recorded and the till tells staff how much to give back.
+- Voiding a paid order goes straight to the refund screen.
+
+Refunds take back loyalty sausages earned on the refunded money, and show on the end-of-day report.
+
+API:
+- `POST /api/orders/:id/refunds` `{ amount_pence?, payment_id?, reason, by?, line_ids? }`
+- `GET /api/transactions?day=&q=`
+- `GET /api/orders?day=`
+
 ## Who's this customer? (after payment)
 
 When an order is paid, the done screen shows a customer card. It says **First visit** or **Welcome back**, then the visit number, their last visit, visits in the last 30 days, their usual order and their total spend.

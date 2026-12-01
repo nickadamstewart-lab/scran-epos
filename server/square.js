@@ -26,8 +26,10 @@ export function createCardReader(env = process.env, fetchImpl = globalThis.fetch
       app.cardOf = async (transactionId) => {
         const { order } = await api('GET', `/v2/orders/${encodeURIComponent(transactionId)}`);
         const tender = order?.tenders?.find((t) => t.card_details?.card);
-        return tender ? cardFrom(tender.card_details.card) : null;
+        // A tender's id is the Square payment id, which refunds need
+        return tender ? cardFrom(tender.card_details.card, tender.payment_id || tender.id) : null;
       };
+      app.refund = squareRefund(api);
     }
     return app;
   }
@@ -45,7 +47,21 @@ export function createCardReader(env = process.env, fetchImpl = globalThis.fetch
 
 const baseUrl = (env) => (env.SQUARE_ENVIRONMENT === 'production' ? 'https://connect.squareup.com' : 'https://connect.squareupsandbox.com');
 // Square's card object → what we keep. fingerprint is the same every time the same card is used.
-const cardFrom = (c) => (c?.fingerprint ? { fingerprint: c.fingerprint, brand: c.card_brand ?? null, last4: c.last_4 ?? null } : null);
+const cardFrom = (c, paymentId = null) => (c?.fingerprint ? { fingerprint: c.fingerprint, brand: c.card_brand ?? null, last4: c.last_4 ?? null, payment_id: paymentId } : null);
+
+// Give money back to the card it was paid with: POST /v2/refunds. Returns { id, status } (pending or completed).
+function squareRefund(call) {
+  return async (paymentId, amountPence, reason) => {
+    const { refund } = await call('POST', '/v2/refunds', {
+      idempotency_key: randomUUID(),
+      payment_id: paymentId,
+      amount_money: { amount: amountPence, currency: 'GBP' },
+      reason: String(reason || '').slice(0, 192),
+    });
+    if (['REJECTED', 'FAILED'].includes(refund?.status)) throw Object.assign(new Error(`Square refused the refund (${refund.status.toLowerCase()})`), { status: 502 });
+    return { id: refund?.id ?? null, status: (refund?.status || 'PENDING').toLowerCase() };
+  };
+}
 
 function squareApi({ token, base, fetchImpl, version }) {
   return async function call(method, path, body) {
@@ -85,8 +101,9 @@ export function squareTerminal({ token, deviceId, base, fetchImpl, version }) {
     async cardOf(paymentId) {
       if (!paymentId) return null;
       const { payment } = await call('GET', `/v2/payments/${encodeURIComponent(paymentId)}`);
-      return cardFrom(payment?.card_details?.card);
+      return cardFrom(payment?.card_details?.card, paymentId);
     },
+    refund: squareRefund(call),
     async start(order) {
       const { checkout } = await call('POST', '/v2/terminals/checkouts', {
         idempotency_key: randomUUID(),
@@ -122,8 +139,9 @@ export function simulatedReader(delayMs) {
     mode: 'simulate',
     async cardOf(paymentId) {
       const c = [...checkouts.values()].find((x) => `simpay_${x.id.slice(4, 12)}` === paymentId);
-      return c ? c.card : null;
+      return c ? { ...c.card, payment_id: paymentId } : null;
     },
+    async refund() { return { id: `simrefund_${randomUUID().slice(0, 8)}`, status: 'completed' }; },
     async start(order) {
       const c = { id: `sim_${randomUUID()}`, startedAt: Date.now(), amount_pence: order.total_pence, cancelled: false,
         card: DEMO_CARDS[Math.floor(Math.random() * DEMO_CARDS.length)] };

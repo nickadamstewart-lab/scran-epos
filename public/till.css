@@ -235,3 +235,24 @@ input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex:
 .cust-head .card-id { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cust-card .badge { background: var(--accent); color: #fff; font-weight: 800; border-radius: 999px; padding: 4px 12px; font-size: 14px; text-transform: uppercase; letter-spacing: .5px; }
 .cust-card.back .badge { background: #2f7d4f; }
+
+/* Orders screen: tabs, day, search, transactions */
+.orders-bar { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 10px; }
+.orders-bar .order-filter { margin: 0; flex-wrap: wrap; }
+.orders-find { display: flex; gap: 8px; }
+.orders-find input { margin: 0; width: auto; }
+.orders-find input[type="search"] { width: 240px; }
+#ordersNote { margin: 0 0 10px; }
+.tx-row { display: grid; grid-template-columns: 60px 1fr auto 90px; gap: 12px; align-items: center; background: var(--panel2); border-radius: var(--radius); padding: 12px 14px; }
+.tx-row small { display: block; color: var(--muted); }
+.tx-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.tx-amt { font-weight: 800; font-size: 18px; font-variant-numeric: tabular-nums; }
+.tx-row.refund .tx-amt { color: #ff8a7a; }
+.tx-row button { padding: 10px 12px; background: var(--panel); }
+.order-card .refunded { color: #ff8a7a; }
+.order-card .refund-due { color: #ffb020; font-weight: 700; }
+/* Refund dialog */
+.refund-plan { margin: 12px 0 0; }
+.refund-done { margin-top: 12px; padding: 12px 14px; background: var(--panel2); border-left: 4px solid var(--ok); border-radius: 10px; }
+.refund-done ul { margin: 6px 0 0; padding-left: 18px; }
+.split-grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; }

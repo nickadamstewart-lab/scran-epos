@@ -128,6 +128,23 @@ CREATE TABLE IF NOT EXISTS order_payments (
 );
 CREATE INDEX IF NOT EXISTS idx_payments_order ON order_payments(order_id);
 
+-- Money given back. Each refund is against one payment; card refunds go back through Square where we can.
+CREATE TABLE IF NOT EXISTS order_refunds (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  payment_id INTEGER NOT NULL REFERENCES order_payments(id),
+  method TEXT NOT NULL,               -- cash | card
+  amount_pence INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  refunded_by TEXT,                   -- staff id
+  how TEXT NOT NULL,                  -- square (sent back to the card by Square) | cash (from the till) | card_machine (staff did it on the card machine / Square app)
+  square_refund_id TEXT,
+  square_status TEXT,
+  line_ids TEXT,                      -- JSON list of order line ids, when refunding items
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_order ON order_refunds(order_id);
+
 -- Status history: lets the KDS work out prep times later
 CREATE TABLE IF NOT EXISTS order_events (
   id INTEGER PRIMARY KEY,
@@ -177,7 +194,7 @@ export function openDb(file) {
   const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
   for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER'], ['taken_by', 'TEXT'], ['discount_kind', 'TEXT'], ['discount_value', 'INTEGER'],
     ['discount_pence', 'INTEGER NOT NULL DEFAULT 0'], ['discount_reason', 'TEXT'], ['void_reason', 'TEXT'], ['voided_by', 'TEXT'], ['voided_at', 'TEXT'],
-    ['customer_id', 'INTEGER'], ['loyalty_reward_pence', 'INTEGER NOT NULL DEFAULT 0'], ['loyalty_sausages_used', 'INTEGER NOT NULL DEFAULT 0']]) {
+    ['refunded_pence', 'INTEGER NOT NULL DEFAULT 0'], ['customer_id', 'INTEGER'], ['loyalty_reward_pence', 'INTEGER NOT NULL DEFAULT 0'], ['loyalty_sausages_used', 'INTEGER NOT NULL DEFAULT 0']]) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id)');
@@ -409,8 +426,15 @@ export function getOrder(db, id) {
   // The card fingerprint stays on the server: screens only get the brand and last 4 digits
   const payments = db.prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY id').all(id).map(({ card_fingerprint, ...p }) => ({ ...p }));
   const paid = payments.reduce((t, p) => t + p.amount_pence, 0);
+  const refunds = db.prepare('SELECT * FROM order_refunds WHERE order_id = ? ORDER BY id').all(id).map((r) => ({ ...r, line_ids: r.line_ids ? JSON.parse(r.line_ids) : null }));
+  for (const p of payments) {
+    p.refunded_pence = refunds.filter((r) => r.payment_id === p.id).reduce((t, r) => t + r.amount_pence, 0);
+    p.refundable_pence = p.amount_pence - p.refunded_pence;
+  }
   return {
     ...o,
+    refunds,
+    refundable_pence: paid - (o.refunded_pence || 0),
     loyalty: o.customer_id != null ? orderLoyalty(db, o) : null,
     paid_pence: paid,
     remaining_pence: Math.max(0, o.total_pence - paid),
@@ -559,7 +583,69 @@ export function voidOrder(db, id, { reason, by } = {}, now = new Date()) {
     .run(String(reason).trim().slice(0, 80), by ?? null, ts, ts, id);
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'cancelled', ts);
   const after = getOrder(db, id);
-  return { ...after, refund_due_pence: after.paid_pence, refund_by_method: after.payments.reduce((m, p) => ({ ...m, [p.method]: (m[p.method] || 0) + p.amount_pence }), {}) };
+  return { ...after, refund_due_pence: after.refundable_pence, refund_by_method: after.payments.reduce((m, p) => (p.refundable_pence ? { ...m, [p.method]: (m[p.method] || 0) + p.refundable_pence } : m), {}) };
+}
+
+// ---------- Refunds ----------
+
+/**
+ * Works out which payments a refund comes off. With payment_id, just that payment; otherwise the most recent
+ * payments first. Returns [{ payment, amount_pence }]. Throws if the amount is more than is left to refund.
+ */
+export function planRefund(db, id, { amount_pence, payment_id, reason } = {}) {
+  const o = getOrder(db, id);
+  if (!o) throw Object.assign(new Error('Not found'), { status: 404 });
+  if (!String(reason ?? '').trim()) throw new OrderError('Say why the money is refunded');
+  const amount = amount_pence == null ? o.refundable_pence : Number(amount_pence);
+  if (o.refundable_pence <= 0) throw new OrderError('Nothing left to refund on this order');
+  if (!Number.isInteger(amount) || amount <= 0) throw new OrderError('Enter an amount to refund');
+  const pool = payment_id != null ? o.payments.filter((p) => p.id === Number(payment_id)) : [...o.payments].reverse();
+  if (payment_id != null && !pool.length) throw new OrderError('That payment is not on this order');
+  const max = pool.reduce((t, p) => t + p.refundable_pence, 0);
+  if (amount > max) throw new OrderError(`Only ${(max / 100).toFixed(2)} can be refunded`);
+  let left = amount; const plan = [];
+  for (const p of pool) {
+    if (left <= 0) break;
+    const take = Math.min(left, p.refundable_pence);
+    if (take > 0) { plan.push({ payment: p, amount_pence: take }); left -= take; }
+  }
+  return { order: o, plan };
+}
+
+/** Saves refunds once any card refunds have gone through. done: [{ payment, amount_pence, how, square_refund_id?, square_status? }] */
+export function recordRefunds(db, id, done, { reason, by, line_ids } = {}, now = new Date()) {
+  const ts = now.toISOString();
+  return tx(db, () => {
+    const ins = db.prepare(`INSERT INTO order_refunds (order_id, payment_id, method, amount_pence, reason, refunded_by, how, square_refund_id, square_status, line_ids, at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const d of done) {
+      ins.run(id, d.payment.id, d.payment.method, d.amount_pence, String(reason).trim().slice(0, 80), by ?? null, d.how,
+        d.square_refund_id ?? null, d.square_status ?? null, line_ids?.length ? JSON.stringify(line_ids.map(Number)) : null, ts);
+    }
+    const total = done.reduce((t, d) => t + d.amount_pence, 0);
+    db.prepare('UPDATE orders SET refunded_pence = refunded_pence + ?, updated_at = ? WHERE id = ?').run(total, ts, id);
+    return getOrder(db, id);
+  });
+}
+
+/** Every payment and refund on a day (London time), newest first. Refunds are negative. */
+export function listTransactions(db, { day = londonDay(), q } = {}) {
+  const from = new Date(Date.parse(day + 'T00:00:00Z') - 86400000).toISOString();
+  const to = new Date(Date.parse(day + 'T00:00:00Z') + 2 * 86400000).toISOString();
+  const pays = db.prepare(`SELECT p.*, o.number, o.business_day, o.customer_name, o.status AS order_status FROM order_payments p JOIN orders o ON o.id = p.order_id
+    WHERE p.at >= ? AND p.at <= ?`).all(from, to);
+  const refs = db.prepare(`SELECT r.*, o.number, o.business_day, o.customer_name, o.status AS order_status, p.card_brand, p.card_last4 FROM order_refunds r
+    JOIN orders o ON o.id = r.order_id JOIN order_payments p ON p.id = r.payment_id WHERE r.at >= ? AND r.at <= ?`).all(from, to);
+  const rows = [
+    ...pays.map((p) => ({ type: 'payment', id: `p${p.id}`, order_id: p.order_id, order_number: p.number, order_day: p.business_day, customer_name: p.customer_name,
+      order_status: p.order_status, method: p.method, amount_pence: p.amount_pence, card_brand: p.card_brand, card_last4: p.card_last4, by: p.taken_by, at: p.at })),
+    ...refs.map((r) => ({ type: 'refund', id: `r${r.id}`, order_id: r.order_id, order_number: r.number, order_day: r.business_day, customer_name: r.customer_name,
+      order_status: r.order_status, method: r.method, amount_pence: -r.amount_pence, card_brand: r.card_brand, card_last4: r.card_last4, by: r.refunded_by, at: r.at,
+      reason: r.reason, how: r.how })),
+  ].filter((t) => londonDay(new Date(t.at)) === day);
+  const text = String(q ?? '').trim().toLowerCase().replace(/^#/, '');
+  const hits = text ? rows.filter((t) => String(t.order_number) === text || (t.customer_name || '').toLowerCase().includes(text) || (t.card_last4 || '') === text) : rows;
+  return hits.sort((a, b) => b.at.localeCompare(a.at));
 }
 
 // ---------- Loyalty ----------
@@ -577,8 +663,9 @@ export function normalisePhone(raw) {
 const COUNTS = `status NOT IN ('cancelled', 'pending_payment') AND payment_method != 'unpaid'`;
 
 function balance(db, customerId) {
-  const { spend, visits, earned } = db.prepare(`SELECT COALESCE(SUM(total_pence), 0) AS spend, COUNT(*) AS visits,
-    COALESCE(SUM(total_pence / CAST(? AS INTEGER)), 0) AS earned FROM orders WHERE customer_id = ? AND ${COUNTS}`).get(LOYALTY.min_spend_pence, customerId);
+  // Refunded money doesn't earn sausages
+  const { spend, visits, earned } = db.prepare(`SELECT COALESCE(SUM(total_pence - refunded_pence), 0) AS spend, COUNT(*) AS visits,
+    COALESCE(SUM((total_pence - refunded_pence) / CAST(? AS INTEGER)), 0) AS earned FROM orders WHERE customer_id = ? AND ${COUNTS}`).get(LOYALTY.min_spend_pence, customerId);
   const { used } = db.prepare(`SELECT COALESCE(SUM(loyalty_sausages_used), 0) AS used FROM orders WHERE customer_id = ? AND status != 'cancelled'`).get(customerId);
   return { spend_pence: spend, visits, sausages_earned: earned, sausages: earned - used };
 }
@@ -647,7 +734,7 @@ function orderLoyalty(db, o) {
   if (!c) return null;
   const counts = !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
   return { customer_id: c.id, name: c.name, sausages: c.sausages, reward_ready: c.reward_ready,
-    earned: counts ? Math.floor(o.total_pence / LOYALTY.min_spend_pence) : 0, used: o.loyalty_sausages_used };
+    earned: counts ? Math.floor((o.total_pence - (o.refunded_pence || 0)) / LOYALTY.min_spend_pence) : 0, used: o.loyalty_sausages_used };
 }
 
 // ---------- Who is this customer? ----------
@@ -715,8 +802,18 @@ export function dayReport(db, day = londonDay()) {
   const pays = db.prepare(`SELECT p.method, p.amount_pence, o.status FROM order_payments p JOIN orders o ON o.id = p.order_id WHERE o.business_day = ?`).all(day);
   const takings = {};
   for (const p of pays) if (p.status !== 'cancelled') takings[p.method] = (takings[p.method] || 0) + p.amount_pence;
+  // Refund still due on voided orders (paid, voided, not yet given back)
   const refunds = {};
   for (const p of pays) if (p.status === 'cancelled') refunds[p.method] = (refunds[p.method] || 0) + p.amount_pence;
+  const voidRefunded = db.prepare(`SELECT r.method, SUM(r.amount_pence) AS pence FROM order_refunds r JOIN orders o ON o.id = r.order_id
+    WHERE o.business_day = ? AND o.status = 'cancelled' GROUP BY r.method`).all(day);
+  for (const r of voidRefunded) { refunds[r.method] = (refunds[r.method] || 0) - r.pence; if (refunds[r.method] <= 0) delete refunds[r.method]; }
+  // Refunds given today (whatever day the order was), by method
+  const given = db.prepare(`SELECT method, amount_pence, at FROM order_refunds WHERE at >= ? AND at <= ?`)
+    .all(new Date(Date.parse(day + 'T00:00:00Z') - 86400000).toISOString(), new Date(Date.parse(day + 'T00:00:00Z') + 2 * 86400000).toISOString())
+    .filter((r) => londonDay(new Date(r.at)) === day);
+  const refundedToday = {};
+  for (const r of given) refundedToday[r.method] = (refundedToday[r.method] || 0) + r.amount_pence;
   const byType = {};
   for (const o of live) {
     byType[o.order_type] ??= { orders: 0, total_pence: 0 };
@@ -734,6 +831,7 @@ export function dayReport(db, day = londonDay()) {
     loyalty_rewards: { count: rewarded.length, pence: sum(rewarded, (o) => o.loyalty_reward_pence) },
     net_pence: sum(live, (o) => o.total_pence),
     takings_pence: takings, // by payment method
+    refunds: { count: given.length, pence: given.reduce((t, r) => t + r.amount_pence, 0), by_method: refundedToday },
     unpaid_pence: sum(live.filter((o) => o.payment_method === 'unpaid'), (o) => o.total_pence),
     voids: { count: voids.length, pence: sum(voids, (o) => o.total_pence), refunded_pence: refunds },
     by_type: byType,

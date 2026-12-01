@@ -11,6 +11,9 @@ const state = {
   orderType: 'takeaway',
   orders: [],
   orderFilter: 'open',
+  ordersDay: null, // null = today (live); otherwise YYYY-MM-DD
+  pastOrders: null,
+  tx: null,
   soldOutMode: false,
   cardMode: 'manual', // terminal | simulate | manual, from /api/config
   deliveriesEnabled: true,
@@ -28,6 +31,7 @@ const REASONS = {
   discount: ['Staff', 'Loyalty', 'Regular', 'Complaint', 'Manager'],
   comp: ['Complaint', 'Wrong order', 'Staff meal', 'Owner', 'Long wait'],
   void: ['Wrong order', 'Customer left', 'Mistake', 'Test order', 'Refund'],
+  refund: ['Wrong order', 'Food quality', 'Long wait', 'Changed their mind', 'Charged twice'],
 };
 try { state.takenBy = localStorage.getItem('scran.takenBy'); } catch {}
 const staffById = (id) => state.staff.find((p) => p.id === id);
@@ -555,9 +559,49 @@ const OPEN = ['new', 'preparing', 'ready'];
 const SHOWN_OPEN = ['pending_payment', ...OPEN]; // unpaid split bills stay on the list until paid
 const NEXT = { new: 'preparing', preparing: 'ready', ready: 'collected' };
 const NEXT_LABEL = { new: 'Start', preparing: 'Mark ready', ready: 'Collected' };
+const todayLondon = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+const FILTERS = { open: SHOWN_OPEN, done: ['collected'], void: ['cancelled'] };
+const cardName = (brand, last4) => `${BRAND[brand] || (brand ? esc(brand) : 'Card')}${last4 ? ' •••• ' + esc(last4) : ''}`;
+const hhmm = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+// Today comes live over the websocket; other days are fetched when picked
+const isToday = () => !state.ordersDay || state.ordersDay === todayLondon();
+const dayOrders = () => (isToday() ? state.orders : state.pastOrders || []);
+function matches(o, q) {
+  if (!q) return true;
+  q = q.toLowerCase().replace(/^#/, '');
+  return String(o.number) === q || (o.customer_name || '').toLowerCase().includes(q) || o.payments?.some((p) => p.card_last4 === q);
+}
+async function loadOrdersView() {
+  if (state.orderFilter === 'tx') {
+    state.tx = await api(`/api/transactions?day=${state.ordersDay || todayLondon()}`).catch(() => []);
+  } else if (!isToday()) {
+    state.pastOrders = await api(`/api/orders?day=${state.ordersDay}`).catch(() => []);
+  }
+  renderOrders();
+}
+function renderTransactions() {
+  const q = $('#ordersQ').value.trim().toLowerCase().replace(/^#/, '');
+  const list = (state.tx || []).filter((t) => !q || String(t.order_number) === q || (t.customer_name || '').toLowerCase().includes(q) || t.card_last4 === q);
+  const total = list.reduce((s, t) => s + t.amount_pence, 0);
+  $('#ordersNote').hidden = false;
+  $('#ordersNote').textContent = `${list.length} transactions · ${gbp(total)} net (payments less refunds)`;
+  $('#orderList').innerHTML = list.length ? list.map((t) => `
+    <li class="tx-row ${t.type}">
+      <span class="tx-time">${hhmm(t.at)}</span>
+      <span class="tx-what"><b>${t.type === 'refund' ? 'Refund' : 'Payment'}</b> · #${t.order_number}${t.order_day !== (state.ordersDay || todayLondon()) ? ` <small>(${esc(t.order_day)})</small>` : ''}${t.customer_name ? ' · ' + esc(t.customer_name) : ''}
+        <small>${t.method === 'card' ? cardName(t.card_brand, t.card_last4) : 'Cash'}${staffById(t.by) ? ' · ' + esc(staffById(t.by).name) : ''}${t.reason ? ' · ' + esc(t.reason) : ''}${t.how === 'card_machine' ? ' · done on card machine' : t.how === 'square' ? ' · back to card via Square' : ''}</small></span>
+      <span class="tx-amt">${t.amount_pence < 0 ? '−' + gbp(-t.amount_pence) : gbp(t.amount_pence)}</span>
+      ${t.type === 'payment' ? `<button data-refund-order="${t.order_id}">Refund</button>` : '<span></span>'}
+    </li>`).join('') : '<li class="meta">No payments or refunds on this day.</li>';
+}
 function renderOrders() {
   $('#openCount').textContent = state.orders.filter((o) => OPEN.includes(o.status)).length;
-  const list = state.orderFilter === 'open' ? state.orders.filter((o) => SHOWN_OPEN.includes(o.status)) : state.orders;
+  $('#liveCount').textContent = isToday() ? `(${state.orders.filter((o) => SHOWN_OPEN.includes(o.status)).length})` : '';
+  if (state.orderFilter === 'tx') return renderTransactions();
+  $('#ordersNote').hidden = isToday();
+  $('#ordersNote').textContent = isToday() ? '' : `Showing ${new Date(state.ordersDay + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}`;
+  const q = $('#ordersQ').value.trim();
+  const list = dayOrders().filter((o) => (FILTERS[state.orderFilter] || null) === null || FILTERS[state.orderFilter].includes(o.status)).filter((o) => matches(o, q));
   const from = state.orders.find((o) => o.id === state.linkFrom);
   const banner = from ? `<li class="link-banner"><span>Tap "Link here" on the order to join #${from.number} with</span><button data-linkcancel>Cancel</button></li>` : '';
   $('#orderList').innerHTML = banner + (list.length ? list.map((o) => `
@@ -575,31 +619,41 @@ function renderOrders() {
         ${o.payments && o.payments.length > 1 ? `<div class="meta">Paid ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}</div>` : ''}
         ${o.status === 'pending_payment' ? `<div class="meta">Still to pay ${gbp(o.remaining_pence ?? o.total_pence)}</div>` : ''}
         ${o.status === 'cancelled' && o.void_reason ? `<div class="meta">Void · ${esc(o.void_reason)}</div>` : ''}
+        ${o.refunded_pence ? `<div class="meta refunded">Refunded ${gbp(o.refunded_pence)} · ${o.refunds.map((r) => esc(r.reason)).filter((v, i, a) => a.indexOf(v) === i).join(', ')}</div>` : ''}
+        ${o.status === 'cancelled' && o.refundable_pence > 0 ? `<div class="meta refund-due">Refund due ${gbp(o.refundable_pence)}</div>` : ''}
         <ul>${o.lines.map((l) => `<li>${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}</li>`).join('')}</ul>
       </div>
       <div class="acts">
         ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}
         ${o.status === 'pending_payment' ? `<button data-pay-order="${o.id}">Take payment</button>` : ''}
         ${o.status === 'pending_payment' && !o.paid_pence ? `<button data-comp-order="${o.id}">Comp</button>` : ''}
-        ${o.status !== 'cancelled' ? `<button data-void-order="${o.id}">Void</button>` : ''}
+        ${o.refundable_pence > 0 ? `<button data-refund-order="${o.id}">Refund</button>` : ''}
+        ${o.status !== 'cancelled' && isToday() ? `<button data-void-order="${o.id}">Void</button>` : ''}
         ${state.linkFrom && state.linkFrom !== o.id && OPEN.includes(o.status) ? `<button data-linkto="${o.id}">Link here</button>` : ''}
-        ${!state.linkFrom && OPEN.includes(o.status) ? `<button data-linkfrom="${o.id}">Link…</button>` : ''}
+        ${!state.linkFrom && OPEN.includes(o.status) && isToday() ? `<button data-linkfrom="${o.id}">Link…</button>` : ''}
         ${!state.linkFrom && o.group_id != null ? `<button data-unlink="${o.id}">Unlink</button>` : ''}
       </div>
-    </li>`).join('') : '<li class="meta">No orders here yet.</li>');
+    </li>`).join('') : `<li class="meta">${q ? 'No orders match.' : 'No orders here.'}</li>`);
 }
-$('#ordersBtn').onclick = () => { renderOrders(); $('#ordersDialog').showModal(); };
+$('#ordersBtn').onclick = () => {
+  $('#ordersDay').value = state.ordersDay || todayLondon(); $('#ordersDay').max = todayLondon();
+  loadOrdersView(); $('#ordersDialog').showModal();
+};
+$('#ordersDay').addEventListener('change', () => { state.ordersDay = $('#ordersDay').value || null; state.linkFrom = null; loadOrdersView(); });
+$('#ordersQ').addEventListener('input', renderOrders);
 $('#ordersClose').onclick = () => { state.linkFrom = null; $('#ordersDialog').close(); };
 $('#orderFilter').addEventListener('click', (e) => {
   const b = e.target.closest('[data-f]'); if (!b) return;
   state.orderFilter = b.dataset.f;
   document.querySelectorAll('#orderFilter button').forEach((x) => x.classList.toggle('on', x === b));
-  renderOrders();
+  loadOrdersView();
 });
 $('#orderList').addEventListener('click', async (e) => {
+  const rf = e.target.closest('[data-refund-order]');
+  if (rf) { openRefund(await api(`/api/orders/${rf.dataset.refundOrder}`)); return; }
   const act = e.target.closest('[data-pay-order],[data-comp-order],[data-void-order]');
   if (act) {
-    const o = state.orders.find((x) => x.id === Number(act.dataset.payOrder || act.dataset.compOrder || act.dataset.voidOrder));
+    const o = dayOrders().find((x) => x.id === Number(act.dataset.payOrder || act.dataset.compOrder || act.dataset.voidOrder));
     if (!o) return;
     if (act.dataset.payOrder) { $('#ordersDialog').close(); openSplit(await api(`/api/orders/${o.id}`)); }
     else openReason(act.dataset.compOrder ? 'comp' : 'void', await api(`/api/orders/${o.id}`));
@@ -779,13 +833,101 @@ $('#voidConfirm').onclick = async () => {
     const o = await api(`/api/orders/${reasonCtx.order.id}/${reasonCtx.mode}`, { method: 'POST', body: JSON.stringify({ reason, by: state.takenBy || undefined }) });
     $('#voidDialog').close();
     if (reasonCtx.mode === 'comp') showDone(o);
+    // Voided a paid order: go straight to giving the money back
+    else if (o.refund_due_pence > 0) openRefund(await api(`/api/orders/${o.id}`), reason);
   } catch (err) { $('#voidError').textContent = err.message; $('#voidError').hidden = false; }
+};
+
+// ---------- Refunds ----------
+// Full, part or by item. Card money goes back to the card through Square when the till took it;
+// otherwise staff refund on the card machine. Cash comes out of the till.
+const rf = { order: null, mode: 'all', items: new Set(), from: null, reason: null, busy: false };
+function openRefund(order, reason = null) {
+  Object.assign(rf, { order, mode: 'all', items: new Set(), from: null, reason: REASONS.refund.includes(reason) ? reason : null, busy: false });
+  $('#refundOther').value = reason && !REASONS.refund.includes(reason) ? reason : '';
+  $('#refundAmount').value = ''; $('#refundError').hidden = true; $('#refundDone').hidden = true;
+  $('#refundConfirm').hidden = false; $('#refundCancel').textContent = 'Back';
+  renderRefund(); $('#refundDialog').showModal();
+}
+function refundPart() {
+  const o = rf.order;
+  const pool = rf.from ? o.payments.filter((p) => p.id === rf.from) : o.payments;
+  const max = pool.reduce((t, p) => t + p.refundable_pence, 0);
+  let want = 0;
+  if (rf.mode === 'all') want = max;
+  if (rf.mode === 'amount') want = parsePounds($('#refundAmount').value) || 0;
+  if (rf.mode === 'items') {
+    const ratio = o.subtotal_pence ? o.total_pence / o.subtotal_pence : 1; // share any discount fairly
+    want = Math.round(o.lines.filter((l) => rf.items.has(l.id)).reduce((t, l) => t + l.line_total_pence, 0) * ratio);
+  }
+  return { want, amount: Math.min(want, max), max };
+}
+// Same order as the server: most recent payment first, unless one is picked
+function refundPlan(amount) {
+  const pool = rf.from ? rf.order.payments.filter((p) => p.id === rf.from) : [...rf.order.payments].reverse();
+  let left = amount; const plan = [];
+  for (const p of pool) { const take = Math.min(left, p.refundable_pence); if (take > 0) { plan.push([p, take]); left -= take; } }
+  return plan;
+}
+const viaSquare = () => ['terminal', 'simulate', 'square_app'].includes(state.cardMode);
+function renderRefund() {
+  const o = rf.order; const { want, amount, max } = refundPart();
+  $('#refundNum').textContent = `#${o.number}`;
+  $('#refundAmt').textContent = gbp(amount);
+  $('#refundSummary').textContent = `Paid ${gbp(o.paid_pence)}${o.refunded_pence ? ` · already refunded ${gbp(o.refunded_pence)}` : ''} · ${gbp(o.refundable_pence)} can be refunded`;
+  $('#refundAll').innerHTML = `<button type="button" data-rmode="all" class="${rf.mode === 'all' ? 'on' : ''}">Everything · ${gbp(max)}</button>`;
+  const lineRefunded = new Set(o.refunds.flatMap((r) => r.line_ids || []));
+  $('#refundItems').innerHTML = o.lines.map((l) => `<li><button type="button" data-rline="${l.id}" class="${rf.items.has(l.id) ? 'on' : ''}" ${lineRefunded.has(l.id) ? 'disabled' : ''}>
+    <span>${l.quantity}× ${esc(l.name)}${lineRefunded.has(l.id) ? ' · refunded' : ''}</span><span>${gbp(l.line_total_pence)}</span></button></li>`).join('');
+  const payable = o.payments.filter((p) => p.refundable_pence > 0);
+  $('#refundFrom').innerHTML = (payable.length > 1 ? [`<button type="button" data-rfrom="" class="${rf.from == null ? 'on' : ''}">Most recent first</button>`] : [])
+    .concat(payable.map((p) => `<button type="button" data-rfrom="${p.id}" class="${rf.from === p.id || payable.length === 1 ? 'on' : ''}">${p.method === 'card' ? cardName(p.card_brand, p.card_last4) : 'Cash'} · ${gbp(p.refundable_pence)}</button>`)).join('');
+  renderChips('#refundReasons', REASONS.refund, rf.reason);
+  const why = $('#refundOther').value.trim() || rf.reason;
+  const plan = refundPlan(amount);
+  $('#refundPlan').innerHTML = !amount ? '' : 'Goes back: ' + plan.map(([p, a]) => p.method === 'cash'
+    ? `<b>${gbp(a)} cash</b> from the till`
+    : `<b>${gbp(a)}</b> to ${cardName(p.card_brand, p.card_last4)} ${viaSquare() ? 'through Square' : 'on the card machine (do it there too)'}`).join(' and ')
+    + (want > max ? ` <span class="error">· only ${gbp(max)} can come from there</span>` : '');
+  $('#refundConfirm').disabled = rf.busy || !amount || !why;
+  $('#refundConfirm').textContent = rf.busy ? 'Refunding…' : !amount ? 'Choose what to refund' : !why ? 'Reason needed' : `Refund ${gbp(amount)}`;
+}
+$('#refundAll').addEventListener('click', (e) => { if (!e.target.closest('[data-rmode]')) return; rf.mode = 'all'; rf.items.clear(); $('#refundAmount').value = ''; renderRefund(); });
+$('#refundItems').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-rline]'); if (!b) return;
+  const id = Number(b.dataset.rline); rf.items.has(id) ? rf.items.delete(id) : rf.items.add(id);
+  rf.mode = rf.items.size ? 'items' : 'all'; $('#refundAmount').value = ''; renderRefund();
+});
+$('#refundAmount').addEventListener('input', () => { rf.mode = $('#refundAmount').value ? 'amount' : 'all'; rf.items.clear(); renderRefund(); });
+$('#refundFrom').addEventListener('click', (e) => { const b = e.target.closest('[data-rfrom]'); if (!b) return; rf.from = b.dataset.rfrom ? Number(b.dataset.rfrom) : null; renderRefund(); });
+$('#refundReasons').addEventListener('click', (e) => { const b = e.target.closest('[data-reason]'); if (!b) return; rf.reason = b.dataset.reason; $('#refundOther').value = ''; renderRefund(); });
+$('#refundOther').addEventListener('input', () => { rf.reason = null; renderRefund(); });
+$('#refundCancel').onclick = () => { $('#refundDialog').close(); if ($('#ordersDialog').open) loadOrdersView(); };
+$('#refundConfirm').onclick = async () => {
+  const { amount } = refundPart();
+  rf.busy = true; renderRefund();
+  try {
+    const before = new Set(rf.order.refunds.map((r) => r.id));
+    const o = await api(`/api/orders/${rf.order.id}/refunds`, { method: 'POST', body: JSON.stringify({
+      amount_pence: amount, payment_id: rf.from ?? undefined, reason: $('#refundOther').value.trim() || rf.reason,
+      by: staffById(state.takenBy) ? state.takenBy : undefined, line_ids: rf.mode === 'items' ? [...rf.items] : undefined }) });
+    const fresh = o.refunds.filter((r) => !before.has(r.id));
+    const pay = (r) => o.payments.find((p) => p.id === r.payment_id);
+    $('#refundDone').innerHTML = '<b>Refund recorded.</b><ul>' + fresh.map((r) => `<li>${r.how === 'cash' ? `Give <b>${gbp(r.amount_pence)} cash</b> back from the till.`
+      : r.how === 'square' ? `<b>${gbp(r.amount_pence)}</b> sent back to ${cardName(pay(r)?.card_brand, pay(r)?.card_last4)} by Square${r.square_status === 'pending' ? ' (shows on their statement in a few days)' : ''}.`
+      : `Now refund <b>${gbp(r.amount_pence)}</b> on the card machine or in the Square app.`}</li>`).join('') + '</ul>';
+    $('#refundDone').hidden = false; $('#refundConfirm').hidden = true; $('#refundCancel').textContent = 'Done';
+    rf.order = o; rf.busy = false;
+    if (!isToday() && state.pastOrders) state.pastOrders = state.pastOrders.map((x) => (x.id === o.id ? o : x));
+  } catch (err) {
+    rf.busy = false; $('#refundError').textContent = err.message; $('#refundError').hidden = false; renderRefund();
+  }
 };
 
 // ---------- End of day ----------
 $('#reportBtn').onclick = async () => {
   try {
-    const r = await api('/api/reports/day');
+    const r = await api(`/api/reports/day?day=${state.ordersDay || todayLondon()}`);
     $('#reportDay').textContent = new Date(r.day + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
     const t = r.takings_pence;
     const tile = (label, value, sub = '') => `<div><small>${label}</small><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
@@ -795,6 +937,7 @@ $('#reportBtn').onclick = async () => {
       ${tile('Card taken', gbp(t.card || 0), r.voids.refunded_pence.card ? `refund due ${gbp(r.voids.refunded_pence.card)}` : '')}
       ${tile('Discounts', gbp(r.discounts.pence), `${r.discounts.count} orders`)}
       ${tile('Comps', gbp(r.comps.pence), `${r.comps.count} orders`)}
+      ${r.refunds ? tile('Refunds', gbp(r.refunds.pence), `${r.refunds.count} · cash ${gbp(r.refunds.by_method.cash || 0)} · card ${gbp(r.refunds.by_method.card || 0)}`) : ''}
       ${r.loyalty_rewards ? tile('Loyalty rewards', gbp(r.loyalty_rewards.pence), `${r.loyalty_rewards.count} orders`) : ''}
       ${tile('Voids', gbp(r.voids.pence), `${r.voids.count} orders`)}
     </div>
