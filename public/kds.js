@@ -48,19 +48,19 @@ function toast(msg) {
 }
 
 async function loadOrders() {
-  const list = await api('/api/kds/orders');
+  const list = await api('api/kds/orders');
   state.orders = new Map(list.map((o) => [o.id, o]));
   render();
 }
 async function loadMenu() {
-  const menu = await api('/api/menu');
+  const menu = await api('api/menu');
   state.categories = menu.categories.map((c) => c.name);
   state.catOfItem = new Map(menu.categories.flatMap((c) => c.items.map((i) => [i.id, c.name])));
   state.stationItems = menu.categories.flatMap((c) => c.items.map((i) => ({ station: i.station, cat: c.name })));
   render();
 }
 async function loadScreens() {
-  setConfig(await api('/api/kds/screens'));
+  setConfig(await api('api/kds/screens'));
 }
 function setConfig(config) {
   state.config = config;
@@ -68,14 +68,14 @@ function setConfig(config) {
   render();
 }
 async function loadTeam() {
-  const [staff, shift] = await Promise.all([api('/api/kds/staff'), api('/api/kds/shift')]);
+  const [staff, shift] = await Promise.all([api('api/kds/staff'), api('api/kds/shift')]);
   state.staff = staff; state.shift = shift;
   if (!$('#start').hidden) startPick = null; // pick up today's team on the morning screen
   render();
 }
 async function loadStats() {
   try {
-    const s = await api('/api/kds/stats');
+    const s = await api('api/kds/stats');
     $('#stat').textContent = s.avg_minutes == null ? '' : `Avg ${fmtMins(s.avg_minutes)} · ${s.completed} done today`;
   } catch { /* stats are a nice-to-have */ }
 }
@@ -84,7 +84,7 @@ const fmtMins = (m) => (m < 1 ? `${Math.round(m * 60)}s` : `${Math.round(m)}m`);
 // ---------- Live updates ----------
 let lastMsg = 0;
 function connect() {
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws`);
   ws.onopen = () => { $('#conn').classList.add('on'); loadOrders().catch(() => {}); loadScreens().catch(() => {}); loadTeam().catch(() => {}); loadStats(); loadSettings(); };
   ws.onclose = () => { $('#conn').classList.remove('on'); setTimeout(connect, 2000); };
   ws.onmessage = (e) => {
@@ -339,10 +339,10 @@ function tick() {
 
 // ---------- Actions ----------
 async function claim(order, staffId) {
-  upsert(await api(`/api/kds/orders/${order.id}/claim`, { method: 'POST', body: JSON.stringify({ screen: state.screen, staff_id: staffId }) }), 'kds.lines');
+  upsert(await api(`api/kds/orders/${order.id}/claim`, { method: 'POST', body: JSON.stringify({ screen: state.screen, staff_id: staffId }) }), 'kds.lines');
 }
 async function setDone(order, lineIds, done) {
-  const updated = await api(`/api/kds/orders/${order.id}/lines`, { method: 'POST', body: JSON.stringify({ line_ids: lineIds, done }) });
+  const updated = await api(`api/kds/orders/${order.id}/lines`, { method: 'POST', body: JSON.stringify({ line_ids: lineIds, done }) });
   upsert(updated, 'kds.lines');
   return updated;
 }
@@ -395,7 +395,7 @@ $('#rail').addEventListener('click', async (e) => {
     return;
   }
   state.confirmChip = null;
-  try { upsert(await api(`/api/orders/${id}`, { method: 'PATCH', body: JSON.stringify({ status: 'collected' }) }), 'order.updated'); }
+  try { upsert(await api(`api/orders/${id}`, { method: 'PATCH', body: JSON.stringify({ status: 'collected' }) }), 'order.updated'); }
   catch (err) { toast(err.message); }
 });
 
@@ -406,7 +406,7 @@ $('#stations').addEventListener('click', (e) => {
 
 // ---------- Deliveries on/off (shared with the till) ----------
 let shop = null; let pillConfirm = false;
-async function loadSettings() { try { renderDelivery(await api('/api/settings')); } catch { /* older server */ } }
+async function loadSettings() { try { renderDelivery(await api('api/settings')); } catch { /* older server */ } }
 function renderDelivery(settings) {
   shop = settings; const b = $('#deliveryPill');
   if (!shop || !('deliveries_enabled' in shop)) { b.hidden = true; return; }
@@ -417,7 +417,7 @@ function renderDelivery(settings) {
 $('#deliveryPill').onclick = async () => {
   if (!pillConfirm) { pillConfirm = true; renderDelivery(shop); setTimeout(() => { pillConfirm = false; renderDelivery(shop); }, 3000); return; }
   pillConfirm = false;
-  try { renderDelivery(await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ deliveries_enabled: !shop.deliveries_enabled }) })); }
+  try { renderDelivery(await api('api/settings', { method: 'PATCH', body: JSON.stringify({ deliveries_enabled: !shop.deliveries_enabled }) })); }
   catch (err) { toast(err.message); }
 };
 
@@ -456,13 +456,13 @@ $('#settingsClose').onclick = async () => {
   if ($('#notifyOn').checked !== notifying()) state.notifyOn = $('#notifyOn').checked; state.railOn = $('#railOn').checked;
   save(); $('#settings').close(); render();
   if (JSON.stringify(staffDraft) !== JSON.stringify(state.staff)) {
-    try { state.staff = await api('/api/kds/staff', { method: 'PUT', body: JSON.stringify(staffDraft) }); render(); }
+    try { state.staff = await api('api/kds/staff', { method: 'PUT', body: JSON.stringify(staffDraft) }); render(); }
     catch (err) { toast(err.message); }
   }
   const def = state.config.default;
   const same = (a, b) => state.categories.every((c) => (a[c] || def) === (b[c] || def));
   if (!same(draft, state.config.assign)) {
-    try { setConfig(await api('/api/kds/screens', { method: 'PUT', body: JSON.stringify({ ...state.config, assign: draft }) })); }
+    try { setConfig(await api('api/kds/screens', { method: 'PUT', body: JSON.stringify({ ...state.config, assign: draft }) })); }
     catch (err) { toast(err.message); }
   }
 };
@@ -567,7 +567,7 @@ $('#startTeam').addEventListener('click', (e) => {
 $('#startBtn').onclick = async () => {
   unlockSoundAndScreen();
   if (state.screen !== 'all' && state.staff.length && startPick) {
-    try { state.shift = await api('/api/kds/shift', { method: 'PUT', body: JSON.stringify({ screen: state.screen, staff_ids: [...startPick] }) }); }
+    try { state.shift = await api('api/kds/shift', { method: 'PUT', body: JSON.stringify({ screen: state.screen, staff_ids: [...startPick] }) }); }
     catch (err) { toast(err.message); }
   }
   $('#start').hidden = true; render();

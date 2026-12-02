@@ -1,0 +1,29 @@
+# Scran EPOS till + kitchen display. HTTPS and the /till path are handled by
+# the shared Caddy edge proxy in the scran-infra repo (handle_path /till/*
+# strips the prefix, so the app still sees plain /api, /ws ...). The app uses
+# relative URLs, so it works under any path. This just exposes port 3000 on
+# the external `web` Docker network that Caddy joins.
+
+services:
+  app:
+    container_name: scranepos-app
+    build: .
+    env_file:
+      - path: .env # SQUARE_* settings, never committed (see .env.example)
+        required: false
+    environment:
+      DB_FILE: /data/scran.db
+    volumes:
+      - scranepos_data:/data # SQLite database: orders, customers, loyalty
+    expose:
+      - "3000"
+    networks:
+      - web
+    restart: unless-stopped
+
+volumes:
+  scranepos_data:
+
+networks:
+  web:
+    external: true

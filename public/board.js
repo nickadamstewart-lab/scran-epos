@@ -7,7 +7,7 @@ const seenReady = new Set();
 let first = true;
 
 async function load() {
-  const res = await fetch('/api/board');
+  const res = await fetch('api/board');
   if (!res.ok) return;
   const list = await res.json();
   const fresh = list.filter((o) => o.state === 'ready' && !seenReady.has(o.id));
@@ -34,7 +34,7 @@ function render(newIds = new Set()) {
 let timer;
 const refresh = () => { clearTimeout(timer); timer = setTimeout(() => load().catch(() => {}), 150); };
 function connect() {
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws`);
   ws.onopen = () => { $('#conn').classList.add('on'); refresh(); };
   ws.onclose = () => { $('#conn').classList.remove('on'); setTimeout(connect, 2000); };
   ws.onmessage = (e) => { const { type } = JSON.parse(e.data); if (/^order\.|^kds\.(lines|screens)/.test(type)) refresh(); };

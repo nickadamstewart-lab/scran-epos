@@ -47,7 +47,7 @@ async function api(path, opts = {}) {
 }
 
 async function loadMenu() {
-  state.menu = await api('/api/menu');
+  state.menu = await api('api/menu');
   await loadPopular(false);
   // Open on Popular once there's enough history to be useful
   if (state.catId == null) state.catId = state.popular.length >= 4 ? 'popular' : state.menu.categories[0]?.id ?? null;
@@ -56,20 +56,20 @@ async function loadMenu() {
 }
 // Most ordered items, refreshed shortly after each new order
 async function loadPopular(render = true) {
-  try { state.popular = await api('/api/popular'); } catch { state.popular = []; }
+  try { state.popular = await api('api/popular'); } catch { state.popular = []; }
   if (render && state.catId === 'popular') renderItems();
 }
 let popularTimer;
 const refreshPopular = () => { clearTimeout(popularTimer); popularTimer = setTimeout(loadPopular, 1500); };
 
 async function loadOrders() {
-  state.orders = await api('/api/orders');
+  state.orders = await api('api/orders');
   renderOrders();
 }
 
 // ---------- Live updates (the kitchen display will listen to the same feed) ----------
 function connect() {
-  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws`);
   ws.onopen = () => { $('#conn').classList.add('on'); loadOrders(); };
   ws.onclose = () => { $('#conn').classList.remove('on'); setTimeout(connect, 2000); };
   ws.onmessage = (e) => {
@@ -116,7 +116,7 @@ $('#items').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item]'); if (!b) return;
   const item = currentCat().items.find((i) => i.id === Number(b.dataset.item));
   if (state.soldOutMode) {
-    api(`/api/items/${item.id}`, { method: 'PATCH', body: JSON.stringify({ sold_out: !item.sold_out }) })
+    api(`api/items/${item.id}`, { method: 'PATCH', body: JSON.stringify({ sold_out: !item.sold_out }) })
       .then((menu) => { state.menu = menu; renderItems(); }).catch((err) => console.error(err));
     return;
   }
@@ -128,7 +128,7 @@ $('#items').addEventListener('click', (e) => {
 
 $('#deliveryToggle').onclick = async () => {
   try {
-    const st = await api('/api/settings', { method: 'PATCH', body: JSON.stringify({ deliveries_enabled: !state.deliveriesEnabled }) });
+    const st = await api('api/settings', { method: 'PATCH', body: JSON.stringify({ deliveries_enabled: !state.deliveriesEnabled }) });
     state.deliveriesEnabled = st.deliveries_enabled; renderBasket();
   } catch (err) { console.error(err); }
 };
@@ -362,7 +362,7 @@ $('#payCancel').onclick = () => $('#payDialog').close();
 $('#payConfirm').onclick = async () => {
   $('#payConfirm').disabled = true;
   try {
-    const order = await api('/api/orders', {
+    const order = await api('api/orders', {
       method: 'POST',
       body: JSON.stringify({
         order_type: state.orderType,
@@ -414,7 +414,7 @@ function daysAgo(iso) {
 }
 const ordinal = (n) => { const sfx = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (sfx[(v - 20) % 10] || sfx[v] || sfx[0]); };
 async function showCustomer(order) {
-  const i = await api(`/api/orders/${order.id}/customer`);
+  const i = await api(`api/orders/${order.id}/customer`);
   if ($('#doneNumber').textContent !== String(order.number)) return; // moved on already
   const el = $('#doneCustomer');
   if (!i.known) {
@@ -461,7 +461,7 @@ function handOffToSquare(order, amount) {
   sessionStorage.setItem('scran.pendingOrder', `${order.id}:${amount}`);
   const data = {
     amount_money: { amount: String(amount), currency_code: 'GBP' },
-    callback_url: `${location.origin}/square-callback.html`,
+    callback_url: new URL("square-callback.html", location.href).href,
     client_id: state.squareAppId,
     version: '1.3',
     notes: `Scran order ${order.number}`,
@@ -485,7 +485,7 @@ async function startCard(order, amount = order.remaining_pence ?? order.total_pe
   cardView('Sending to the card reader…');
   if (!$('#cardDialog').open) $('#cardDialog').showModal();
   try {
-    await api(`/api/orders/${order.id}/card`, { method: 'POST', body: JSON.stringify({ amount_pence: amount }) });
+    await api(`api/orders/${order.id}/card`, { method: 'POST', body: JSON.stringify({ amount_pence: amount }) });
     pollCard();
   } catch (err) {
     cardFailed(err.message);
@@ -497,7 +497,7 @@ async function pollCard() {
     await sleep(1500);
     if (!card.order) return;
     let r;
-    try { r = await api(`/api/orders/${card.order.id}/card`); }
+    try { r = await api(`api/orders/${card.order.id}/card`); }
     catch (err) { cardFailed(err.message); return; }
     if (r.checkout.status === 'completed') { $('#cardDialog').close(); card.order = null; afterPayment(r.order); return; }
     if (r.checkout.status === 'cancelled') {
@@ -516,7 +516,7 @@ $('#cardActions').addEventListener('click', async (e) => {
   b.disabled = true;
   try {
     if (b.dataset.card === 'cancel') {
-      await api(`/api/orders/${o.id}/card/cancel`, { method: 'POST' }); // the poll loop reports the outcome
+      await api(`api/orders/${o.id}/card/cancel`, { method: 'POST' }); // the poll loop reports the outcome
     } else if (b.dataset.card === 'retry') {
       startCard(o, card.amount);
     } else if (b.dataset.card === 'cash') {
@@ -528,13 +528,13 @@ $('#cardActions').addEventListener('click', async (e) => {
       renderCardCash();
     } else if (b.dataset.card === 'cashdone') {
       const given = cardCashPence();
-      const order = await api(`/api/orders/${o.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: card.amount, cash_tendered_pence: given, taken_by: state.takenBy || undefined }) });
+      const order = await api(`api/orders/${o.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: card.amount, cash_tendered_pence: given, taken_by: state.takenBy || undefined }) });
       card.order = null; $('#cardDialog').close(); afterPayment(order);
     } else if (b.dataset.card === 'back') {
-      const order = await api(`/api/orders/${o.id}`);
+      const order = await api(`api/orders/${o.id}`);
       card.order = null; $('#cardDialog').close(); openSplit(order);
     } else if (b.dataset.card === 'void') {
-      await api(`/api/orders/${o.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'cancelled' }) });
+      await api(`api/orders/${o.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'cancelled' }) });
       card.order = null; $('#cardDialog').close();
     }
   } catch (err) {
@@ -575,9 +575,9 @@ function matches(o, q) {
 }
 async function loadOrdersView() {
   if (state.orderFilter === 'tx') {
-    state.tx = await api(`/api/transactions?day=${state.ordersDay || todayLondon()}`).catch(() => []);
+    state.tx = await api(`api/transactions?day=${state.ordersDay || todayLondon()}`).catch(() => []);
   } else if (!isToday()) {
-    state.pastOrders = await api(`/api/orders?day=${state.ordersDay}`).catch(() => []);
+    state.pastOrders = await api(`api/orders?day=${state.ordersDay}`).catch(() => []);
   }
   renderOrders();
 }
@@ -652,13 +652,13 @@ $('#orderFilter').addEventListener('click', (e) => {
 });
 $('#orderList').addEventListener('click', async (e) => {
   const rf = e.target.closest('[data-refund-order]');
-  if (rf) { openRefund(await api(`/api/orders/${rf.dataset.refundOrder}`)); return; }
+  if (rf) { openRefund(await api(`api/orders/${rf.dataset.refundOrder}`)); return; }
   const act = e.target.closest('[data-pay-order],[data-comp-order],[data-void-order]');
   if (act) {
     const o = dayOrders().find((x) => x.id === Number(act.dataset.payOrder || act.dataset.compOrder || act.dataset.voidOrder));
     if (!o) return;
-    if (act.dataset.payOrder) { $('#ordersDialog').close(); openSplit(await api(`/api/orders/${o.id}`)); }
-    else openReason(act.dataset.compOrder ? 'comp' : 'void', await api(`/api/orders/${o.id}`));
+    if (act.dataset.payOrder) { $('#ordersDialog').close(); openSplit(await api(`api/orders/${o.id}`)); }
+    else openReason(act.dataset.compOrder ? 'comp' : 'void', await api(`api/orders/${o.id}`));
     return;
   }
   const l = e.target.closest('[data-linkfrom],[data-linkto],[data-unlink],[data-linkcancel]');
@@ -667,16 +667,16 @@ $('#orderList').addEventListener('click', async (e) => {
       if (l.dataset.linkfrom) state.linkFrom = Number(l.dataset.linkfrom);
       else if (l.dataset.linkcancel != null) state.linkFrom = null;
       else if (l.dataset.linkto) {
-        await api(`/api/orders/${state.linkFrom}/link`, { method: 'POST', body: JSON.stringify({ to_order_id: Number(l.dataset.linkto) }) });
+        await api(`api/orders/${state.linkFrom}/link`, { method: 'POST', body: JSON.stringify({ to_order_id: Number(l.dataset.linkto) }) });
         state.linkFrom = null;
-      } else if (l.dataset.unlink) await api(`/api/orders/${l.dataset.unlink}/link`, { method: 'DELETE' });
+      } else if (l.dataset.unlink) await api(`api/orders/${l.dataset.unlink}/link`, { method: 'DELETE' });
     } catch (err) { l.textContent = err.message; }
     renderOrders();
     return;
   }
   const b = e.target.closest('[data-o]'); if (!b) return;
   b.disabled = true;
-  try { await api(`/api/orders/${b.dataset.o}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.s }) }); }
+  try { await api(`api/orders/${b.dataset.o}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.s }) }); }
   catch (err) { b.disabled = false; b.textContent = err.message; }
 });
 
@@ -788,7 +788,7 @@ $('#splitCashBtn').onclick = async () => {
     $('#splitCash').hidden = false; renderSplit(); return;
   }
   try {
-    const order = await api(`/api/orders/${split.order.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: part, cash_tendered_pence: parsePounds($('#splitGiven').value), taken_by: state.takenBy || undefined }) });
+    const order = await api(`api/orders/${split.order.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: part, cash_tendered_pence: parsePounds($('#splitGiven').value), taken_by: state.takenBy || undefined }) });
     splitPaid(order);
   } catch (err) { $('#splitError').textContent = err.message; $('#splitError').hidden = false; }
 };
@@ -796,7 +796,7 @@ $('#splitCardBtn').onclick = async () => {
   const part = splitPart();
   try {
     if (state.cardMode === 'manual') {
-      const order = await api(`/api/orders/${split.order.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'card', amount_pence: part, taken_by: state.takenBy || undefined }) });
+      const order = await api(`api/orders/${split.order.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'card', amount_pence: part, taken_by: state.takenBy || undefined }) });
       splitPaid(order);
     } else {
       if (split.mode === 'items') split.items.forEach((id) => split.paidLines[split.order.id].add(id));
@@ -832,11 +832,11 @@ $('#voidCancel').onclick = () => $('#voidDialog').close();
 $('#voidConfirm').onclick = async () => {
   const reason = $('#voidOther').value.trim() || reasonCtx.reason;
   try {
-    const o = await api(`/api/orders/${reasonCtx.order.id}/${reasonCtx.mode}`, { method: 'POST', body: JSON.stringify({ reason, by: state.takenBy || undefined }) });
+    const o = await api(`api/orders/${reasonCtx.order.id}/${reasonCtx.mode}`, { method: 'POST', body: JSON.stringify({ reason, by: state.takenBy || undefined }) });
     $('#voidDialog').close();
     if (reasonCtx.mode === 'comp') showDone(o);
     // Voided a paid order: go straight to giving the money back
-    else if (o.refund_due_pence > 0) openRefund(await api(`/api/orders/${o.id}`), reason);
+    else if (o.refund_due_pence > 0) openRefund(await api(`api/orders/${o.id}`), reason);
   } catch (err) { $('#voidError').textContent = err.message; $('#voidError').hidden = false; }
 };
 
@@ -910,7 +910,7 @@ $('#refundConfirm').onclick = async () => {
   rf.busy = true; renderRefund();
   try {
     const before = new Set(rf.order.refunds.map((r) => r.id));
-    const o = await api(`/api/orders/${rf.order.id}/refunds`, { method: 'POST', body: JSON.stringify({
+    const o = await api(`api/orders/${rf.order.id}/refunds`, { method: 'POST', body: JSON.stringify({
       amount_pence: amount, payment_id: rf.from ?? undefined, reason: $('#refundOther').value.trim() || rf.reason,
       by: staffById(state.takenBy) ? state.takenBy : undefined, line_ids: rf.mode === 'items' ? [...rf.items] : undefined }) });
     const fresh = o.refunds.filter((r) => !before.has(r.id));
@@ -929,7 +929,7 @@ $('#refundConfirm').onclick = async () => {
 // ---------- End of day ----------
 $('#reportBtn').onclick = async () => {
   try {
-    const r = await api(`/api/reports/day?day=${state.ordersDay || todayLondon()}`);
+    const r = await api(`api/reports/day?day=${state.ordersDay || todayLondon()}`);
     $('#reportDay').textContent = new Date(r.day + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
     const t = r.takings_pence;
     const tile = (label, value, sub = '') => `<div><small>${label}</small><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
@@ -1000,7 +1000,7 @@ $('#loyaltyQ').addEventListener('input', () => {
   renderNewMember();
   clearTimeout($('#loyaltyQ')._t);
   $('#loyaltyQ')._t = setTimeout(async () => {
-    const list = q.length >= 2 ? await api(`/api/customers?q=${encodeURIComponent(q)}`).catch(() => []) : [];
+    const list = q.length >= 2 ? await api(`api/customers?q=${encodeURIComponent(q)}`).catch(() => []) : [];
     if (mine !== loyaltySearch) return;
     $('#loyaltyResults').innerHTML = list.length ? list.map((c) => `<li><button type="button" data-member="${c.id}">
       <span><b>${esc(c.name)}</b><small>${esc(prettyPhone(c.phone))}${c.email ? ' · ' + esc(c.email) : ''}</small></span>
@@ -1021,7 +1021,7 @@ function renderNewMember() {
 ['#newName', '#newPhone', '#newEmail'].forEach((id) => $(id).addEventListener('input', renderNewMember));
 $('#loyaltyCreate').onclick = async () => {
   try {
-    const c = await api('/api/customers', { method: 'POST', body: JSON.stringify({
+    const c = await api('api/customers', { method: 'POST', body: JSON.stringify({
       name: $('#newName').value, phone: $('#newPhone').value, email: $('#newEmail').value, marketing_ok: $('#newMarketing').checked }) });
     pickMember(c);
   } catch (err) { $('#loyaltyError').textContent = err.message; $('#loyaltyError').hidden = false; }
@@ -1105,7 +1105,7 @@ $('#feAdd').onclick = () => {
 };
 $('#feSave').onclick = async () => {
   try {
-    state.tables = await api('/api/tables', { method: 'PUT', body: JSON.stringify(floor.edit) });
+    state.tables = await api('api/tables', { method: 'PUT', body: JSON.stringify(floor.edit) });
     floor.edit = null; $('#floorError').hidden = true; renderFloor();
   } catch (err) { $('#floorError').textContent = err.message; $('#floorError').hidden = false; }
 };
@@ -1115,9 +1115,9 @@ const tick = () => { $('#clock').textContent = new Date().toLocaleTimeString('en
 tick(); setInterval(tick, 10_000);
 
 renderBasket();
-api('/api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(); }).catch(() => {});
-api('/api/tables').then((t) => { state.tables = t; }).catch(() => {});
-api('/api/config').then((c) => {
+api('api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(); }).catch(() => {});
+api('api/tables').then((t) => { state.tables = t; }).catch(() => {});
+api('api/config').then((c) => {
   if (c.loyalty) state.loyalty = c.loyalty;
   state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; renderBasket();
 }).catch(() => {});
@@ -1129,7 +1129,7 @@ api('/api/config').then((c) => {
   if (!id) return;
   history.replaceState(null, '', '/');
   try {
-    const order = await api(`/api/orders/${encodeURIComponent(id)}`);
+    const order = await api(`api/orders/${encodeURIComponent(id)}`);
     if (q.get('paid')) { afterPayment(order); return; }
     if (order.status !== 'pending_payment') return;
     card.order = order; card.amount = Number(q.get('amount')) || order.remaining_pence;
