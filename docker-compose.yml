@@ -13,6 +13,10 @@ services:
         required: false
     environment:
       DB_FILE: /data/scran.db
+      # Test mode for now: pretend card payments and a TEST MODE strip on
+      # every screen. Remove both lines (and wipe the volume) to go live.
+      TEST_MODE: "1"
+      SQUARE_MODE: simulate
     volumes:
       - scranepos_data:/data # SQLite database: orders, customers, loyalty
     expose:
