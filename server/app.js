@@ -20,6 +20,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
   // Tells the till how card payments work on this install: terminal | simulate | manual
   app.get('/api/config', (_req, res) => res.json({
     card_mode: reader.mode,
+    test_mode: process.env.TEST_MODE === '1',
     loyalty: LOYALTY,
     ...(reader.mode === 'square_app' ? { square_application_id: reader.applicationId } : {}),
     ...getSettings(db),
