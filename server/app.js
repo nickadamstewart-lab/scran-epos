@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -198,6 +198,15 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
 
   // Most ordered items, for the till's Popular tab
   app.get('/api/popular', (req, res) => res.json(popularItems(db, { days: Number(req.query.days) || 28, limit: req.query.limit })));
+
+  // Front of house changes an order that's already in the kitchen; the KDS shows what changed
+  app.post('/api/orders/:id/amend', (req, res) => {
+    const body = req.body || {};
+    if (body.by != null && !getStaff(db).some((p) => p.id === body.by)) throw new OrderError('Unknown staff member');
+    const order = amendOrder(db, Number(req.params.id), body);
+    broadcast('order.updated', order);
+    res.json(order);
+  });
 
   // Refund all or part of an order. Card money goes back to the card through Square when we have the
   // payment on record; otherwise staff refund it on the card machine / in the Square app and we record it.
