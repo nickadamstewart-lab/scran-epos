@@ -218,8 +218,8 @@ payment never show).
   sit side by side with a "Same table as …" tag, so they can be cooked and served together.
 - **Kitchen → front of house notifications**: when the kitchen starts an order, front of house gets a pop-up
   ("Brendan has started Alex's kitchen items · Table 4") and a soft tone. When the kitchen finishes its part, front of
-  house gets a green "ready to collect" pop-up, a rising chime and (voice on) "Alex's kitchen items are ready to collect".
-  Ready pop-ups stay until tapped. Front of house tickets also show how the kitchen is getting on. On by default for
+  house gets a green "Scran's ready!" pop-up, a rising chime and the spoken "Scran's ready! Alex's kitchen items"
+  (this one plays even with read-aloud off, unless the chime is off too). Ready pop-ups stay until tapped. Front of house tickets also show how the kitchen is getting on. On by default for
   every screen except Kitchen; change it per unit under ⚙.
 - **Customer order board**: open `/board.html` on a TV customers can see. Two columns, Being prepared and Ready to
   collect, with ticket number and first name only (from `/api/board`, which leaves out addresses, phones and delivery
@@ -227,6 +227,12 @@ payment never show).
 - **Who took the order**: tickets show "Taken by Casey" in her colour when the till sends `taken_by` (a staff id).
 - **Just Eat orders** (`source: 'just_eat'`, keyed in on the till) carry an orange JUST EAT badge with the Just Eat
   order number, and are read aloud as "New Just Eat delivery order for …".
+- **Amended orders**: when front of house amends an order, each screen with affected items gets a red
+  "Order changed" box on the ticket (e.g. "Large Breakfast: now 2, now "No beans" · − 2 Hash Brown · + 1 Fried Egg"),
+  a pop-up, a warning tone and (voice on) "Sam's order has changed…". Added and changed items are highlighted green,
+  removed ones are struck through. A changed item loses its tick so it gets made again. Tap **Got it** to clear the box.
+- **Finished today** (✓ in the header): today's ready, collected and cancelled orders for this screen, newest first,
+  with **Bring back** for one that's still at the pass and was marked ready by mistake.
 - **Voids**: when the till voids an open order, its ticket goes and every screen that had items on it shows a red
   "STOP" pop-up with the reason, a warning tone and (voice on) "Stop. Alex's order has been cancelled".
 - **Custom items** typed in at the till go to the screen that handles most of that station's menu items.
@@ -254,6 +260,7 @@ KDS API (server/kds.js):
 | GET / PUT | `/api/kds/shift` | Today's `{screenId: [staffId]}`. PUT `{screen, staff_ids}` broadcasts `kds.shift` |
 | POST | `/api/kds/orders/:id/claim` | `{screen, staff_id}` (null to unassign). Orders carry `claims: {screenId: staffId}` |
 | GET | `/api/board` | Customer board: `[{id, number, name (first name), order_type, state: received\|preparing\|ready, since}]` |
+| GET | `/api/kds/done` | Today's ready, collected and cancelled orders with `finished_at`, newest first |
 | GET | `/api/kds/stats` | Today's `{completed, avg_minutes, max_minutes}` from order to ready |
 
 Demo without a server: `node --no-warnings scripts/build-kds-preview.js` writes `dist/kds-preview.html`.

@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { openDb, importMenu, getMenu, createOrder, setOrderStatus } from '../server/db.js';
+import { openDb, importMenu, getMenu, createOrder, setOrderStatus, getOrder } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens, setStaff, getStaff, getShift, setShift, claimOrder, boardOrders } from '../server/kds.js';
+import { initKds, kdsOrders, setLinesDone, prepStats, getScreens, setScreens, setStaff, getStaff, getShift, setShift, claimOrder, boardOrders, withDone } from '../server/kds.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); initKds(db); return db; }
@@ -160,4 +160,16 @@ test('test mode demo orders are always valid orders', async () => {
   assert.ok(runner.tick()); assert.deepEqual(events, ['order.created']);
   runner.start(15); assert.deepEqual(runner.state, { enabled: true, every_seconds: 15 });
   runner.stop(); assert.equal(runner.state.enabled, false);
+});
+
+test('an amended item loses its tick and can be ticked again', () => {
+  const db = fresh();
+  const o = twoStation(db, { customer_name: 'Bea' });
+  const [food] = o.lines;
+  setLinesDone(db, o.id, [food.id], true, new Date(Date.now() - 60000));
+  // what the till's amend records for a changed line
+  const fake = { ...withDone(db, getOrder(db, o.id)), amendments: [{ id: 1, at: new Date(Date.now() - 30000).toISOString(), changes: [{ kind: 'changed', line_id: food.id, name: food.name }] }] };
+  assert.equal(withDone(db, fake).lines[0].done, false);
+  setLinesDone(db, o.id, [food.id], true);
+  assert.equal(withDone(db, fake).lines[0].done, true);
 });

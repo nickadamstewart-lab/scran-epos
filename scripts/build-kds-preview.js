@@ -82,8 +82,24 @@ const shim = `
     if (next) { next.claims.kitchen = shift.kitchen[0] || 'brendan'; next._claimedAt = Date.now(); if (next.status === 'new') next.status = 'preparing'; emit('kds.lines', clone(next)); }
   }, 20000);
 
+  // Front of house changes an order 25 seconds in, so the "order changed" alert can be seen
+  setTimeout(() => {
+    const o = orders.find(x => x.table_ref === '7' && ['new', 'preparing'].includes(x.status)); if (!o) return;
+    const added = line('Chips', 1, 'Extra salt'); o.lines.push(added);
+    const gone = o.lines.find(l => l.name === 'Flat White'); if (gone) gone.removed_at = new Date().toISOString();
+    o.amendments = [...(o.amendments || []), { id: 1, at: new Date().toISOString(), by: 'casey', changes: [
+      { kind: 'added', line_id: added.id, name: 'Chips', quantity: 1 },
+      ...(gone ? [{ kind: 'removed', line_id: gone.id, name: 'Flat White', quantity: 1 }] : []),
+      { kind: 'note', before: null, after: 'Bring to table 7' }] }];
+    o.notes = 'Bring to table 7';
+    emit('order.updated', clone(o));
+  }, 25000);
+  // Finished orders for the Done list
+  const doneList = () => orders.filter(o => ['ready', 'collected', 'cancelled'].includes(o.status)).map(o => ({ ...clone(o), finished_at: o.updated_at || o.created_at }));
+
   const setStatus = (o, s) => { const was = o.status; o.status = s; if (s === 'ready' && was !== 'ready') prep.push((Date.now() - Date.parse(o.paid_at)) / 60000); };
   window.fetch = async (url, opts = {}) => {
+    url = String(url); if (url.startsWith('./')) url = url.slice(1); else if (!url.startsWith('/')) url = '/' + url; // pages use relative api/... paths
     const body = opts.body ? JSON.parse(opts.body) : null;
     const method = opts.method || 'GET';
     let m;
@@ -100,6 +116,7 @@ const shim = `
     if (url === '/api/board') return json(orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status) && o.order_type !== 'delivery').map(o => ({
       id: o.id, number: o.number, name: (o.customer_name || '').split(' ')[0] || null, order_type: o.order_type,
       state: o.status === 'ready' ? 'ready' : o.status === 'preparing' || Object.keys(o.claims).length ? 'preparing' : 'received', since: o.updated_at || o.created_at })));
+    if (url === '/api/kds/done') return json(doneList());
     if (url === '/api/kds/orders') return json(clone(orders.filter(o => ['new', 'preparing', 'ready'].includes(o.status))));
     if (url === '/api/kds/stats') return json({ completed: prep.length, avg_minutes: Math.round(prep.reduce((a, b) => a + b, 0) / prep.length * 10) / 10 });
     if ((m = url.match(/^\\/api\\/kds\\/orders\\/(\\d+)\\/lines$/))) {
@@ -121,8 +138,8 @@ const shim = `
 
 // Inline a page's CSS, JS and logo files, and put the fake API in front of it
 const inline = (page, extraShim = '') => readFileSync(`public/${page}.html`, 'utf8')
-  .replace(`<link rel="stylesheet" href="${page}.css">`, `<style>${readFileSync(`public/${page}.css`, 'utf8')}</style>`)
-  .replace(`<script type="module" src="${page}.js"></script>`, `<script>${shim}${extraShim}</script>\n<script>(() => {${readFileSync(`public/${page}.js`, 'utf8')}})();</script>`)
+  .replace(`<link rel="stylesheet" href="${page}.css">`, () => `<style>${readFileSync(`public/${page}.css`, 'utf8')}</style>`)
+  .replace(`<script type="module" src="${page}.js"></script>`, () => `<script>${shim}${extraShim}</script>\n<script>(() => {${readFileSync(`public/${page}.js`, 'utf8')}})();</script>`)
   .replace(/<title>([^<]+)<\/title>/, '<title>$1 (preview)</title>')
   .replace('<script src="fullscreen.js"></script>', `<script>${readFileSync('public/fullscreen.js', 'utf8')}</script>`)
   .replace('<script src="testmode.js"></script>', '')

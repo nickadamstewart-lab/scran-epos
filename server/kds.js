@@ -137,6 +137,13 @@ export function withDone(db, order) {
   if (!order) return order;
   const done = new Set(db.prepare(`SELECT d.line_id FROM kds_line_done d JOIN order_lines l ON l.id = d.line_id WHERE l.order_id = ?`)
     .all(order.id).map((r) => r.line_id));
+  // A line changed by an amendment after it was ticked needs making again
+  const changedAt = new Map();
+  for (const am of order.amendments || []) for (const c of am.changes || []) if (c.kind === 'changed' && c.line_id) changedAt.set(c.line_id, am.at);
+  for (const [lineId, at] of changedAt) {
+    const row = db.prepare('SELECT done_at FROM kds_line_done WHERE line_id = ?').get(lineId);
+    if (row && row.done_at < at) { db.prepare('DELETE FROM kds_line_done WHERE line_id = ?').run(lineId); done.delete(lineId); }
+  }
   const claims = Object.fromEntries(db.prepare('SELECT screen, staff_id FROM kds_claims WHERE order_id = ?').all(order.id).map((r) => [r.screen, r.staff_id]));
   return withCategory(db, { ...order, claims, lines: order.lines.map((l) => ({ ...l, done: done.has(l.id) })) });
 }
@@ -156,17 +163,19 @@ export function setLinesDone(db, orderId, lineIds, done, now = new Date()) {
   if (!order) return { order: null };
   if (!KDS_STATUSES.includes(order.status)) throw new OrderError('Order is not open in the kitchen');
   const own = new Set(order.lines.map((l) => l.id));
-  const ids = lineIds == null ? [...own] : lineIds.map(Number);
+  const ids = lineIds == null ? order.lines.filter((l) => !l.removed_at).map((l) => l.id) : lineIds.map(Number);
   if (ids.some((id) => !own.has(id))) throw new OrderError('Item is not on this order');
 
   const ts = now.toISOString();
-  const ins = db.prepare('INSERT OR IGNORE INTO kds_line_done (line_id, done_at) VALUES (?, ?)');
+  const ins = db.prepare('INSERT INTO kds_line_done (line_id, done_at) VALUES (?, ?) ON CONFLICT(line_id) DO UPDATE SET done_at = excluded.done_at');
   const del = db.prepare('DELETE FROM kds_line_done WHERE line_id = ?');
   for (const id of ids) done ? ins.run(id, ts) : del.run(id);
 
   const after = withDone(db, order);
-  const all = after.lines.every((l) => l.done);
-  const any = after.lines.some((l) => l.done);
+  // Items taken off the order by an amendment (removed_at) don't count
+  const live = after.lines.filter((l) => !l.removed_at);
+  const all = live.length > 0 && live.every((l) => l.done);
+  const any = live.some((l) => l.done);
   let next = order.status;
   if (all) next = 'ready';
   else if (order.status === 'ready' || (any && order.status === 'new')) next = 'preparing';
@@ -186,6 +195,16 @@ export function prepStats(db, day = londonDay()) {
   const avg = mins.length ? mins.reduce((a, b) => a + b, 0) / mins.length : null;
   return { completed: mins.length, avg_minutes: avg == null ? null : Math.round(avg * 10) / 10,
     max_minutes: mins.length ? Math.round(Math.max(...mins) * 10) / 10 : null };
+}
+
+// ---------- Completed orders ----------
+/** Today's finished orders (ready, collected or cancelled), newest first, with when they were finished. */
+export function doneOrders(db, day = londonDay()) {
+  const finished = db.prepare(`SELECT order_id, MAX(at) AS at FROM order_events WHERE status IN ('ready', 'collected', 'cancelled') GROUP BY order_id`);
+  const when = new Map(finished.all().map((r) => [r.order_id, r.at]));
+  return listOrders(db, { status: 'ready,collected,cancelled', day })
+    .map((o) => ({ ...withDone(db, o), finished_at: when.get(o.id) || o.updated_at }))
+    .sort((a, b) => b.finished_at.localeCompare(a.finished_at));
 }
 
 // ---------- Customer board ----------
@@ -210,6 +229,7 @@ export function mountKds(app, db, broadcast = () => {}) {
   mountDemo(app, db, broadcast); // test mode only: a random order every 15 seconds
 
   app.get('/api/kds/orders', (_req, res) => res.json(kdsOrders(db)));
+  app.get('/api/kds/done', (_req, res) => res.json(doneOrders(db)));
   app.get('/api/board', (_req, res) => res.json(boardOrders(db)));
   app.get('/api/kds/screens', (_req, res) => res.json(getScreens(db)));
   // { screens: [{id, name}], default: screen id, assign: { 'Category name': screen id } }

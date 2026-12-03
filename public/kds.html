@@ -23,6 +23,7 @@
       <span class="stat" id="stat" title="Average time from order to ready, today"></span>
       <button class="ghost voice-btn" id="voiceBtn" title="Read new orders aloud: tap to switch on or off"></button>
       <button class="ghost team-btn" id="teamBtn" title="Who's working today"></button>
+      <button class="ghost" id="doneBtn" title="Orders finished today">✓ <span class="lbl">Done</span></button>
       <button class="ghost" id="recallBtn" disabled title="Bring back the last order you bumped">↶ <span class="lbl">Recall</span></button>
       <button class="ghost" data-fullscreen></button>
       <button class="ghost icon" id="settingsBtn" aria-label="Settings">⚙</button>
@@ -51,6 +52,12 @@
     <button class="primary" id="startBtn">Start</button>
     <p class="muted">Starting turns on the new-order chime and read-aloud, and keeps the screen awake.</p>
   </div>
+
+  <dialog class="sheet wide" id="doneDialog">
+    <header><h2>Finished today</h2><button class="ghost" id="doneClose">Close</button></header>
+    <p class="muted" id="doneNote"></p>
+    <ul class="done-list" id="doneList"></ul>
+  </dialog>
 
   <dialog class="sheet wide" id="settings">
     <header><h2>Kitchen display settings</h2><button class="ghost" id="settingsClose">Done</button></header>
