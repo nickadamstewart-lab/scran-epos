@@ -195,3 +195,7 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 .je { padding: 2px 9px; border-radius: 999px; font-weight: 800; font-size: 12px; background: #ff8000; color: #111; }
 .notice.void { background: #4a1010; border-left-color: #ff5a5a; }
 .notice.void .tx { font-size: 18px; }
+@media (max-width: 1500px) { [data-fullscreen] .lbl { display: none; } }
+[data-fullscreen] { white-space: nowrap; }
+.stations { justify-content: safe center; }
+@media (max-width: 1366px) { .voice-btn { font-size: 0; } .voice-btn::first-letter { font-size: 18px; } }

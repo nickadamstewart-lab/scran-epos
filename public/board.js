@@ -53,7 +53,7 @@ function ding() {
 $('#start').onclick = async () => {
   try { audio = new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* silent board */ }
   try { await navigator.wakeLock?.request('screen'); } catch { /* keep the TV awake in its own settings */ }
-  try { await document.documentElement.requestFullscreen?.(); } catch { /* not allowed */ }
+  if (!document.fullscreenElement && !document.webkitFullscreenElement) window.scranFullscreen?.();
   $('#start').hidden = true;
 };
 

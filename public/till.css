@@ -271,3 +271,7 @@ input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex:
 .order-card .acts button[data-pay-order] { background: var(--accent); color: #fff; font-weight: 700; }
 
 .expiry { color: #ffb020; }
+
+/* Full screen button (public/fullscreen.js) */
+[data-fullscreen] { white-space: nowrap; }
+@media (max-width: 1500px) { [data-fullscreen] .lbl { display: none; } }

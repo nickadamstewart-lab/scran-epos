@@ -124,6 +124,9 @@ const inline = (page, extraShim = '') => readFileSync(`public/${page}.html`, 'ut
   .replace(`<link rel="stylesheet" href="${page}.css">`, `<style>${readFileSync(`public/${page}.css`, 'utf8')}</style>`)
   .replace(`<script type="module" src="${page}.js"></script>`, `<script>${shim}${extraShim}</script>\n<script>(() => {${readFileSync(`public/${page}.js`, 'utf8')}})();</script>`)
   .replace(/<title>([^<]+)<\/title>/, '<title>$1 (preview)</title>')
+  .replace('<script src="fullscreen.js"></script>', `<script>${readFileSync('public/fullscreen.js', 'utf8')}</script>`)
+  .replace('<script src="testmode.js"></script>', '')
+  .replace(/\s*<link rel="(manifest|apple-touch-icon)"[^>]*>/g, '')
   .replace(/(src|href)="brand\/([\w-]+\.png)"/g, (_, attr, f) => `${attr}="data:image/png;base64,${readFileSync('public/brand/' + f).toString('base64')}"`);
 
 mkdirSync(out.replace(/\/[^/]+$/, ''), { recursive: true });

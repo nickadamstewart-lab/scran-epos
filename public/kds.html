@@ -6,6 +6,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#151515">
   <link rel="icon" href="brand/scran-mark.png">
+  <link rel="manifest" href="kds.webmanifest">
+  <link rel="apple-touch-icon" href="brand/app-icon-180.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Kitchen">
   <title>Scran Kitchen</title>
   <link rel="stylesheet" href="kds.css">
 </head>
@@ -19,6 +24,7 @@
       <button class="ghost voice-btn" id="voiceBtn" title="Read new orders aloud: tap to switch on or off"></button>
       <button class="ghost team-btn" id="teamBtn" title="Who's working today"></button>
       <button class="ghost" id="recallBtn" disabled title="Bring back the last order you bumped">↶ <span class="lbl">Recall</span></button>
+      <button class="ghost" data-fullscreen></button>
       <button class="ghost icon" id="settingsBtn" aria-label="Settings">⚙</button>
       <span class="conn" id="conn" title="Live connection"></span>
       <span class="clock" id="clock"></span>
@@ -69,5 +75,6 @@
 
   <script type="module" src="kds.js"></script>
   <script src="testmode.js"></script>
+  <script src="fullscreen.js"></script>
 </body>
 </html>

@@ -168,6 +168,14 @@ When an order is paid, the done screen shows a customer card. It says **First vi
 
 The first tab on the till, "★ Popular", lists the most ordered items from the last 4 weeks, highest first, counted by quantity (`GET /api/popular`). Voided and unpaid orders and custom items don't count. It updates by itself after each order, and the till opens on it once at least 4 items have history.
 
+## Full screen
+
+The till, kitchen display and customer board each have a full screen button (⛶) in the header (the board goes
+full screen when you tap its start screen). It hides the browser's bars in Chrome, Edge, Android and iPad Safari 16.4+.
+For an iPad that always opens with no browser bars: in Safari tap Share → **Add to Home Screen**, then open Scran
+from the new icon. Each page has its own web app manifest (`till.webmanifest`, `kds.webmanifest`,
+`board.webmanifest`), so the till, kitchen and board can each be added as their own app.
+
 ## Kitchen display (KDS)
 
 Open `http://<till-machine-ip>:3000/kds.html` on any tablet or TV in the kitchen. It runs off the same
