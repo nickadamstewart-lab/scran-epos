@@ -15,6 +15,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(join(root, 'public')));
+  // The management site's logo, kept under /management so it never depends on other routes on scran.cafe
+  app.use('/management/brand', express.static(join(root, 'public', 'brand')));
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
 

@@ -87,6 +87,7 @@ test('the API needs a manager sign-in, and limits wrong guesses', async () => {
   const base = `http://localhost:${server.address().port}/management`;
   try {
     assert.equal((await fetch(`${base}/`)).status, 200, 'the page itself loads');
+    assert.equal((await fetch(`${base}/brand/scran-mark.png`)).status, 200, 'and its logo');
     assert.deepEqual(await (await fetch(`${base}/api/session`)).json(), { set_up: true, signed_in: false, test_mode: process.env.TEST_MODE === '1' });
     assert.equal((await fetch(`${base}/api/summary`)).status, 401);
     assert.equal((await fetch(`${base}/api/orders.csv`)).status, 401);
