@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#151515">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Scran · Management</title>
+  <link rel="icon" href="brand/scran-mark.png">
+  <link rel="apple-touch-icon" href="brand/scran-mark.png">
+  <link rel="stylesheet" href="manage.css">
+</head>
+<body>
+  <!-- Sign in -->
+  <main id="login" class="login" hidden>
+    <img class="login-mark" src="brand/scran-mark.png" alt="">
+    <img class="login-word" src="brand/scran-wordmark.png" alt="Scran">
+    <h1>Management</h1>
+    <form id="login-form">
+      <label for="password">Manager password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="error" role="alert"></p>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </main>
+
+  <!-- Dashboard -->
+  <div id="app" class="app" hidden>
+    <header class="top">
+      <div class="brand"><img src="brand/scran-mark.png" alt=""><span>Management</span><b id="test-badge" class="test" hidden>TEST DATA</b></div>
+      <button id="logout" class="link">Sign out</button>
+    </header>
+
+    <nav class="period" aria-label="Period">
+      <div class="chips" id="chips">
+        <button data-p="today">Today</button>
+        <button data-p="yesterday">Yesterday</button>
+        <button data-p="week">This week</button>
+        <button data-p="lastweek">Last week</button>
+        <button data-p="month">This month</button>
+        <button data-p="lastmonth">Last month</button>
+        <button data-p="last30">Last 30 days</button>
+        <button data-p="custom">Pick dates</button>
+      </div>
+      <div class="range-row">
+        <button id="prev" class="step" aria-label="Earlier">‹</button>
+        <div id="range-label" class="range-label"></div>
+        <button id="next" class="step" aria-label="Later">›</button>
+      </div>
+      <div id="custom" class="custom" hidden>
+        <label>From <input id="from" type="date"></label>
+        <label>To <input id="to" type="date"></label>
+      </div>
+    </nav>
+
+    <main id="view" class="view" aria-live="polite"></main>
+
+    <nav class="tabs" id="tabs" aria-label="Sections">
+      <button data-tab="overview"><span class="ic">£</span>Sales</button>
+      <button data-tab="items"><span class="ic">☕</span>Items</button>
+      <button data-tab="staff"><span class="ic">👥</span>Staff</button>
+      <button data-tab="orders"><span class="ic">🧾</span>Orders</button>
+      <button data-tab="refunds"><span class="ic">↩</span>Refunds</button>
+    </nav>
+  </div>
+
+  <dialog id="sheet" class="sheet"><div id="sheet-body"></div></dialog>
+  <div id="tip" class="tip" role="status" hidden></div>
+  <script src="manage.js"></script>
+</body>
+</html>

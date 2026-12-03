@@ -229,6 +229,31 @@ KDS API (server/kds.js):
 
 Demo without a server: `node --no-warnings scripts/build-kds-preview.js` writes `dist/kds-preview.html`.
 
+## Management site (scran.cafe/management)
+
+Sales reports for managers, built for a phone: takings by hour, day or week with a
+comparison (a day against the same day last week, a week against the week before),
+how customers paid, eat in or take away, busiest days, top items and categories,
+staff (orders taken, refunds given, bills voided), every order with its lines and
+payments, refunds and voided bills, and a CSV of the orders for a spreadsheet.
+It only reads the till's data; nothing can be changed from it.
+
+It is served by the same app at `/management/` (`public/management`,
+`server/management.js`), and needs a manager sign-in. The server keeps only a
+hash of the password, in `MANAGER_PASS_HASH` in `.env`:
+
+```bash
+npm run manager-password -- 'the new password'   # prints MANAGER_PASS_HASH=scrypt:...
+```
+
+Put that line in `.env` on the server and run `docker compose up -d`. Changing it
+signs every phone out. Without it, nobody can sign in. A sign-in lasts 30 days;
+8 wrong passwords from one address locks that address out for 15 minutes.
+
+To try it with made-up sales: `node scripts/demo-sales.js data/demo.db`, then
+`DB_FILE=data/demo.db MANAGER_PASS_HASH=... npm start` and open
+http://localhost:3000/management/.
+
 ## Not yet
 
 - Staff logins, refunds, discounts, end-of-day report, receipt printer

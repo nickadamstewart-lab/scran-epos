@@ -6,14 +6,17 @@ import { getMenu, importMenu, popularItems, customerInsight, planRefund, recordR
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
 import { mountKds, getStaff } from './kds.js';
+import { mountManagement } from './management.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 // broadcast(type, payload) pushes events to every connected screen (till now, kitchen display later)
-export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' }) {
+export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' }, options = {}) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(join(root, 'public')));
+  // The management site's logo, kept under /management so it never depends on other routes on scran.cafe
+  app.use('/management/brand', express.static(join(root, 'public', 'brand')));
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
@@ -257,6 +260,9 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
 
   // Kitchen display: per-item ticks and prep stats (server/kds.js)
   mountKds(app, db, broadcast);
+
+  // Management site: sales reports behind a manager sign-in (server/management.js)
+  mountManagement(app, db, options.management);
 
   app.use((err, _req, res, _next) => {
     if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
