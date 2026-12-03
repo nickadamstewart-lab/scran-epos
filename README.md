@@ -243,6 +243,7 @@ payment never show).
   which the till sees straight away. **Bump** ticks everything for that screen. **Recall** brings back the
   last bumped order.
 - **Ready rail** along the bottom for the pass: tap an order twice once it has gone out to mark it collected.
+- **Back to the till**: the ‹ Till button top left goes back to the till on the same iPad; the till's Kitchen button now opens the KDS in the same window instead of a new tab, so it works as a home-screen app too.
 - **Deliveries on/off** pill in the header, shared with the till's switch (tap twice to change).
 - **Read aloud**: each new order is announced after the chime, e.g. "New eat in order for Alex. 1 Bacon and
   Sausage Sandwich, White, Butter. 1 Chips, Small." (the name on the order, never the number). Options and item notes are read too. Each screen only reads out its own items. Uses the device's built-in voice; the 🔊 button in the header turns it on or off for that unit.

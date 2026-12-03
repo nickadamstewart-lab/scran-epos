@@ -229,3 +229,6 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 .notice.amend { background: #3d1010; border-left-color: #ffd27a; }
 @media (prefers-reduced-motion: reduce) { .amend { animation: none; } }
 .notice .sr { display: block; font-size: 22px; font-weight: 900; color: #7dffb0; }
+
+/* Back to the till, for an iPad that switches between till and kitchen */
+.till-link { text-decoration: none; display: inline-flex; align-items: center; gap: 4px; padding: 10px 14px; border-radius: 12px; font-weight: 700; color: var(--text); flex: none; }
