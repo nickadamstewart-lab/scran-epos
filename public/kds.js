@@ -433,9 +433,13 @@ $('#settingsBtn').onclick = () => {
   $('#soundOn').checked = state.soundOn; $('#speakOn').checked = state.speakOn; $('#notifyOn').checked = notifying() || (state.screen === 'all' && !!state.notifyOn); $('#railOn').checked = state.railOn;
   draft = { ...state.config.assign };
   staffDraft = state.staff.map((p) => ({ ...p })); renderStaff();
+  // Demo orders only exist in test mode
+  demo = null; $('#demoRow').hidden = true;
+  api('/api/demo').then((d) => { demo = d; $('#demoRow').hidden = !d.available; $('#demoOn').checked = !!d.enabled; if (d.every_seconds) $('#demoLbl').textContent = `Test mode: send a pretend order every ${d.every_seconds} seconds`; }).catch(() => {});
   renderAssign();
   $('#settings').showModal();
 };
+let demo = null; // { available, enabled, every_seconds } from /api/demo
 // Which categories go to which screen. Shared by every KDS unit, saved on the server.
 let draft = {};
 function renderAssign() {
@@ -458,6 +462,9 @@ $('#settingsClose').onclick = async () => {
   if (JSON.stringify(staffDraft) !== JSON.stringify(state.staff)) {
     try { state.staff = await api('api/kds/staff', { method: 'PUT', body: JSON.stringify(staffDraft) }); render(); }
     catch (err) { toast(err.message); }
+  }
+  if (demo?.available && $('#demoOn').checked !== demo.enabled) {
+    try { await api('/api/demo', { method: 'PUT', body: JSON.stringify({ enabled: $('#demoOn').checked }) }); } catch (err) { toast(err.message); }
   }
   const def = state.config.default;
   const same = (a, b) => state.categories.every((c) => (a[c] || def) === (b[c] || def));

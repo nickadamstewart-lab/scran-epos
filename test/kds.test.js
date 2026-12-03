@@ -143,3 +143,21 @@ test('customer board shows first names and progress only, never delivery orders'
   assert.deepEqual(board.map((o) => [o.number, o.name, o.state]), [[1, 'Alex', 'ready'], [2, 'Sam', 'preparing']]);
   assert.deepEqual(Object.keys(board[0]).sort(), ['id', 'name', 'number', 'order_type', 'since', 'state']);
 });
+
+test('test mode demo orders are always valid orders', async () => {
+  const { makeDemoOrder, createDemoRunner } = await import('../server/demo.js');
+  const db = fresh();
+  let seed = 7; const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 200; i++) {
+    const input = makeDemoOrder(db, rand);
+    const o = createOrder(db, input);
+    assert.ok(o.customer_name && o.lines.length >= 1);
+    if (o.order_type === 'delivery') assert.ok(o.delivery_address && o.customer_phone);
+  }
+  const events = [];
+  const runner = createDemoRunner(db, (type, data) => events.push(type));
+  assert.equal(runner.state.enabled, false);
+  assert.ok(runner.tick()); assert.deepEqual(events, ['order.created']);
+  runner.start(15); assert.deepEqual(runner.state, { enabled: true, every_seconds: 15 });
+  runner.stop(); assert.equal(runner.state.enabled, false);
+});

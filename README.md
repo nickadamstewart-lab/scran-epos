@@ -168,6 +168,15 @@ When an order is paid, the done screen shows a customer card. It says **First vi
 
 The first tab on the till, "★ Popular", lists the most ordered items from the last 4 weeks, highest first, counted by quantity (`GET /api/popular`). Voided and unpaid orders and custom items don't count. It updates by itself after each order, and the till opens on it once at least 4 items have history.
 
+## Test mode demo orders
+
+With `TEST_MODE=1` the server makes up a realistic order every 15 seconds (random customer name, items with
+their required options, sometimes a note, eat in at a real table, takeaway, collection or delivery, taken by a
+random team member), just like the preview, so the till, kitchen display and customer board can be tried out
+for real. It pauses while 15 demo orders are waiting, and ready demo orders clear themselves after 5 minutes.
+`DEMO_ORDERS_EVERY=30` changes the gap (seconds, `0` starts it switched off). Switch it on or off from ⚙ on
+the kitchen display, or `PUT /api/demo {enabled, every_seconds}`. It never runs outside test mode.
+
 ## Full screen
 
 The till, kitchen display and customer board each have a full screen button (⛶) in the header (the board goes

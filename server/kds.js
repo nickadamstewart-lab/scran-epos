@@ -1,5 +1,6 @@
 // Kitchen display (KDS) support: per-item "done" ticks and prep-time stats.
 // Kept separate from db.js/app.js so the till and the KDS can change independently.
+import { mountDemo } from './demo.js';
 import { getOrder, listOrders, setOrderStatus, londonDay, OrderError } from './db.js';
 
 // Orders the kitchen cares about. pending_payment, collected and cancelled never show.
@@ -206,6 +207,7 @@ export function boardOrders(db) {
 
 export function mountKds(app, db, broadcast = () => {}) {
   initKds(db);
+  mountDemo(app, db, broadcast); // test mode only: a random order every 15 seconds
 
   app.get('/api/kds/orders', (_req, res) => res.json(kdsOrders(db)));
   app.get('/api/board', (_req, res) => res.json(boardOrders(db)));
