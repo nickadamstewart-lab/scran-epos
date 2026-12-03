@@ -93,11 +93,12 @@ const shim = `
     o.refunds ||= []; o.refunded_pence = o.refunds.reduce((t, r) => t + r.amount_pence, 0);
     for (const p of o.payments) { p.refunded_pence = o.refunds.filter(r => r.payment_id === p.id).reduce((t, r) => t + r.amount_pence, 0); p.refundable_pence = p.amount_pence - p.refunded_pence; }
     withLoyalty(o); o.paid_pence = o.payments.reduce((s, p) => s + p.amount_pence, 0); o.refundable_pence = o.paid_pence - o.refunded_pence;
-    o.remaining_pence = o.status === 'pending_payment' ? Math.max(0, o.total_pence - o.paid_pence) : 0; return o;
+    o.remaining_pence = o.status === 'cancelled' || o.payment_method === 'comp' ? 0 : Math.max(0, o.total_pence - o.paid_pence); return o;
   };
   // Takes one payment (cash or card); the order goes to the kitchen once it is fully paid
   const pay = (o, method, amount, extra = {}) => {
-    if (o.status !== 'pending_payment') throw new Error('Order is not waiting for payment');
+    const topUp = ['new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
+    if (o.status !== 'pending_payment' && !topUp) throw new Error('Order is not waiting for payment');
     const amt = amount == null ? o.remaining_pence : Number(amount);
     if (!(amt > 0)) throw new Error('Enter an amount to pay');
     if (amt > o.remaining_pence) throw new Error('Only ' + (o.remaining_pence / 100).toFixed(2) + ' is left to pay');
@@ -112,6 +113,7 @@ const shim = `
       }
     }
     refresh(o);
+    if (topUp) { const ms = new Set(o.payments.map(p => p.method)); if (o.payment_method === 'unpaid' && ms.size === 1) o.payment_method = method; else if (ms.size > 1 || o.payment_method !== method) o.payment_method = 'split'; setTimeout(() => emit('order.updated', o)); return false; }
     if (o.remaining_pence > 0) { setTimeout(() => emit('order.updated', o)); return false; }
     const methods = new Set(o.payments.map(p => p.method));
     o.payment_method = o.payment_method !== 'split' && methods.size === 1 ? method : 'split';
@@ -121,7 +123,7 @@ const shim = `
     const c = checkouts.get(o.card_checkout_id);
     if (c.cancelled) return { id: c.id, status: 'cancelled', reason: 'SELLER_CANCELED' };
     const done = Date.now() - c.at >= 4000;
-    if (done && !c.paid && o.status === 'pending_payment') { c.paid = true; pay(o, 'card', c.amount, { card: c.card }); }
+    if (done && !c.paid && o.remaining_pence > 0) { c.paid = true; pay(o, 'card', c.amount, { card: c.card }); }
     return { id: c.id, status: done ? 'completed' : 'in_progress', payment_id: done ? 'demo' : null, amount_pence: c.amount };
   };
   const dayReport = () => {
@@ -144,10 +146,51 @@ const shim = `
       voids: { count: voids.length, pence: sum(voids, o => o.total_pence), refunded_pence: refunds }, by_type: byType,
       average_pence: live.length ? Math.round(sum(live, o => o.total_pence) / live.length) : 0 };
   };
+  let lid = 0;
+  const priceLine = (l) => {
+    const qty = Number(l.quantity ?? 1);
+    if (l.custom_name != null) {
+      const unit = Number(l.custom_price_pence);
+      if (!String(l.custom_name).trim() || !(unit >= 0 && unit <= 50000)) throw new Error('Custom items need a name and a price up to £500');
+      return { id: ++lid, item_id: null, name: String(l.custom_name).trim(), station: 'kitchen', quantity: qty, unit_price_pence: unit, line_total_pence: unit * qty, notes: l.notes || null, modifiers: [] };
+    }
+    const it = items.get(l.item_id);
+    const mods = it.modifier_groups.flatMap(g => g.modifiers.filter(m => (l.modifier_ids || []).includes(m.id)).map(m => ({ ...m, modifier_id: m.id, group_name: g.name })));
+    const unit = it.price_pence + mods.reduce((s, m) => s + m.price_pence, 0);
+    return { id: ++lid, item_id: it.id, name: it.name, station: it.station, quantity: qty, unit_price_pence: unit, line_total_pence: unit * qty, notes: l.notes || null, modifiers: mods };
+  };
+  const lineText = (l) => l.quantity + 'x ' + l.name + (l.modifiers && l.modifiers.length ? ', ' + l.modifiers.map(m => m.name).join(', ') : '') + (l.notes ? ' ("' + l.notes + '")' : '');
+  // Front of house changes an order in the kitchen (same rules as the server's amendOrder)
+  const amend = (o, body) => {
+    if (!['new', 'preparing', 'ready'].includes(o.status)) throw new Error('Only orders in the kitchen can be amended');
+    const at = new Date().toISOString(); const changes = [];
+    const live = o.lines.filter(l => !l.removed_at);
+    const remove = (body.remove || []).map(Number);
+    if (live.length - remove.length + (body.add || []).length < 1) throw new Error('An order needs at least one item. Void it instead.');
+    for (const id of remove) { const l = live.find(x => x.id === id); l.removed_at = at; changes.push({ kind: 'removed', line_id: id, name: l.name, quantity: l.quantity, before: lineText(l) }); }
+    let busier = false;
+    for (const c of body.change || []) {
+      const l = live.find(x => x.id === c.line_id); const before = lineText(l);
+      const n = priceLine(l.item_id == null ? { custom_name: l.name, custom_price_pence: l.unit_price_pence, quantity: c.quantity, notes: c.notes } : { item_id: l.item_id, quantity: c.quantity, modifier_ids: c.modifier_ids, notes: c.notes });
+      if (n.quantity > l.quantity || n.modifiers.length !== l.modifiers.length) busier = true;
+      Object.assign(l, { quantity: n.quantity, unit_price_pence: n.unit_price_pence, line_total_pence: n.line_total_pence, notes: n.notes, modifiers: n.modifiers });
+      if (before !== lineText(l)) changes.push({ kind: 'changed', line_id: l.id, name: l.name, quantity: l.quantity, before, after: lineText(l) });
+    }
+    for (const a of body.add || []) { const n = priceLine(a); o.lines.push(n); busier = true; changes.push({ kind: 'added', line_id: n.id, name: n.name, quantity: n.quantity, after: lineText(n) }); }
+    if (!changes.length) throw new Error('Nothing has changed');
+    const sub = o.lines.filter(l => !l.removed_at).reduce((t, l) => t + l.line_total_pence, 0);
+    const disc = o.discount_kind === 'comp' ? sub : o.discount_kind === 'percent' ? Math.round(sub * o.discount_value / 100) : o.discount_kind === 'amount' ? Math.min(o.discount_value, sub) : 0;
+    const reward = o.loyalty_reward_pence > 0 ? Math.min(500, sub - disc) : 0;
+    Object.assign(o, { subtotal_pence: sub, discount_pence: disc, loyalty_reward_pence: reward, total_pence: sub - disc - reward, status: o.status === 'ready' && busier ? 'preparing' : o.status });
+    (o.amendments ||= []).push({ id: o.amendments.length + 1, at, by: body.by || null, changes }); o.last_amended_at = at;
+    refresh(o); setTimeout(() => emit('order.updated', o));
+    return { ...o, refund_due_pence: Math.max(0, o.refundable_pence - o.total_pence) };
+  };
   window.fetch = async (url, opts = {}) => {
     try { return route(url, opts); } catch (e) { return json({ error: e.message }, 400); }
   };
   const route = (url, opts) => {
+    url = String(url).replace(/^https?:\\/\\/[^/]+/, '').replace(/^\\.?\\/?/, '/');
     const body = opts.body ? JSON.parse(opts.body) : null;
     const method = opts.method || 'GET';
     let m;
@@ -185,6 +228,7 @@ const shim = `
     }
     if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && method === 'PATCH') { items.get(Number(m[1])).sold_out = !!body.sold_out; return json(MENU); }
     if (url.startsWith('/api/reports/day')) return json(dayReport());
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/amend$/))) return json(amend(orders.find(x => x.id === Number(m[1])), body));
     if (url.startsWith('/api/transactions')) {
       const rows = [];
       for (const o of orders) {
@@ -246,17 +290,7 @@ const shim = `
     if (url === '/api/orders' && method === 'POST') {
       if (!(body.customer_name || '').trim()) return json({ error: 'Every order needs a customer name' }, 400);
       if (body.order_type === 'delivery' && !settings.deliveries_enabled) return json({ error: 'Deliveries are switched off' }, 400);
-      const lines = body.lines.map((l, i) => {
-        if (l.custom_name != null) {
-          const unit = Number(l.custom_price_pence);
-          if (!String(l.custom_name).trim() || !(unit >= 0 && unit <= 50000)) throw new Error('Custom items need a name and a price up to £500');
-          return { id: i, item_id: null, name: String(l.custom_name).trim(), station: 'kitchen', quantity: l.quantity, unit_price_pence: unit, line_total_pence: unit * l.quantity, notes: l.notes || null, modifiers: [] };
-        }
-        const it = items.get(l.item_id);
-        const mods = it.modifier_groups.flatMap(g => g.modifiers.filter(m => l.modifier_ids.includes(m.id)).map(m => ({ ...m, group_name: g.name })));
-        const unit = it.price_pence + mods.reduce((s, m) => s + m.price_pence, 0);
-        return { id: i, item_id: it.id, name: it.name, station: it.station, quantity: l.quantity, unit_price_pence: unit, line_total_pence: unit * l.quantity, notes: l.notes || null, modifiers: mods };
-      });
+      const lines = body.lines.map((l) => priceLine(l));
       const subtotal = lines.reduce((s, l) => s + l.line_total_pence, 0);
       let disc = { kind: null, value: null, pence: 0, reason: null };
       if (body.payment_method === 'comp') {

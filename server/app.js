@@ -112,8 +112,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
   app.post('/api/orders/:id/card', async (req, res) => {
     if (reader.mode === 'manual' || reader.mode === 'square_app') throw new OrderError('No card reader is connected');
     const o = pendingOrder(Number(req.params.id));
-    if (o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
-    // A split bill sends just this part to the reader
+    if (o.status === 'cancelled' || o.remaining_pence <= 0) throw new OrderError('Order is not waiting for payment');
+    // A split bill (or what an amendment added) sends just this part to the reader
     const amount = req.body?.amount_pence == null ? o.remaining_pence : Number(req.body.amount_pence);
     if (!Number.isInteger(amount) || amount <= 0 || amount > o.remaining_pence) throw new OrderError('Bad amount for the card reader');
     const checkout = await reader.start({ ...o, total_pence: amount });
@@ -135,6 +135,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' })
       const r = markCardPaid(db, o.id, checkout.payment_id, new Date(), checkout.amount_pence ?? null, card);
       order = r.order;
       if (r.changed) broadcast('order.created', order);
+      else if (o.status !== 'pending_payment' && !o.payments.some((p) => p.card_payment_id === checkout.payment_id)) broadcast('order.updated', order);
     }
     res.json({ checkout, order });
   });

@@ -4,6 +4,7 @@ const gbp = (p) => '£' + (p / 100).toFixed(2);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const state = {
+  amend: null, // { order } while front of house is changing an order that's in the kitchen
   menu: { categories: [] },
   catId: null,
   popular: [], // [{ item_id, count }] most ordered first (last 4 weeks)
@@ -193,8 +194,13 @@ $('#modForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const mods = selectedMods();
   const notes = $('#modNote').value.trim();
-  if (modCtx.editKey) state.basket = state.basket.filter((l) => l.key !== modCtx.editKey);
-  addToBasket(modCtx.item, mods, modCtx.qty, notes);
+  const old = modCtx.editKey && state.basket.find((l) => l.key === modCtx.editKey);
+  if (old) {
+    // Edit in place so an amended order keeps its original line
+    Object.assign(old, { mods, qty: modCtx.qty, notes, unit: old.item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0),
+      sig: `${old.item.id ?? 'c:' + old.item.name + ':' + old.item.price_pence}|${mods.map((m) => m.id).sort().join(',')}|${notes}` });
+    renderBasket();
+  } else addToBasket(modCtx.item, mods, modCtx.qty, notes);
   $('#modDialog').close();
 });
 
@@ -207,6 +213,7 @@ function addToBasket(item, mods, qty, notes) {
   else state.basket.push({ key: String(++lineSeq), sig, item, mods, qty, notes, unit: item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0) });
   renderBasket();
 }
+const liveLines = (o) => o.lines.filter((l) => !l.removed_at); // removed by an amendment
 const basketSubtotal = () => state.basket.reduce((s, l) => s + l.unit * l.qty, 0);
 // Same maths as the server (priceDiscount in server/db.js)
 function discountOf(sub, d = state.discount) {
@@ -229,10 +236,14 @@ function renderBasket() {
       <div class="lp">${gbp(l.unit * l.qty)}</div>
     </li>`).join('') : '<li class="empty">Tap items to start an order</li>';
   $('#total').textContent = gbp(basketTotal());
+  document.body.classList.toggle('amend-mode', !!state.amend);
+  $('#amendBar').hidden = !state.amend;
+  if (state.amend) $('#amendText').textContent = `Amending order #${state.amend.order.number}${state.amend.order.customer_name ? ' · ' + state.amend.order.customer_name : ''}`;
   $('#discRow').hidden = !state.discount || !state.basket.length;
   if (state.discount) { $('#discLabel').textContent = `Discount · ${state.discount.label} · ${state.discount.reason}`; $('#discAmt').textContent = '−' + gbp(discountOf(basketSubtotal())); }
   $('#discBtn').disabled = !state.basket.length;
   $('#payBtn').disabled = state.basket.length === 0;
+  $('#payBtn').textContent = state.amend ? 'Save changes' : 'Take payment';
   if (!state.deliveriesEnabled && state.orderType === 'delivery') state.orderType = 'takeaway';
   $('#tablePick').hidden = state.orderType !== 'eat_in';
   $('#tablePick').textContent = state.tableRef ? `Table ${state.tableRef}${busyOn(state.tableRef).length ? ' · already has orders' : ''}` : 'Choose table';
@@ -297,6 +308,7 @@ $('#whoList').addEventListener('click', (e) => {
 });
 
 $('#payBtn').onclick = () => {
+  if (state.amend) { saveAmend(); return; }
   // Every order records who took it: ask first if nobody is set on this till
   if (state.staff.length && !staffById(state.takenBy)) { whoThenPay = true; renderWho(); $('#whoDialog').showModal(); return; }
   payMethod = null;
@@ -619,15 +631,17 @@ function renderOrders() {
         ${o.discount_pence ? `<div class="meta">${o.discount_kind === 'comp' ? 'Comped' : 'Discount −' + gbp(o.discount_pence)} · ${esc(o.discount_reason || '')}</div>` : ''}
         ${o.loyalty_reward_pence ? `<div class="meta">Loyalty reward −${gbp(o.loyalty_reward_pence)}</div>` : ''}
         ${o.payments && o.payments.length > 1 ? `<div class="meta">Paid ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}</div>` : ''}
-        ${o.status === 'pending_payment' ? `<div class="meta">Still to pay ${gbp(o.remaining_pence ?? o.total_pence)}</div>` : ''}
+        ${o.remaining_pence > 0 && o.status !== 'cancelled' ? `<div class="meta refund-due">Still to pay ${gbp(o.remaining_pence)}</div>` : ''}
+        ${o.amendments?.length ? `<div class="meta amended">Amended ${o.amendments.map((a) => hhmm(a.at)).join(', ')}</div>` : ''}
         ${o.status === 'cancelled' && o.void_reason ? `<div class="meta">Void · ${esc(o.void_reason)}</div>` : ''}
         ${o.refunded_pence ? `<div class="meta refunded">Refunded ${gbp(o.refunded_pence)} · ${o.refunds.map((r) => esc(r.reason)).filter((v, i, a) => a.indexOf(v) === i).join(', ')}</div>` : ''}
         ${o.status === 'cancelled' && o.refundable_pence > 0 ? `<div class="meta refund-due">Refund due ${gbp(o.refundable_pence)}</div>` : ''}
-        <div class="items-line">${o.lines.map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}`).join(' · ')}</div>
+        <div class="items-line">${liveLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}`).join(' · ')}</div>
       </div>
       <div class="acts">
         ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}
-        ${o.status === 'pending_payment' ? `<button data-pay-order="${o.id}">Take payment</button>` : ''}
+        ${o.remaining_pence > 0 && o.status !== 'cancelled' ? `<button data-pay-order="${o.id}">Take ${o.status === 'pending_payment' ? 'payment' : gbp(o.remaining_pence)}</button>` : ''}
+        ${AMENDABLE.includes(o.status) && isToday() ? `<button data-amend-order="${o.id}">Amend</button>` : ''}
         ${o.status === 'pending_payment' && !o.paid_pence ? `<button data-comp-order="${o.id}">Comp</button>` : ''}
         ${o.refundable_pence > 0 ? `<button data-refund-order="${o.id}">Refund</button>` : ''}
         ${o.status !== 'cancelled' && isToday() ? `<button data-void-order="${o.id}">Void</button>` : ''}
@@ -651,6 +665,8 @@ $('#orderFilter').addEventListener('click', (e) => {
   loadOrdersView();
 });
 $('#orderList').addEventListener('click', async (e) => {
+  const am = e.target.closest('[data-amend-order]');
+  if (am) { startAmend(await api(`/api/orders/${am.dataset.amendOrder}`), am); return; }
   const rf = e.target.closest('[data-refund-order]');
   if (rf) { openRefund(await api(`api/orders/${rf.dataset.refundOrder}`)); return; }
   const act = e.target.closest('[data-pay-order],[data-comp-order],[data-void-order]');
@@ -725,6 +741,59 @@ $('#customAdd').onclick = () => {
   addToBasket(item, [], 1, ''); $('#customDialog').close();
 };
 
+// ---------- Amend an order in the kitchen ----------
+// Loads the order into the basket; staff change it with the normal menu and basket, then Save changes.
+// The kitchen screen shows what changed. If the bill goes up we take the extra; if down, offer a refund.
+const AMENDABLE = ['new', 'preparing', 'ready'];
+const lineSig = (modIds, qty, notes) => `${[...modIds].sort((a, b) => a - b).join(',')}|${qty}|${notes || ''}`;
+function startAmend(order, btn) {
+  if (state.basket.length && !state.amend) { if (btn) btn.textContent = 'Clear the basket first'; return; }
+  const items = new Map(state.menu.categories.flatMap((c) => c.items).map((i) => [i.id, i]));
+  state.basket = liveLines(order).map((l) => {
+    const menuItem = l.item_id != null ? items.get(l.item_id) : null;
+    const modsTotal = l.modifiers.reduce((t, m) => t + m.price_pence, 0);
+    const item = menuItem || { id: l.item_id, custom: l.item_id == null, name: l.name, price_pence: l.unit_price_pence - modsTotal, modifier_groups: [] };
+    const allMods = new Map((menuItem?.modifier_groups || []).flatMap((g) => g.modifiers).map((m) => [m.id, m]));
+    const mods = l.modifiers.map((m) => allMods.get(m.modifier_id) || { id: m.modifier_id, name: m.name, price_pence: m.price_pence });
+    return { key: String(++lineSeq), sig: `orig:${l.id}`, item, mods, qty: l.quantity, notes: l.notes || '', unit: l.unit_price_pence, origin: l.id,
+      was: lineSig(mods.map((m) => m.id), l.quantity, l.notes) };
+  });
+  state.amend = { order };
+  state.discount = null;
+  $('#ordersDialog').close();
+  renderBasket();
+}
+function cancelAmend() { state.amend = null; state.basket = []; renderBasket(); }
+async function saveAmend() {
+  const o = state.amend.order;
+  const kept = new Set(state.basket.filter((l) => l.origin).map((l) => l.origin));
+  const body = {
+    remove: liveLines(o).filter((l) => !kept.has(l.id)).map((l) => l.id),
+    change: state.basket.filter((l) => l.origin && lineSig(l.mods.map((m) => m.id), l.qty, l.notes) !== l.was)
+      .map((l) => ({ line_id: l.origin, quantity: l.qty, modifier_ids: l.mods.map((m) => m.id), notes: l.notes || null })),
+    add: state.basket.filter((l) => !l.origin).map((l) => (l.item.custom
+      ? { custom_name: l.item.name, custom_price_pence: l.item.price_pence, quantity: l.qty, notes: l.notes }
+      : { item_id: l.item.id, quantity: l.qty, modifier_ids: l.mods.map((m) => m.id), notes: l.notes })),
+    by: staffById(state.takenBy) ? state.takenBy : undefined,
+  };
+  if (!body.remove.length && !body.change.length && !body.add.length) { cancelAmend(); return; }
+  $('#payBtn').disabled = true;
+  try {
+    const saved = await api(`/api/orders/${o.id}/amend`, { method: 'POST', body: JSON.stringify(body) });
+    cancelAmend();
+    if (saved.remaining_pence > 0) openSplit(saved);
+    else if (saved.refund_due_pence > 0) openRefund(saved, 'Order amended', saved.refund_due_pence);
+    else {
+      $('#doneNumber').textContent = saved.number; $('#doneCustomer').hidden = true;
+      $('#doneDetail').textContent = `Changes sent to the kitchen · total ${gbp(saved.total_pence)}, nothing to pay or refund`;
+      $('#doneDialog').showModal();
+    }
+  } catch (err) {
+    $('#payBtn').disabled = false; $('#amendText').textContent = err.message;
+  }
+}
+$('#amendCancel').onclick = cancelAmend;
+
 // ---------- Split bill ----------
 // The order is saved first (pending_payment), then paid in parts: equally, by item, or any amount.
 const split = { order: null, mode: null, ways: null, items: new Set(), paidLines: {} };
@@ -732,6 +801,10 @@ function openSplit(order) {
   split.order = order; split.mode = null; split.ways = null; split.items = new Set();
   split.paidLines[order.id] ??= new Set();
   $('#splitAmount').value = ''; $('#splitGiven').value = ''; $('#splitCash').hidden = true; $('#splitError').hidden = true;
+  // Already in the kitchen (an amendment added items): just take what's owed
+  const topUp = order.status !== 'pending_payment';
+  $('#splitDialog').querySelector('h2').firstChild.textContent = topUp ? 'Take payment ' : 'Split bill ';
+  if (topUp) { split.mode = 'amount'; $('#splitAmount').value = (order.remaining_pence / 100).toFixed(2); }
   renderSplit();
   if (!$('#splitDialog').open) $('#splitDialog').showModal();
 }
@@ -753,7 +826,7 @@ function renderSplit() {
   $('#splitSummary').textContent = `Bill ${gbp(o.total_pence)}` + (o.payments.length ? ` · paid so far ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}` : '');
   $('#splitEqual').innerHTML = [2, 3, 4, 5, 6].map((n) => `<button type="button" data-ways="${n}" class="${split.mode === 'equal' && split.ways === n ? 'on' : ''}">${n} ways · ${gbp(Math.ceil(o.total_pence / n))}</button>`).join('');
   const paid = split.paidLines[o.id];
-  $('#splitItems').innerHTML = o.lines.map((l) => `<li><button type="button" data-line="${l.id}" class="${split.items.has(l.id) ? 'on' : ''}" ${paid.has(l.id) ? 'disabled' : ''}>
+  $('#splitItems').innerHTML = liveLines(o).map((l) => `<li><button type="button" data-line="${l.id}" class="${split.items.has(l.id) ? 'on' : ''}" ${paid.has(l.id) ? 'disabled' : ''}>
     <span>${l.quantity}× ${esc(l.name)}${paid.has(l.id) ? ' · paid' : ''}</span><span>${gbp(l.line_total_pence)}</span></button></li>`).join('');
   $('#splitPart').textContent = gbp(part);
   const given = parsePounds($('#splitGiven').value);
@@ -844,10 +917,10 @@ $('#voidConfirm').onclick = async () => {
 // Full, part or by item. Card money goes back to the card through Square when the till took it;
 // otherwise staff refund on the card machine. Cash comes out of the till.
 const rf = { order: null, mode: 'all', items: new Set(), from: null, reason: null, busy: false };
-function openRefund(order, reason = null) {
-  Object.assign(rf, { order, mode: 'all', items: new Set(), from: null, reason: REASONS.refund.includes(reason) ? reason : null, busy: false });
+function openRefund(order, reason = null, amount = null) {
+  Object.assign(rf, { order, mode: amount ? 'amount' : 'all', items: new Set(), from: null, reason: REASONS.refund.includes(reason) ? reason : null, busy: false });
   $('#refundOther').value = reason && !REASONS.refund.includes(reason) ? reason : '';
-  $('#refundAmount').value = ''; $('#refundError').hidden = true; $('#refundDone').hidden = true;
+  $('#refundAmount').value = amount ? (amount / 100).toFixed(2) : ''; $('#refundError').hidden = true; $('#refundDone').hidden = true;
   $('#refundConfirm').hidden = false; $('#refundCancel').textContent = 'Back';
   renderRefund(); $('#refundDialog').showModal();
 }
@@ -879,7 +952,7 @@ function renderRefund() {
   $('#refundSummary').textContent = `Paid ${gbp(o.paid_pence)}${o.refunded_pence ? ` · already refunded ${gbp(o.refunded_pence)}` : ''} · ${gbp(o.refundable_pence)} can be refunded`;
   $('#refundAll').innerHTML = `<button type="button" data-rmode="all" class="${rf.mode === 'all' ? 'on' : ''}">Everything · ${gbp(max)}</button>`;
   const lineRefunded = new Set(o.refunds.flatMap((r) => r.line_ids || []));
-  $('#refundItems').innerHTML = o.lines.map((l) => `<li><button type="button" data-rline="${l.id}" class="${rf.items.has(l.id) ? 'on' : ''}" ${lineRefunded.has(l.id) ? 'disabled' : ''}>
+  $('#refundItems').innerHTML = liveLines(o).map((l) => `<li><button type="button" data-rline="${l.id}" class="${rf.items.has(l.id) ? 'on' : ''}" ${lineRefunded.has(l.id) ? 'disabled' : ''}>
     <span>${l.quantity}× ${esc(l.name)}${lineRefunded.has(l.id) ? ' · refunded' : ''}</span><span>${gbp(l.line_total_pence)}</span></button></li>`).join('');
   const payable = o.payments.filter((p) => p.refundable_pence > 0);
   $('#refundFrom').innerHTML = (payable.length > 1 ? [`<button type="button" data-rfrom="" class="${rf.from == null ? 'on' : ''}">Most recent first</button>`] : [])

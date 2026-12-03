@@ -74,3 +74,27 @@ test('loyalty follows the amended total', () => {
   amendOrder(db, o.id, { change: [{ line_id: o.lines[0].id, quantity: 14 }] }); // £21 = 2
   assert.equal(getCustomer(db, c.id).sausages, 2);
 });
+
+test('over the API: amend, then pay the extra on the card reader without resending to the kitchen', async () => {
+  const { createServer } = await import('node:http');
+  const { createApp } = await import('../server/app.js');
+  const { createCardReader } = await import('../server/square.js');
+  const db = fresh();
+  const events = [];
+  const server = createServer(createApp(db, (type, data) => events.push({ type, data }), createCardReader({ SQUARE_MODE: 'simulate', SIMULATE_DELAY_MS: '0' })));
+  await new Promise((r) => server.listen(0, r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, path, body) => { const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }); return { status: res.status, body: await res.json() }; };
+  const { body: o } = await call('POST', '/api/orders', { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash', lines: [{ item_id: item(db, 'Coke').id }] });
+  events.length = 0;
+  const { body: a } = await call('POST', `/api/orders/${o.id}/amend`, { add: [{ item_id: item(db, 'Coke').id }], by: 'nobody' });
+  assert.match(a.error, /Unknown staff/);
+  const { status, body: am } = await call('POST', `/api/orders/${o.id}/amend`, { add: [{ item_id: item(db, 'Coke').id }] });
+  assert.deepEqual([status, am.remaining_pence], [200, 150]);
+  assert.deepEqual(events.map((e) => e.type), ['order.updated']);
+  await call('POST', `/api/orders/${o.id}/card`);
+  const { body: polled } = await call('GET', `/api/orders/${o.id}/card`);
+  assert.deepEqual([polled.order.status, polled.order.remaining_pence, polled.order.payments.length], ['new', 0, 2]);
+  assert.ok(!events.some((e) => e.type === 'order.created'));
+  server.close();
+});

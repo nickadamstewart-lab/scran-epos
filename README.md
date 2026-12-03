@@ -151,6 +151,18 @@ API:
 - `GET /api/transactions?day=&q=`
 - `GET /api/orders?day=`
 
+## Amending an order
+
+Front of house can change an order that's still in the kitchen (in kitchen or ready). In **Orders**, tap **Amend** on the order. Its items load into the basket, where you can remove items, change quantities, modifiers or notes, and add new items. Then press **Save changes**.
+
+- The kitchen display updates straight away and shows what changed on the ticket (`POST /api/orders/:id/amend`, broadcast as `order.updated` with an `amendments` list).
+- If the order now costs more, the till asks you to take the difference by card or cash.
+- If it costs less, the refund dialog opens with the difference filled in.
+- A ready order that has had items added goes back to "in kitchen".
+- An order needs at least one item. To cancel it completely, void it.
+
+Completed orders are under **Orders → Completed**, for any day.
+
 ## Who's this customer? (after payment)
 
 When an order is paid, the done screen shows a customer card. It says **First visit** or **Welcome back**, then the visit number, their last visit, visits in the last 30 days, their usual order and their total spend.

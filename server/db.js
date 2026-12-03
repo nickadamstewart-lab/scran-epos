@@ -628,7 +628,7 @@ export function amendOrder(db, id, input = {}, now = new Date()) {
 /** Card approved on the reader. amount defaults to whatever is left to pay. */
 export function markCardPaid(db, id, paymentId, now = new Date(), amountPence = null, card = null) {
   const o = getOrder(db, id);
-  if (o && o.status !== 'pending_payment') return { order: o, changed: false };
+  if (o && o.status !== 'pending_payment' && (o.remaining_pence <= 0 || o.payments.some((p) => p.card_payment_id === paymentId))) return { order: o, changed: false };
   const r = recordPayment(db, id, { method: 'card', amount_pence: amountPence, card_payment_id: paymentId || `card-${Date.now()}`, card }, now);
   return { order: r.order, changed: r.released };
 }
