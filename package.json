@@ -9,7 +9,8 @@
     "start": "node --no-warnings server/index.js",
     "dev": "node --no-warnings --watch server/index.js",
     "seed": "node --no-warnings server/seed.js",
-    "test": "node --no-warnings --test test/*.test.js"
+    "test": "node --no-warnings --test test/*.test.js",
+    "manager-password": "node --no-warnings scripts/manager-password.js"
   },
   "dependencies": {
     "express": "^5.1.0",
