@@ -78,6 +78,7 @@ function connect() {
     if (type === 'menu.updated') { state.menu = data; renderCats(); renderItems(); }
     if (type === 'kds.staff') { state.staff = data; renderWho(); renderOrders(); }
     if (type === 'tables.updated') { state.tables = data; if ($('#floorDialog').open && !floor.edit) renderFloor(); }
+    if (type === 'cash.updated' && $('#cashDialog').open && !Object.keys(cash.counts).length) loadCash().catch(() => {});
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; renderBasket(); }
     if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
     if (type === 'order.created' || type === 'order.updated') {
@@ -1034,6 +1035,259 @@ $('#reportBtn').onclick = async () => {
   } catch (err) { console.error(err); }
 };
 $('#reportClose').onclick = () => $('#reportDialog').close();
+
+// ---------- Cash up ----------
+// Float in the morning, paid in / out during the day, count the drawer at close, leave tomorrow's float coin by coin.
+const cash = { status: null, counts: {}, leave: null, floatCounts: null, cardMachine: '', notes: '', countingFloat: false };
+const coin = (p) => (p >= 100 ? '£' + p / 100 : p + 'p');
+const who = (id) => (id ? esc(staffById(id)?.name || id) : '');
+const totalOf = (c) => Object.entries(c || {}).reduce((t, [v, n]) => t + Number(v) * (Number(n) || 0), 0);
+function cashErr(msg) { $('#cashError').textContent = msg || ''; $('#cashError').hidden = !msg; }
+
+async function loadCash() {
+  cash.status = await api('api/cash');
+  if (!cash.leave) cash.leave = { ...cash.status.float_makeup };
+  renderCash();
+}
+
+// A grid of notes and coins: one number box each, with the value underneath
+function denomGrid(key, counts, note = () => '') {
+  return `<div class="denoms" data-grid="${key}">${cash.status.denominations.map((d) => `<label><span>${coin(d)}</span><input inputmode="numeric" data-denom="${d}" value="${counts[d] || ''}" placeholder="0"><small>${note(d) || (counts[d] ? gbp(d * counts[d]) : '')}</small></label>`).join('')}</div>`;
+}
+
+function renderCash() {
+  const st = cash.status, s = st.open;
+  const counted = totalOf(cash.counts);
+  const anyCount = Object.values(cash.counts).some((n) => Number(n) > 0);
+  const expected = s ? s.expected_cash_pence : st.carried_float_pence;
+  const variance = counted - expected;
+  const floatPence = s ? s.float_pence : st.carried_float_pence;
+  const leaveTotal = totalOf(cash.leave);
+  const short = st.denominations.filter((d) => anyCount && (cash.leave[d] || 0) > (Number(cash.counts[d]) || 0));
+  const bank = anyCount ? st.denominations.map((d) => [d, (Number(cash.counts[d]) || 0) - (cash.leave[d] || 0)]).filter(([, n]) => n > 0) : [];
+  const usual = JSON.stringify(Object.entries(cash.leave).filter(([, n]) => n)) === JSON.stringify(Object.entries(st.float_makeup).filter(([, n]) => n));
+  const row = (label, value, cls = '') => `<tr class="${cls}"><td>${label}</td><td>${value}</td></tr>`;
+  const floatLine = s && s.float_confirmed
+    ? `Started with <b>${gbp(s.float_pence)}</b>${s.opened_by ? ` · counted by ${who(s.opened_by)}` : ''} at ${hhmm(s.opened_at)}${s.float_pence !== s.float_carried_pence ? ` <span class="warn">(last cash up left ${gbp(s.float_carried_pence)})</span>` : ''}`
+    : `<b>${gbp(floatPence)}</b> left in the drawer at the last cash up. <span class="muted">Not counted yet today.</span>`;
+  const machine = cash.cardMachine === '' ? null : parsePounds(cash.cardMachine);
+  const cardNet = s ? s.card_net_pence : 0;
+  $('#cashBody').innerHTML = `
+    <section class="cash-sec">
+      <h3>1. Float</h3>
+      <p>${floatLine}</p>
+      ${cash.countingFloat ? `${denomGrid('float', cash.floatCounts, (d) => (st.carried_float_counts?.[d] ? `left ${st.carried_float_counts[d]}` : ''))}
+        <div class="cash-inline"><b>Float counted: ${gbp(totalOf(cash.floatCounts))}</b>
+        <button type="button" class="primary" id="cashFloatOk">Confirm float</button><button type="button" class="ghost" id="cashFloatCancel">Cancel</button></div>`
+        : (!s || !s.float_confirmed ? `<button type="button" class="ghost" id="cashFloatCount">Count the float</button>` : '')}
+    </section>
+    <section class="cash-sec">
+      <h3>2. Paid in and out of the drawer</h3>
+      ${s && s.movements.length ? `<table class="report-table cash-moves"><tbody>${s.movements.map((m) => `<tr><td>${hhmm(m.at)} · ${m.kind === 'paid_out' ? 'Paid out' : 'Paid in'} · ${esc(m.reason)}${m.by ? ' · ' + who(m.by) : ''}</td>
+        <td>${m.kind === 'paid_out' ? '−' : '+'}${gbp(m.amount_pence)} <button type="button" class="link" data-unmove="${m.id}" aria-label="Remove">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nothing yet. Use this for cash taken out to buy things like milk, or change put in.</p>'}
+      <div class="cash-inline">
+        <select id="cashMoveKind"><option value="paid_out">Paid out</option><option value="paid_in">Paid in</option></select>
+        <label>£ <input id="cashMoveAmt" inputmode="decimal" placeholder="0.00" size="6"></label>
+        <input id="cashMoveWhy" placeholder="What for, e.g. milk" maxlength="80">
+        <button type="button" class="ghost" id="cashMoveAdd">Add</button>
+      </div>
+    </section>
+    <section class="cash-sec">
+      <h3>3. What should be in the drawer</h3>
+      <table class="report-table"><tbody>
+        ${row('Float', gbp(floatPence))}
+        ${row(`Cash sales${s ? ` · ${s.cash_sales.count}` : ''}`, '+' + gbp(s ? s.cash_sales.pence : 0))}
+        ${row('Cash refunds', '−' + gbp(s ? s.cash_refunds.pence : 0))}
+        ${row('Paid in', '+' + gbp(s ? s.paid_in_pence : 0))}
+        ${row('Paid out', '−' + gbp(s ? s.paid_out_pence : 0))}
+        ${row('<b>Expected</b>', `<b id="cashExpected">${gbp(expected)}</b>`, 'total')}
+      </tbody></table>
+    </section>
+    <section class="cash-sec">
+      <h3>4. Count the drawer</h3>
+      ${denomGrid('count', cash.counts)}
+      <div class="cash-result">
+        <div><small>Counted</small><b>${gbp(counted)}</b></div>
+        <div><small>Expected</small><b>${gbp(expected)}</b></div>
+        <div class="${!anyCount ? '' : variance === 0 ? 'ok' : variance > 0 ? 'over' : 'short'}"><small>${!anyCount ? 'Over / short' : variance === 0 ? 'Spot on' : variance > 0 ? 'Over' : 'Short'}</small><b>${anyCount ? gbp(Math.abs(variance)) : '–'}</b></div>
+      </div>
+    </section>
+    <section class="cash-sec">
+      <h3>5. Cards</h3>
+      <table class="report-table"><tbody>
+        ${row(`Card sales${s ? ` · ${s.card_sales.count}` : ''}`, gbp(s ? s.card_sales.pence : 0))}
+        ${row('Card refunds', '−' + gbp(s ? s.card_refunds.pence : 0))}
+        ${row('<b>Card total</b>', `<b>${gbp(cardNet)}</b>`, 'total')}
+      </tbody></table>
+      <div class="cash-inline"><label>Card machine's end-of-day total (optional) £ <input id="cashMachine" inputmode="decimal" value="${esc(cash.cardMachine)}" size="8"></label>
+        ${machine != null ? `<span class="${machine === cardNet ? 'ok' : 'short'}">${machine === cardNet ? 'Matches' : `Out by ${gbp(Math.abs(machine - cardNet))}`}</span>` : ''}</div>
+    </section>
+    <section class="cash-sec">
+      <h3>6. Leave in the drawer for tomorrow</h3>
+      <p class="muted">How many of each to leave. Change the numbers if you keep ending up with too many of one coin.</p>
+      ${denomGrid('leave', cash.leave, (d) => (cash.leave[d] && short.includes(d) ? `<span class="short">only ${Number(cash.counts[d]) || 0} counted</span>` : ''))}
+      <table class="report-table"><tbody>
+        ${row('<b>Opening float for tomorrow</b>', `<b id="cashLeaveTotal">${gbp(leaveTotal)}</b>`, 'total')}
+        ${anyCount ? row('Take out to bank', `<b>${gbp(Math.max(0, counted - leaveTotal))}</b>`) : ''}
+      </tbody></table>
+      ${bank.length ? `<p class="muted z-counts">To bank: ${bank.map(([d, n]) => `${n} × ${coin(d)}`).join(' · ')}</p>` : ''}
+      <div class="cash-inline">
+        <button type="button" class="ghost" id="cashLeaveSave" ${usual ? 'disabled' : ''}>${usual ? 'This is the usual float' : 'Save as the usual float'}</button>
+        ${usual ? '' : '<button type="button" class="ghost" id="cashLeaveReset">Back to the usual float</button>'}
+      </div>
+      <input id="cashNotes" class="cash-notes" placeholder="Notes (optional), e.g. why it's short" maxlength="200" value="${esc(cash.notes)}">
+    </section>
+    <footer><span class="muted">${st.last_cashup ? `Last cash up: ${new Date(st.last_cashup.closed_at).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}` : ''}</span>
+      <button type="button" class="primary" id="cashCloseTill" ${anyCount && !short.length && leaveTotal <= counted ? '' : 'disabled'}>Cash up and close the till</button></footer>`;
+}
+
+$('#cashBtn').onclick = async () => {
+  Object.assign(cash, { counts: {}, leave: null, floatCounts: null, cardMachine: '', notes: '', countingFloat: false });
+  cashErr();
+  try { await loadCash(); $('#cashDialog').showModal(); } catch (err) { console.error(err); }
+};
+$('#cashClose').onclick = () => $('#cashDialog').close();
+
+// Typing in a box re-renders the totals, then puts the cursor back where it was
+$('#cashBody').addEventListener('input', (e) => {
+  const d = e.target.dataset.denom, grid = e.target.closest('[data-grid]')?.dataset.grid;
+  if (d) {
+    const target = grid === 'leave' ? cash.leave : grid === 'float' ? cash.floatCounts : cash.counts;
+    const n = e.target.value.replace(/\D/g, '');
+    if (n) target[d] = Number(n); else delete target[d];
+  } else if (e.target.id === 'cashMachine') cash.cardMachine = e.target.value;
+  else if (e.target.id === 'cashNotes') { cash.notes = e.target.value; return; }
+  else return;
+  const id = e.target.id, pos = e.target.selectionStart;
+  renderCash();
+  const again = d ? $(`[data-grid="${grid}"] [data-denom="${d}"]`) : $('#' + id);
+  if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* not a text box */ } }
+});
+
+$('#cashBody').addEventListener('click', async (e) => {
+  const t = e.target;
+  if (t.id === 'cashBack') return renderCash();
+  const tr = t.closest('[data-z]');
+  if (tr) { try { showZ(await api(`api/cashups/${tr.dataset.z}`)); } catch (err) { cashErr(err.message); } return; }
+  cashErr();
+  try {
+    if (t.id === 'cashFloatCount') { cash.countingFloat = true; cash.floatCounts = { ...(cash.status.carried_float_counts || {}) }; renderCash(); return; }
+    if (t.id === 'cashFloatCancel') { cash.countingFloat = false; renderCash(); return; }
+    if (t.id === 'cashFloatOk') {
+      cash.status = await api('api/cash/open', { method: 'POST', body: JSON.stringify({ counts: cash.floatCounts, by: state.takenBy }) });
+      cash.countingFloat = false; renderCash(); return;
+    }
+    if (t.id === 'cashMoveAdd') {
+      const p = parsePounds($('#cashMoveAmt').value);
+      if (!p || p <= 0) return cashErr('Enter an amount');
+      cash.status = await api('api/cash/movements', { method: 'POST', body: JSON.stringify({ kind: $('#cashMoveKind').value, amount_pence: p, reason: $('#cashMoveWhy').value, by: state.takenBy }) });
+      renderCash(); return;
+    }
+    if (t.dataset.unmove) { cash.status = await api(`api/cash/movements/${t.dataset.unmove}`, { method: 'DELETE' }); renderCash(); return; }
+    if (t.id === 'cashLeaveSave') {
+      const out = await api('api/cash/float-makeup', { method: 'PUT', body: JSON.stringify({ counts: cash.leave }) });
+      cash.status.float_makeup = out.float_makeup; renderCash(); return;
+    }
+    if (t.id === 'cashLeaveReset') { cash.leave = { ...cash.status.float_makeup }; renderCash(); return; }
+    if (t.id === 'cashCloseTill') {
+      const machine = cash.cardMachine === '' ? null : parsePounds(cash.cardMachine);
+      const z = await api('api/cash/close', { method: 'POST', body: JSON.stringify({ counts: cash.counts, float_counts: cash.leave, card_machine_pence: machine, notes: cash.notes, by: state.takenBy }) });
+      $('#cashDialog').close();
+      showZ(z);
+    }
+  } catch (err) { cashErr(err.message); }
+});
+
+// Quick paid in / out from the top bar, e.g. £3 out for milk, without opening the cash up
+$('#moveBtn').onclick = () => {
+  $('#moveAmt').value = ''; $('#moveWhy').value = ''; $('#moveError').hidden = true;
+  $('#moveDialog').showModal(); $('#moveAmt').focus();
+};
+$('#moveCancel').onclick = () => $('#moveDialog').close();
+$('#moveDialog').addEventListener('click', (e) => { const b = e.target.closest('[data-why]'); if (b) $('#moveWhy').value = b.dataset.why; });
+$('#moveSave').onclick = async () => {
+  const err = (m) => { $('#moveError').textContent = m; $('#moveError').hidden = false; };
+  const p = parsePounds($('#moveAmt').value);
+  if (!p || p <= 0) return err('Enter an amount');
+  const kind = $('#moveDialog').querySelector('input[name="moveKind"]:checked').value;
+  try {
+    await api('api/cash/movements', { method: 'POST', body: JSON.stringify({ kind, amount_pence: p, reason: $('#moveWhy').value, by: state.takenBy }) });
+    $('#moveDialog').close();
+  } catch (e) { err(e.message); }
+};
+
+const coinList = (c) => Object.entries(c).filter(([, n]) => n).sort((a, b) => b[0] - a[0]).map(([d, n]) => `${n} × ${coin(Number(d))}`).join(' · ');
+function zHtml(z) {
+  const s = z.summary || {};
+  const r = (label, value, cls = '') => `<tr class="${cls}"><td>${label}</td><td>${value}</td></tr>`;
+  const sales = s.sales;
+  const vat = sales && sales.vat;
+  const vatRows = !vat ? '' : (Array.isArray(vat) ? vat : vat.rates || vat.by_rate || []).map((v) => r(`VAT ${v.rate_bp != null ? v.rate_bp / 100 : v.rate}% on ${gbp(v.gross_pence ?? v.sales_pence ?? 0)}`, gbp(v.vat_pence ?? 0))).join('')
+    + (vat.vat_pence != null ? r('<b>Total VAT</b>', `<b>${gbp(vat.vat_pence)}</b>`, 'total') : '');
+  return `
+    <p class="muted">${new Date(z.closed_at).toLocaleString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}${z.closed_by ? ' · ' + who(z.closed_by) : ''}</p>
+    <div class="cash-result">
+      <div><small>Counted</small><b>${gbp(z.counted_pence)}</b></div>
+      <div><small>Expected</small><b>${gbp(z.expected_pence)}</b></div>
+      <div class="${z.variance_pence === 0 ? 'ok' : z.variance_pence > 0 ? 'over' : 'short'}"><small>${z.variance_pence === 0 ? 'Spot on' : z.variance_pence > 0 ? 'Over' : 'Short'}</small><b>${gbp(Math.abs(z.variance_pence))}</b></div>
+    </div>
+    <h3>Cash</h3>
+    <table class="report-table"><tbody>
+      ${r('Float', gbp(s.float_pence ?? 0))}
+      ${r(`Cash sales · ${s.cash_sales?.count ?? 0}`, '+' + gbp(s.cash_sales?.pence ?? 0))}
+      ${r('Cash refunds', '−' + gbp(s.cash_refunds?.pence ?? 0))}
+      ${r('Paid in', '+' + gbp(s.paid_in_pence ?? 0))}
+      ${r('Paid out', '−' + gbp(s.paid_out_pence ?? 0))}
+      ${(s.movements || []).map((m) => r(`<span class="muted">· ${esc(m.reason)}</span>`, `<span class="muted">${m.kind === 'paid_out' ? '−' : '+'}${gbp(m.amount_pence)}</span>`)).join('')}
+      ${r('Expected', gbp(z.expected_pence), 'total')}
+      ${r('Counted', gbp(z.counted_pence))}
+      ${r('Float left for tomorrow', gbp(z.next_float_pence))}
+      ${r('<b>To bank</b>', `<b>${gbp(z.banked_pence)}</b>`, 'total')}
+    </tbody></table>
+    ${z.counts ? `<p class="muted z-counts">Counted: ${coinList(z.counts)}</p>` : ''}
+    ${z.next_float_counts ? `<p class="muted z-counts">Left for tomorrow: ${coinList(z.next_float_counts)}</p>` : ''}
+    ${s.bank_counts && Object.keys(s.bank_counts).length ? `<p class="muted z-counts">To bank: ${coinList(s.bank_counts)}</p>` : ''}
+    <h3>Cards</h3>
+    <table class="report-table"><tbody>
+      ${r(`Card sales · ${s.card_sales?.count ?? 0}`, gbp(s.card_sales?.pence ?? 0))}
+      ${r('Card refunds', '−' + gbp(s.card_refunds?.pence ?? 0))}
+      ${r('Card total', gbp(s.card_net_pence ?? 0), 'total')}
+      ${z.card_machine_pence != null ? r('Card machine said', gbp(z.card_machine_pence) + (s.card_variance_pence ? ` <span class="short">(out by ${gbp(Math.abs(s.card_variance_pence))})</span>` : ' <span class="ok">(matches)</span>')) : ''}
+    </tbody></table>
+    ${sales ? `<h3>Sales today</h3>
+    <table class="report-table"><tbody>
+      ${r(`Net sales · ${sales.orders} orders`, gbp(sales.net_pence))}
+      ${r('Gross (before discounts)', gbp(sales.gross_pence))}
+      ${r(`Discounts · ${sales.discounts.count}`, gbp(sales.discounts.pence))}
+      ${r(`Comps · ${sales.comps.count}`, gbp(sales.comps.pence))}
+      ${sales.loyalty_rewards ? r(`Loyalty rewards · ${sales.loyalty_rewards.count}`, gbp(sales.loyalty_rewards.pence)) : ''}
+      ${r(`Refunds · ${sales.refunds?.count ?? 0}`, gbp(sales.refunds?.pence ?? 0))}
+      ${r(`Voids · ${sales.voids.count}`, gbp(sales.voids.pence))}
+      ${vatRows}
+    </tbody></table>` : ''}
+    ${z.notes ? `<p>Notes: ${esc(z.notes)}</p>` : ''}`;
+}
+function showZ(z) {
+  $('#zTitle').textContent = `Z report #${z.z_number}`;
+  $('#zBody').innerHTML = zHtml(z);
+  $('#zDialog').showModal();
+}
+$('#zClose').onclick = () => $('#zDialog').close();
+$('#zPrint').onclick = () => {
+  const w = window.open('', '_blank', 'width=420,height=700');
+  if (!w) return;
+  w.document.write(`<!doctype html><title>${esc($('#zTitle').textContent)}</title><style>body{font:14px system-ui;margin:16px}table{width:100%;border-collapse:collapse}td{padding:4px 0;border-bottom:1px solid #ddd}td:last-child{text-align:right}.cash-result{display:flex;gap:16px}.cash-result b{display:block;font-size:20px}.muted{color:#666}</style><h2>Scran · ${esc($('#zTitle').textContent)}</h2>${$('#zBody').innerHTML}`);
+  w.document.close(); w.focus(); w.print();
+};
+$('#cashHistory').onclick = async () => {
+  try {
+    const list = await api('api/cashups');
+    cashErr();
+    $('#cashBody').innerHTML = `<section class="cash-sec"><h3>Past cash ups</h3>${list.length ? `<table class="report-table cash-history"><tbody>${list.map((z) => `<tr data-z="${z.id}"><td>#${z.z_number} · ${new Date(z.closed_at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}${z.closed_by ? ' · ' + who(z.closed_by) : ''}</td>
+      <td>${gbp(z.counted_pence)} <span class="${z.variance_pence === 0 ? 'ok' : z.variance_pence > 0 ? 'over' : 'short'}">${z.variance_pence === 0 ? 'spot on' : (z.variance_pence > 0 ? '+' : '−') + gbp(Math.abs(z.variance_pence))}</span></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No cash ups yet.</p>'}
+      <button type="button" class="ghost" id="cashBack">Back to cash up</button></section>`;
+  } catch (err) { cashErr(err.message); }
+};
 
 // ---------- Loyalty ----------
 // 1 sausage for every full £10 in one order (£30 = 3), each lasts 3 months, 5 sausages = £5 off. Members are found by phone, name or email.

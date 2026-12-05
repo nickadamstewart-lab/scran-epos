@@ -22,6 +22,7 @@
       <button class="ghost delivery-toggle" id="deliveryToggle" title="Switch deliveries on or off">Delivery: <b>On</b></button>
       <button class="ghost" id="soldOutBtn" title="Tap items to mark them sold out or back in stock">Sold out mode</button>
       <a class="ghost kitchen-link" href="kds.html">Kitchen</a>
+      <button class="ghost" id="moveBtn" title="Take cash out of the till (e.g. for milk) or put some in">Paid in/out</button>
       <button class="ghost" id="ordersBtn">Orders <span class="badge" id="openCount">0</span></button>
       <button class="ghost" data-fullscreen></button>
       <span class="conn" id="conn" title="Live connection"></span>
@@ -217,6 +218,29 @@
     <div id="reportBody"></div>
   </dialog>
 
+  <!-- Cash up: float, paid in/out, count the drawer, Z report -->
+  <dialog id="cashDialog" class="sheet wide">
+    <header><h2>Cash up</h2><div class="floor-head-btns"><button type="button" class="ghost" id="cashHistory">Past cash ups</button><button type="button" class="ghost" id="cashClose">Close</button></div></header>
+    <div id="cashBody"></div>
+    <p class="error" id="cashError" hidden></p>
+  </dialog>
+  <dialog id="moveDialog" class="sheet">
+    <header><h2>Cash in or out of the till</h2></header>
+    <div class="seg move-kind">
+      <label><input type="radio" name="moveKind" value="paid_out" checked> Paid out</label>
+      <label><input type="radio" name="moveKind" value="paid_in"> Paid in</label>
+    </div>
+    <div class="cash-inline"><label>£ <input id="moveAmt" inputmode="decimal" placeholder="0.00" size="8"></label>
+      <input id="moveWhy" placeholder="What for, e.g. milk" maxlength="80"></div>
+    <div class="cash-inline move-quick"><button type="button" class="ghost" data-why="Milk">Milk</button><button type="button" class="ghost" data-why="Bread">Bread</button><button type="button" class="ghost" data-why="Cleaning">Cleaning</button><button type="button" class="ghost" data-why="Change from the bank">Change from the bank</button></div>
+    <p class="error" id="moveError" hidden></p>
+    <footer><button type="button" class="ghost" id="moveCancel">Cancel</button><button type="button" class="primary" id="moveSave">Save</button></footer>
+  </dialog>
+  <dialog id="zDialog" class="sheet">
+    <header><h2 id="zTitle">Z report</h2><div class="floor-head-btns"><button type="button" class="ghost" id="zPrint">Print</button><button type="button" class="ghost" id="zClose">Close</button></div></header>
+    <div id="zBody" class="z-body"></div>
+  </dialog>
+
   <!-- Floor plan -->
   <dialog id="floorDialog" class="sheet wide floor">
     <header>
@@ -268,7 +292,7 @@
 
   <!-- Today's orders -->
   <dialog id="ordersDialog" class="sheet wide">
-    <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="ordersClose">Close</button></div></header>
+    <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="cashBtn">Cash up</button><button class="ghost" id="ordersClose">Close</button></div></header>
     <div class="orders-bar">
       <div class="order-filter" id="orderFilter">
         <button data-f="open" class="on">Live <span id="liveCount"></span></button><button data-f="done">Completed</button><button data-f="void">Voided</button><button data-f="all">All</button><button data-f="tx">Transactions</button>

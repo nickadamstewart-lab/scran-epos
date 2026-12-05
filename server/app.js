@@ -7,6 +7,7 @@ import { getMenu, importMenu, amendOrder, popularItems, customerInsight, planRef
 
 import { mountKds, getStaff } from './kds.js';
 import { mountManagement } from './management.js';
+import { mountCash } from './cashup.js';
 import { receiptHtml } from './receipt.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -280,6 +281,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   mountKds(app, db, broadcast);
 
   // Management site: sales reports behind a manager sign-in (server/management.js)
+  mountCash(app, db, broadcast);
   mountManagement(app, db, options.management);
 
   app.use((err, _req, res, _next) => {

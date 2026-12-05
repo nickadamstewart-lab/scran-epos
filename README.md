@@ -188,6 +188,21 @@ Front of house can change an order that's still in the kitchen (in kitchen or re
 
 Completed orders are under **Orders → Completed**, for any day.
 
+## Cash up (end of day)
+
+Open **Orders → Cash up**. One screen takes you through it:
+
+1. **Float.** Shows what last night's cash up left in the drawer. Tap **Count the float** to check it coin by coin in the morning (optional).
+2. **Paid in and out.** Cash taken out for things like milk, or change put in. You can also do this any time from **Paid in/out** in the top bar. Each entry records the amount, reason, who and when.
+3. **Expected in the drawer** = float + cash sales − cash refunds + paid in − paid out. The day runs from the last cash up, so nothing is missed or counted twice.
+4. **Count the drawer** by note and coin. It shows counted, expected and over/short.
+5. **Cards**: card sales and refunds, and an optional box for the card machine's own total to check against.
+6. **Leave in the drawer for tomorrow**, coin by coin (the usual float is £100: 2 × £10, 4 × £5, 10 × £2, 20 × £1, 20 × 50p, …). Change any count, and tap **Save as the usual float** to make it the default. The total is tomorrow's opening float; the rest is what to take out to bank, also listed coin by coin.
+
+Closing shows a numbered **Z report** with the day's sales and VAT, which can be printed. Past cash ups are under **Past cash ups**.
+
+API: `GET /api/cash`, `POST /api/cash/open`, `POST /api/cash/movements`, `DELETE /api/cash/movements/:id`, `POST /api/cash/close`, `PUT /api/cash/float-makeup`, `GET /api/cashups`, `GET /api/cashups/:id`. Tables `cash_sessions` and `cash_movements` (migration 5).
+
 ## Who's this customer? (after payment)
 
 When an order is paid, the done screen shows a customer card. It says **First visit** or **Welcome back**, then the visit number, their last visit, visits in the last 30 days, their usual order and their total spend.
