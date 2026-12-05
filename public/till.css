@@ -271,3 +271,13 @@ input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex:
 .order-card .acts button[data-pay-order] { background: var(--accent); color: #fff; font-weight: 700; }
 
 .expiry { color: #ffb020; }
+
+/* Full screen button (public/fullscreen.js) */
+[data-fullscreen] { white-space: nowrap; }
+@media (max-width: 1500px) { [data-fullscreen] .lbl { display: none; } }
+
+/* Amending an order in the kitchen */
+.amend-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 12px 8px; padding: 10px 12px; border-radius: 10px; background: #3d1713; color: #ffb3a8; font-weight: 700; border: 2px solid var(--accent); }
+.amend-bar button { padding: 8px 12px; }
+body.amend-mode .order-type, body.amend-mode #tablePick, body.amend-mode #discBtn, body.amend-mode #clearBtn, body.amend-mode #discRow { display: none !important; }
+.order-card .amended { color: #ffb3a8; font-weight: 700; }

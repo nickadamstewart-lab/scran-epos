@@ -122,6 +122,17 @@ function upsert(order, type) {
     if (visibleLines(order).length) { chime(); announce(order); }
   }
   if (prev) notifyProgress(prev, order);
+  if (prev && (order.amendments?.length || 0) > (prev.amendments?.length || 0)) {
+    const a = order.amendments.at(-1);
+    // A changed item has to be made again, so it loses its tick (the server does the same)
+    const changed = new Set(a.changes.filter((c) => c.kind === 'changed').map((c) => c.line_id));
+    if (changed.size) order = { ...order, lines: order.lines.map((l) => (changed.has(l.id) ? { ...l, done: false } : l)) };
+    if (changesHere(order, a).length) {
+      tones([[880, 0], [660, 0.2], [880, 0.4]], 0.45);
+      speak(sayAmendment(order, a));
+      notice('amend', order, `${order.customer_name ? esc(order.customer_name) + "'s order" : 'Order ' + order.number} was changed: ${changesHere(order, a).map(changeText).join(' ')}`);
+    }
+  }
   state.orders.set(order.id, order);
   if (order.status === 'ready' && prev?.status !== 'ready') loadStats();
   render();
@@ -131,6 +142,7 @@ function upsert(order, type) {
 // e.g. front of house hears "Brendan has started Alex's order" and "Alex's order is ready to collect"
 const notifying = () => state.screen !== 'all' && (state.notifyOn ?? state.screen !== state.config.default);
 const sayName = (o) => (o.customer_name ? `${sayable(o.customer_name)}'s order` : `A ${SPOKEN_TYPE[o.order_type] || ''} order`);
+const startedSeen = new Set(); // one "started" pop-up per order and screen
 function notifyProgress(prev, o) {
   if (!notifying()) return;
   for (const sc of state.config.screens) {
@@ -143,18 +155,21 @@ function notifyProgress(prev, o) {
       const whole = o.status === 'ready';
       const part = whole ? 'order' : `${sc.name.toLowerCase()} items`;
       const label = o.customer_name ? `${esc(o.customer_name)}'s ${esc(part)}` : whole ? `Order ${o.number}` : `Order ${o.number} ${esc(part)}`;
-      notice('ready', o, `${label} ${whole ? 'is' : 'are'} ready to collect${esc(where)}`);
+      notice('ready', o, `<span class="sr">Scran's ready!</span> ${label} ${whole ? 'is' : 'are'} ready to collect${esc(where)}`);
       readyChime();
       const type = SPOKEN_TYPE[o.order_type] || '';
-      speak(whole ? `${sayName(o)} is ready to collect`
-        : o.customer_name ? `${sayable(o.customer_name)}'s ${sc.name.toLowerCase()} items are ready to collect`
-          : `${sc.name} items for a ${type} order are ready to collect`);
+      // Nick's call: front of house hears "Scran's ready!" first, then whose it is
+      speak(`Scran's ready! ${whole ? `${sayName(o)}${o.table_ref ? `, table ${sayable(o.table_ref)}` : ''}`
+        : o.customer_name ? `${sayable(o.customer_name)}'s ${sc.name.toLowerCase()} items${o.table_ref ? `, table ${sayable(o.table_ref)}` : ''}`
+          : `${sc.name} items for a ${type} order`}.`, { always: true });
       continue;
     }
     const by = person(o.claims?.[sc.id]);
     const started = (by && prev.claims?.[sc.id] !== o.claims?.[sc.id])
       || (!prev.claims?.[sc.id] && !o.claims?.[sc.id] && !visibleLines(prev, sc.id).some((l) => l.done) && lines.some((l) => l.done));
-    if (started) {
+    const key = `${o.id}:${sc.id}`;
+    if (started && !startedSeen.has(key)) {
+      startedSeen.add(key);
       const who = by || workerOf(o, sc.id);
       notice('started', o, `${who ? `<b style="color:${esc(who.colour)}">${esc(who.name)}</b>` : esc(sc.name)} has started ${o.customer_name ? esc(o.customer_name) + "'s" : 'order ' + o.number} ${esc(sc.name.toLowerCase())} items${esc(where)}`, who);
       softTone();
@@ -169,7 +184,7 @@ function notice(kind, o, html, who) {
 }
 function renderNotices() {
   $('#notices').innerHTML = state.notices.map((n) => `<button class="notice ${n.kind}" data-n="${n.id}" ${n.colour ? `style="--c:${esc(n.colour)}"` : ''}>
-    <span class="ic">${n.kind === 'ready' ? '✅' : n.kind === 'void' ? '⛔' : '👩‍🍳'}</span><span class="tx">${n.html}</span>
+    <span class="ic">${n.kind === 'ready' ? '✅' : n.kind === 'void' ? '⛔' : n.kind === 'amend' ? '✏️' : '👩‍🍳'}</span><span class="tx">${n.html}</span>
     <span class="tm">${new Date(n.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}${n.kind === 'ready' ? ' · tap when collected' : n.kind === 'void' ? ' · tap to clear' : ''}</span></button>`).join('');
 }
 $('#notices').addEventListener('click', (e) => {
@@ -194,7 +209,60 @@ function stationScreen(station) {
 }
 const screenName = (id) => state.config.screens.find((s) => s.id === id)?.name || id;
 const onScreen = (line, sc = state.screen) => sc === 'all' || !state.config.default || screenOf(line) === sc;
-const visibleLines = (o, sc) => o.lines.filter((l) => onScreen(l, sc));
+// Items taken off by an amendment (removed_at) are shown struck through but never count as work
+const visibleLines = (o, sc) => o.lines.filter((l) => !l.removed_at && onScreen(l, sc));
+const removedLines = (o, sc) => o.lines.filter((l) => l.removed_at && onScreen(l, sc));
+
+// ---------- Amended orders ----------
+// The till adds { id, at, by, changes: [{ kind: added|removed|changed|note, line_id, name, quantity, before, after }] }
+// to order.amendments. Each unit shows the newest one until someone taps "Got it".
+const ackKey = (o) => `scran.kds.amend.${o.id}`;
+const acked = (o) => { try { return localStorage.getItem(ackKey(o)); } catch { return null; } };
+const lineOf = (o, id) => o.lines.find((l) => l.id === id);
+function changesHere(o, a) {
+  return (a?.changes || []).filter((c) => c.kind === 'note' || state.screen === 'all' || !c.line_id || (lineOf(o, c.line_id) && onScreen(lineOf(o, c.line_id))));
+}
+function pendingAmendment(o) {
+  const a = o.amendments?.at(-1);
+  if (!a || o._ack || String(acked(o)) === String(a.id)) return null;
+  return changesHere(o, a).length ? a : null;
+}
+// Lines added or changed by the amendment still waiting for "Got it" are highlighted
+function isNewLine(o, l) {
+  const a = pendingAmendment(o);
+  return !!a && a.changes.some((c) => c.line_id === l.id && (c.kind === 'added' || c.kind === 'changed'));
+}
+function changeText(c) {
+  if (c.kind === 'added') return `<span class="ch-add">+ ${c.quantity ?? ''} ${esc(c.name)}</span>`;
+  if (c.kind === 'removed') return `<span class="ch-rem">− ${c.quantity ?? ''} ${esc(c.name)}</span>`;
+  if (c.kind === 'note') return `<span class="ch-chg">Note: ${c.after ? `“${esc(c.after)}”` : 'removed'}</span>`;
+  return `<span class="ch-chg">${esc(c.name)}: ${esc(changeDetail(c))}</span>`;
+}
+// "1x Large Breakfast" → "1x Large Breakfast ("No beans")" reads as: now "No beans"
+function changeDetail(c) {
+  const strip = (t) => String(t || '').replace(new RegExp(`^\\d+x ${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`), '').replace(/^\((.*)\)$/, '$1').trim();
+  const qty = (t) => String(t || '').match(/^(\d+)x /)?.[1];
+  const parts = [];
+  if (qty(c.before) && qty(c.after) && qty(c.before) !== qty(c.after)) parts.push(`now ${qty(c.after)}`);
+  const a = strip(c.after), b = strip(c.before);
+  if (a !== b) parts.push(a ? `now ${a}` : `was ${b}, now plain`);
+  return parts.join(', ') || 'changed';
+}
+function amendHtml(o) {
+  const a = pendingAmendment(o); if (!a) return '';
+  const who = person(a.by);
+  const at = new Date(a.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+  return `<div class="amend"><div class="am-title">⚠ ORDER CHANGED <span>${at}${who ? ' by ' + esc(who.name) : ''}</span></div>
+    <div class="am-list">${changesHere(o, a).map(changeText).join('')}</div>
+    <button class="am-ok" data-ack="${o.id}">Got it</button></div>`;
+}
+function sayAmendment(o, a) {
+  const parts = changesHere(o, a).map((c) => c.kind === 'added' ? `add ${c.quantity ?? ''} ${sayable(c.name)}`
+    : c.kind === 'removed' ? `take off ${c.quantity ?? ''} ${sayable(c.name)}`
+    : c.kind === 'note' ? (c.after ? `new note, ${sayable(c.after)}` : 'note removed')
+    : `${sayable(c.name)}, ${sayable(changeDetail(c).replace(/[“”"]/g, ''))}`);
+  return `${o.customer_name ? sayable(o.customer_name) + "'s order" : 'An order'} has changed. ${parts.join('. ')}.`;
+}
 const since = (o) => Date.parse(o.paid_at || o.created_at);
 
 function ticketsFor(st = state.screen) {
@@ -285,14 +353,16 @@ function ticketHtml(o) {
 </div>
     </div>
     ${claimHtml(o)}
+    ${amendHtml(o)}
     ${info.length ? `<div class="t-info">${info.map((i) => `<div>${i}</div>`).join('')}</div>` : ''}
     ${o.notes ? `<div class="t-note">${esc(o.notes)}</div>` : ''}
-    <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done ? 'done' : ''}" data-l="${l.id}">
+    <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done ? 'done' : ''} ${isNewLine(o, l) ? 'is-new' : ''}" data-l="${l.id}">
       <span class="q">${l.quantity}×</span>
       <div><span class="n">${esc(l.name)}</span>
         ${l.modifiers?.length ? `<div class="m">${l.modifiers.map((m) => `<div>${esc(m.name)}</div>`).join('')}</div>` : ''}
         ${l.notes ? `<div class="note">⚠ ${esc(l.notes)}</div>` : ''}</div>
-    </li>`).join('')}</ul>
+    </li>`).join('')}${removedLines(o).filter((l) => pendingAmendment(o)).map((l) => `<li class="t-line removed">
+      <span class="q">${l.quantity}×</span><div><span class="n">${esc(l.name)}</span> <span class="rm-tag">REMOVED</span></div></li>`).join('')}</ul>
     ${others.length ? `<div class="t-others">Also on this order: ${state.config.screens.filter((sc) => sc.id !== state.screen && visibleLines(o, sc.id).length).map((sc) => {
       const ls = visibleLines(o, sc.id); const n = ls.reduce((t, l) => t + l.quantity, 0);
       const w = workerOf(o, sc.id);
@@ -351,6 +421,11 @@ $('#board').addEventListener('click', async (e) => {
   const t = e.target.closest('.ticket'); if (!t) return;
   const o = state.orders.get(Number(t.dataset.o)); if (!o) return;
   try {
+    const ack = e.target.closest('[data-ack]');
+    if (ack) {
+      try { localStorage.setItem(ackKey(o), String(o.amendments.at(-1).id)); } catch { /* private mode: banner clears on reload */ o._ack = true; }
+      render(); return;
+    }
     const pick = e.target.closest('[data-pick]');
     if (pick) {
       if (!state.staff.length) { toast('Add your team under ⚙ first'); return; }
@@ -427,15 +502,59 @@ function selectScreen(id) {
   save();
 }
 
+// ---------- Finished orders ----------
+// Today's finished orders for this screen, newest first. Ones still open can be brought back.
+async function openDone() {
+  $('#doneList').innerHTML = '<li class="muted">Loading…</li>';
+  $('#doneDialog').showModal();
+  let finished = [];
+  try { finished = await api('api/kds/done'); } catch (err) { toast(err.message); }
+  // Plus open orders where this screen has finished its part (e.g. drinks done, food still cooking)
+  const partDone = [...state.orders.values()].filter((o) => ['new', 'preparing'].includes(o.status) && state.screen !== 'all'
+    && visibleLines(o).length && visibleLines(o).every((l) => l.done)).map((o) => ({ ...o, finished_at: o.updated_at }));
+  const seen = new Set();
+  const list = [...partDone, ...finished].filter((o) => !seen.has(o.id) && seen.add(o.id) && visibleLines(o).length)
+    .sort((a, b) => String(b.finished_at).localeCompare(String(a.finished_at)));
+  $('#doneNote').textContent = state.screen === 'all' ? 'Every screen.' : `Showing ${screenName(state.screen)} items only.`;
+  $('#doneList').innerHTML = list.length ? list.map(doneRow).join('') : '<li class="muted">Nothing finished yet today.</li>';
+}
+function doneRow(o) {
+  const t = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+  const mins = Math.max(0, Math.round((Date.parse(o.finished_at) - since(o)) / 60000));
+  const w = state.screen === 'all' ? null : workerOf(o);
+  const status = o.status === 'cancelled' ? `<span class="st-cancel">Cancelled${o.void_reason ? ': ' + esc(o.void_reason) : ''}</span>`
+    : o.status === 'collected' ? '<span class="st-coll">Collected</span>'
+    : o.status === 'ready' ? '<span class="st-ready">Ready, waiting</span>' : `<span class="st-part">${esc(screenName(state.screen))} done, rest still going</span>`;
+  const canRecall = OPEN.includes(o.status) && state.orders.has(o.id);
+  return `<li class="done-row" data-o="${o.id}">
+    <div class="dr-head"><b class="dr-num">${o.number}</b> <b>${esc(o.customer_name || '')}</b>
+      <span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span> ${status}
+      <span class="dr-time">${t(o.finished_at)} · ${mins} min${w ? ` · <b style="color:${esc(w.colour)}">${esc(w.name)}</b>` : ''}</span></div>
+    <div class="dr-items">${visibleLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers?.length ? ` <span class="muted">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}`).join(' · ')}</div>
+    ${canRecall ? `<button class="ghost dr-recall" data-recall="${o.id}">↶ Bring back</button>` : ''}
+  </li>`;
+}
+$('#doneBtn').onclick = openDone;
+$('#doneClose').onclick = () => $('#doneDialog').close();
+$('#doneList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-recall]'); if (!b) return;
+  const o = state.orders.get(Number(b.dataset.recall)); if (!o) return;
+  try { await setDone(o, visibleLines(o).map((l) => l.id), false); $('#doneDialog').close(); } catch (err) { toast(err.message); }
+});
+
 // ---------- Settings ----------
 $('#settingsBtn').onclick = () => {
   $('#warnMins').value = state.warnMins; $('#lateMins').value = state.lateMins;
   $('#soundOn').checked = state.soundOn; $('#speakOn').checked = state.speakOn; $('#notifyOn').checked = notifying() || (state.screen === 'all' && !!state.notifyOn); $('#railOn').checked = state.railOn;
   draft = { ...state.config.assign };
   staffDraft = state.staff.map((p) => ({ ...p })); renderStaff();
+  // Demo orders only exist in test mode
+  demo = null; $('#demoRow').hidden = true;
+  api('api/demo').then((d) => { demo = d; $('#demoRow').hidden = !d.available; $('#demoOn').checked = !!d.enabled; if (d.every_seconds) $('#demoLbl').textContent = `Test mode: send a pretend order every ${d.every_seconds} seconds`; }).catch(() => {});
   renderAssign();
   $('#settings').showModal();
 };
+let demo = null; // { available, enabled, every_seconds } from /api/demo
 // Which categories go to which screen. Shared by every KDS unit, saved on the server.
 let draft = {};
 function renderAssign() {
@@ -458,6 +577,9 @@ $('#settingsClose').onclick = async () => {
   if (JSON.stringify(staffDraft) !== JSON.stringify(state.staff)) {
     try { state.staff = await api('api/kds/staff', { method: 'PUT', body: JSON.stringify(staffDraft) }); render(); }
     catch (err) { toast(err.message); }
+  }
+  if (demo?.available && $('#demoOn').checked !== demo.enabled) {
+    try { await api('api/demo', { method: 'PUT', body: JSON.stringify({ enabled: $('#demoOn').checked }) }); } catch (err) { toast(err.message); }
   }
   const def = state.config.default;
   const same = (a, b) => state.categories.every((c) => (a[c] || def) === (b[c] || def));
@@ -497,8 +619,9 @@ function pickVoice() {
   voice = vs.find((v) => v.lang === 'en-GB' && v.localService) || vs.find((v) => v.lang === 'en-GB') || vs.find((v) => v.lang?.startsWith('en'));
 }
 window.speechSynthesis?.addEventListener?.('voiceschanged', pickVoice);
-function speak(text) {
-  if (!state.speakOn || !window.speechSynthesis || !audio) return;
+function speak(text, { always = false } = {}) {
+  // "always" lines (Scran's ready!) still play with the voice off, unless the chime is off too
+  if ((!state.speakOn && !(always && state.soundOn)) || !window.speechSynthesis || !audio) return;
   const u = new SpeechSynthesisUtterance(text);
   if (!voice) pickVoice();
   if (voice) u.voice = voice;

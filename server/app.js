@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -115,8 +115,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   app.post('/api/orders/:id/card', async (req, res) => {
     if (reader.mode === 'manual' || reader.mode === 'square_app') throw new OrderError('No card reader is connected');
     const o = pendingOrder(Number(req.params.id));
-    if (o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
-    // A split bill sends just this part to the reader
+    if (o.status === 'cancelled' || o.remaining_pence <= 0) throw new OrderError('Order is not waiting for payment');
+    // A split bill (or what an amendment added) sends just this part to the reader
     const amount = req.body?.amount_pence == null ? o.remaining_pence : Number(req.body.amount_pence);
     if (!Number.isInteger(amount) || amount <= 0 || amount > o.remaining_pence) throw new OrderError('Bad amount for the card reader');
     const checkout = await reader.start({ ...o, total_pence: amount });
@@ -138,6 +138,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
       const r = markCardPaid(db, o.id, checkout.payment_id, new Date(), checkout.amount_pence ?? null, card);
       order = r.order;
       if (r.changed) broadcast('order.created', order);
+      else if (o.status !== 'pending_payment' && !o.payments.some((p) => p.card_payment_id === checkout.payment_id)) broadcast('order.updated', order);
     }
     res.json({ checkout, order });
   });
@@ -201,6 +202,15 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
 
   // Most ordered items, for the till's Popular tab
   app.get('/api/popular', (req, res) => res.json(popularItems(db, { days: Number(req.query.days) || 28, limit: req.query.limit })));
+
+  // Front of house changes an order that's already in the kitchen; the KDS shows what changed
+  app.post('/api/orders/:id/amend', (req, res) => {
+    const body = req.body || {};
+    if (body.by != null && !getStaff(db).some((p) => p.id === body.by)) throw new OrderError('Unknown staff member');
+    const order = amendOrder(db, Number(req.params.id), body);
+    broadcast('order.updated', order);
+    res.json(order);
+  });
 
   // Refund all or part of an order. Card money goes back to the card through Square when we have the
   // payment on record; otherwise staff refund it on the card machine / in the Square app and we record it.

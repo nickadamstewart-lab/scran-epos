@@ -145,6 +145,16 @@ CREATE TABLE IF NOT EXISTS order_refunds (
 );
 CREATE INDEX IF NOT EXISTS idx_refunds_order ON order_refunds(order_id);
 
+-- Changes front of house made after the order went to the kitchen. changes = JSON list for the KDS banner.
+CREATE TABLE IF NOT EXISTS order_amendments (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  at TEXT NOT NULL,
+  amended_by TEXT,
+  changes TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_amend_order ON order_amendments(order_id);
+
 -- Status history: lets the KDS work out prep times later
 CREATE TABLE IF NOT EXISTS order_events (
   id INTEGER PRIMARY KEY,
@@ -198,6 +208,8 @@ export function openDb(file) {
     if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id)');
+  const lineCols = db.prepare('PRAGMA table_info(order_lines)').all().map((c) => c.name);
+  if (!lineCols.includes('removed_at')) db.exec('ALTER TABLE order_lines ADD COLUMN removed_at TEXT'); // removed by an amendment; kept for the KDS
   const payCols = db.prepare('PRAGMA table_info(order_payments)').all().map((c) => c.name);
   for (const col of ['card_fingerprint', 'card_brand', 'card_last4']) if (!payCols.includes(col)) db.exec(`ALTER TABLE order_payments ADD COLUMN ${col} TEXT`);
   db.exec('CREATE INDEX IF NOT EXISTS idx_payments_card ON order_payments(card_fingerprint)');
@@ -303,6 +315,54 @@ export class OrderError extends Error {
   constructor(msg) { super(msg); this.status = 400; }
 }
 
+function insertLine(db, orderId, l) {
+  const { lastInsertRowid } = db.prepare(`INSERT INTO order_lines
+    (order_id, item_id, name, station, quantity, unit_price_pence, line_total_pence, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(orderId, l.item.id ?? null, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes);
+  const insMod = db.prepare(`INSERT INTO order_line_modifiers (line_id, modifier_id, group_name, name, price_pence) VALUES (?, ?, ?, ?, ?)`);
+  for (const m of l.mods) insMod.run(Number(lastInsertRowid), m.id, m.group_name, m.name, m.price_pence);
+  return Number(lastInsertRowid);
+}
+
+/** Prices one order line from the menu (or a custom open-price line). Throws OrderError if it isn't valid. */
+function priceLine(db, line, { allowSoldOut = false } = {}) {
+  const getItem = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1');
+  const getLinks = db.prepare(`SELECT g.* FROM item_modifier_groups l JOIN modifier_groups g ON g.id = l.group_id WHERE l.item_id = ?`);
+  const getMod = db.prepare('SELECT m.*, g.name AS group_name FROM modifiers m JOIN modifier_groups g ON g.id = m.group_id WHERE m.id = ? AND m.active = 1');
+  {
+    // Open-price item for anything not on the menu
+    if (line.item_id == null && line.custom_name != null) {
+      const name = String(line.custom_name).trim().slice(0, 60);
+      const price = Number(line.custom_price_pence);
+      const qty = Number(line.quantity ?? 1);
+      if (!name) throw new OrderError('Custom item needs a name');
+      if (!Number.isInteger(price) || price < 0 || price > 50000) throw new OrderError(`Bad price for ${name}`);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${name}`);
+      return { item: { id: null, name, station: line.station || 'kitchen' }, qty, mods: [], unit: price, total: price * qty, notes: line.notes?.trim() || null };
+    }
+    const item = getItem.get(line.item_id);
+    if (!item) throw new OrderError(`Unknown item ${line.item_id}`);
+    if (item.sold_out && !allowSoldOut) throw new OrderError(`${item.name} is sold out`);
+    const qty = Number(line.quantity ?? 1);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${item.name}`);
+
+    const groups = getLinks.all(item.id);
+    const allowed = new Set(groups.map((g) => g.id));
+    const mods = (line.modifier_ids || []).map((id) => {
+      const m = getMod.get(id);
+      if (!m || !allowed.has(m.group_id)) throw new OrderError(`Option ${id} is not available on ${item.name}`);
+      return m;
+    });
+    for (const g of groups) {
+      const n = mods.filter((m) => m.group_id === g.id).length;
+      if (n < g.min_select) throw new OrderError(`${item.name}: choose at least ${g.min_select} from ${g.name}`);
+      if (n > g.max_select) throw new OrderError(`${item.name}: choose at most ${g.max_select} from ${g.name}`);
+    }
+    const unit = item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0);
+    return { item, qty, mods, unit, total: unit * qty, notes: line.notes?.trim() || null };
+  }
+}
+
 /**
  * Create an order. Prices are always recalculated server-side from the menu;
  * the client only sends ids, quantities and notes.
@@ -334,42 +394,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
     throw new OrderError(`${member.name} has ${member.sausages} of ${LOYALTY.sausages_for_reward} sausages, not enough for the reward yet`);
   }
 
-  const getItem = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1');
-  const getLinks = db.prepare(`SELECT g.* FROM item_modifier_groups l JOIN modifier_groups g ON g.id = l.group_id WHERE l.item_id = ?`);
-  const getMod = db.prepare('SELECT m.*, g.name AS group_name FROM modifiers m JOIN modifier_groups g ON g.id = m.group_id WHERE m.id = ? AND m.active = 1');
-
-  const priced = input.lines.map((line) => {
-    // Open-price item for anything not on the menu
-    if (line.item_id == null && line.custom_name != null) {
-      const name = String(line.custom_name).trim().slice(0, 60);
-      const price = Number(line.custom_price_pence);
-      const qty = Number(line.quantity ?? 1);
-      if (!name) throw new OrderError('Custom item needs a name');
-      if (!Number.isInteger(price) || price < 0 || price > 50000) throw new OrderError(`Bad price for ${name}`);
-      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${name}`);
-      return { item: { id: null, name, station: line.station || 'kitchen' }, qty, mods: [], unit: price, total: price * qty, notes: line.notes?.trim() || null };
-    }
-    const item = getItem.get(line.item_id);
-    if (!item) throw new OrderError(`Unknown item ${line.item_id}`);
-    if (item.sold_out) throw new OrderError(`${item.name} is sold out`);
-    const qty = Number(line.quantity ?? 1);
-    if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${item.name}`);
-
-    const groups = getLinks.all(item.id);
-    const allowed = new Set(groups.map((g) => g.id));
-    const mods = (line.modifier_ids || []).map((id) => {
-      const m = getMod.get(id);
-      if (!m || !allowed.has(m.group_id)) throw new OrderError(`Option ${id} is not available on ${item.name}`);
-      return m;
-    });
-    for (const g of groups) {
-      const n = mods.filter((m) => m.group_id === g.id).length;
-      if (n < g.min_select) throw new OrderError(`${item.name}: choose at least ${g.min_select} from ${g.name}`);
-      if (n > g.max_select) throw new OrderError(`${item.name}: choose at most ${g.max_select} from ${g.name}`);
-    }
-    const unit = item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0);
-    return { item, qty, mods, unit, total: unit * qty, notes: line.notes?.trim() || null };
-  });
+  const priced = input.lines.map((line) => priceLine(db, line));
 
   const subtotal = priced.reduce((s, l) => s + l.total, 0);
   // UK menu prices are VAT-inclusive, so discounts come straight off the total
@@ -399,13 +424,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
       member?.id ?? null, reward, reward ? LOYALTY.sausages_for_reward : 0,
     );
     const orderId = Number(lastInsertRowid);
-    const insLine = db.prepare(`INSERT INTO order_lines
-      (order_id, item_id, name, station, quantity, unit_price_pence, line_total_pence, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-    const insMod = db.prepare(`INSERT INTO order_line_modifiers (line_id, modifier_id, group_name, name, price_pence) VALUES (?, ?, ?, ?, ?)`);
-    for (const l of priced) {
-      const { lastInsertRowid: lineId } = insLine.run(orderId, l.item.id ?? null, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes);
-      for (const m of l.mods) insMod.run(lineId, m.id, m.group_name, m.name, m.price_pence);
-    }
+    for (const l of priced) insertLine(db, orderId, l);
     db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitPayment ? 'pending_payment' : 'new', ts);
     // Paid in full at the till: record it in the payments ledger too
     if (!awaitPayment && ['cash', 'card'].includes(input.payment_method) && total > 0) {
@@ -426,6 +445,8 @@ export function getOrder(db, id) {
   // The card fingerprint stays on the server: screens only get the brand and last 4 digits
   const payments = db.prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY id').all(id).map(({ card_fingerprint, ...p }) => ({ ...p }));
   const paid = payments.reduce((t, p) => t + p.amount_pence, 0);
+  const amendments = db.prepare('SELECT * FROM order_amendments WHERE order_id = ? ORDER BY id').all(id)
+    .map((a) => ({ id: a.id, at: a.at, by: a.amended_by, changes: JSON.parse(a.changes) }));
   const refunds = db.prepare('SELECT * FROM order_refunds WHERE order_id = ? ORDER BY id').all(id).map((r) => ({ ...r, line_ids: r.line_ids ? JSON.parse(r.line_ids) : null }));
   for (const p of payments) {
     p.refunded_pence = refunds.filter((r) => r.payment_id === p.id).reduce((t, r) => t + r.amount_pence, 0);
@@ -435,9 +456,13 @@ export function getOrder(db, id) {
     ...o,
     refunds,
     refundable_pence: paid - (o.refunded_pence || 0),
+    amendments,
+    last_amended_at: amendments.length ? amendments[amendments.length - 1].at : null,
     loyalty: o.customer_id != null ? orderLoyalty(db, o) : null,
     paid_pence: paid,
-    remaining_pence: Math.max(0, o.total_pence - paid),
+    // Still to pay: the whole bill while waiting for payment, or what an amendment added on
+    remaining_pence: o.status === 'cancelled' || (!payments.length && ['cash', 'card'].includes(o.payment_method) && o.status !== 'pending_payment')
+      ? 0 : Math.max(0, o.total_pence - paid),
     payments,
     lines: lines.map((l) => ({ ...l, modifiers: mods.filter((m) => m.line_id === l.id) })),
   };
@@ -481,7 +506,9 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
     const o = getOrder(db, id);
     if (!o) throw Object.assign(new Error('Not found'), { status: 404 });
     if (card_payment_id && o.payments.some((p) => p.card_payment_id === card_payment_id)) return { order: o, released: false };
-    if (o.status !== 'pending_payment') throw new OrderError('Order is not waiting for payment');
+    // Already in the kitchen but something is owed (an amendment added items, or a pay-later bill)
+    const topUp = ['new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
+    if (o.status !== 'pending_payment' && !topUp) throw new OrderError('Order is not waiting for payment');
     const amount = amount_pence == null ? o.remaining_pence : Number(amount_pence);
     if (!Number.isInteger(amount) || amount <= 0) throw new OrderError('Enter an amount to pay');
     if (amount > o.remaining_pence) throw new OrderError(`Only ${(o.remaining_pence / 100).toFixed(2)} is left to pay`);
@@ -498,6 +525,12 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
         WHERE p.card_fingerprint = ? AND o.customer_id IS NOT NULL AND o.status != 'cancelled'`).all(fp);
       if (owners.length === 1) db.prepare('UPDATE orders SET customer_id = ? WHERE id = ?').run(owners[0].customer_id, id);
     }
+    if (topUp) {
+      const methods = new Set([...o.payments.map((p) => p.method), method]);
+      const pm = methods.size === 1 && (o.payment_method === 'unpaid' || o.payment_method === method) ? method : 'split';
+      db.prepare('UPDATE orders SET payment_method = ?, paid_at = COALESCE(paid_at, ?), updated_at = ? WHERE id = ?').run(pm, ts, ts, id);
+      return { order: getOrder(db, id), released: false };
+    }
     if (amount < o.remaining_pence) {
       db.prepare('UPDATE orders SET updated_at = ? WHERE id = ?').run(ts, id);
       return { order: getOrder(db, id), released: false };
@@ -513,10 +546,89 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
   });
 }
 
+// ---------- Amending an order ----------
+
+const lineText = (l) => `${l.quantity}x ${l.name}${l.modifiers?.length ? ', ' + l.modifiers.map((m) => m.name).join(', ') : ''}${l.notes ? ` ("${l.notes}")` : ''}`;
+const AMENDABLE = ['new', 'preparing', 'ready'];
+
+/**
+ * Front of house changes an order that's already in the kitchen.
+ * input: { add: [line inputs as for createOrder], remove: [line_id], change: [{ line_id, quantity?, modifier_ids?, notes? }], notes?, by? }
+ * Removed lines are kept with removed_at set (the KDS strikes them through). Changed lines keep their id.
+ * The bill is re-priced: if it went up, remaining_pence says what to take; if it went down, refundable_pence - total says what to give back.
+ */
+export function amendOrder(db, id, input = {}, now = new Date()) {
+  const o = getOrder(db, id);
+  if (!o) throw Object.assign(new Error('Not found'), { status: 404 });
+  if (!AMENDABLE.includes(o.status)) throw new OrderError('Only orders in the kitchen can be amended');
+  const ts = now.toISOString();
+  const live = new Map(o.lines.filter((l) => !l.removed_at).map((l) => [l.id, l]));
+  const removeIds = (input.remove || []).map(Number);
+  for (const lid of removeIds) if (!live.has(lid)) throw new OrderError(`Line ${lid} is not on this order`);
+  // Work everything out before writing anything
+  const changes = [];
+  const updates = [];
+  for (const c of input.change || []) {
+    const line = live.get(Number(c.line_id));
+    if (!line || removeIds.includes(line.id)) throw new OrderError(`Line ${c.line_id} is not on this order`);
+    const next = priceLine(db, line.item_id == null
+      ? { custom_name: line.name, custom_price_pence: line.unit_price_pence, quantity: c.quantity ?? line.quantity, notes: c.notes !== undefined ? c.notes : line.notes, station: line.station }
+      : { item_id: line.item_id, quantity: c.quantity ?? line.quantity, notes: c.notes !== undefined ? c.notes : line.notes,
+        modifier_ids: c.modifier_ids ?? line.modifiers.map((m) => m.modifier_id) }, { allowSoldOut: true });
+    const before = lineText(line);
+    const after = lineText({ quantity: next.qty, name: line.name, modifiers: next.mods, notes: next.notes });
+    if (before === after) continue;
+    updates.push({ line, next });
+    changes.push({ kind: 'changed', line_id: line.id, name: line.name, quantity: next.qty, before, after });
+  }
+  const adds = (input.add || []).map((l) => priceLine(db, l));
+  const newNotes = input.notes !== undefined ? (String(input.notes ?? '').trim() || null) : undefined;
+  const remaining = live.size - removeIds.length + adds.length;
+  if (remaining < 1) throw new OrderError('An order needs at least one item. Void it instead.');
+  if (!removeIds.length && !updates.length && !adds.length && (newNotes === undefined || newNotes === (o.notes || null))) throw new OrderError('Nothing has changed');
+
+  return tx(db, () => {
+    for (const lid of removeIds) {
+      const line = live.get(lid);
+      db.prepare('UPDATE order_lines SET removed_at = ? WHERE id = ?').run(ts, lid);
+      changes.push({ kind: 'removed', line_id: lid, name: line.name, quantity: line.quantity, before: lineText(line) });
+    }
+    for (const { line, next } of updates) {
+      db.prepare('UPDATE order_lines SET quantity = ?, unit_price_pence = ?, line_total_pence = ?, notes = ? WHERE id = ?').run(next.qty, next.unit, next.total, next.notes, line.id);
+      db.prepare('DELETE FROM order_line_modifiers WHERE line_id = ?').run(line.id);
+      const insMod = db.prepare(`INSERT INTO order_line_modifiers (line_id, modifier_id, group_name, name, price_pence) VALUES (?, ?, ?, ?, ?)`);
+      for (const m of next.mods) insMod.run(line.id, m.id, m.group_name, m.name, m.price_pence);
+    }
+    for (const l of adds) {
+      const lid = insertLine(db, o.id, l);
+      changes.push({ kind: 'added', line_id: lid, name: l.item.name, quantity: l.qty, after: lineText({ quantity: l.qty, name: l.item.name, modifiers: l.mods, notes: l.notes }) });
+    }
+    if (newNotes !== undefined && newNotes !== (o.notes || null)) {
+      db.prepare('UPDATE orders SET notes = ? WHERE id = ?').run(newNotes, o.id);
+      changes.push({ kind: 'note', before: o.notes || '', after: newNotes || '' });
+    }
+    // Re-price with the same discount and loyalty reward as before
+    const { sub } = db.prepare('SELECT COALESCE(SUM(line_total_pence), 0) AS sub FROM order_lines WHERE order_id = ? AND removed_at IS NULL').get(o.id);
+    const disc = o.discount_kind === 'comp' ? sub : o.discount_kind === 'percent' ? Math.round((sub * o.discount_value) / 100)
+      : o.discount_kind === 'amount' ? Math.min(o.discount_value, sub) : 0;
+    const reward = o.loyalty_reward_pence > 0 ? Math.min(LOYALTY.reward_pence, sub - disc) : 0;
+    // More food on a ready order: back to the kitchen
+    const busier = adds.length || updates.some(({ line, next }) => next.qty > line.quantity || next.mods.length !== line.modifiers.length);
+    const status = o.status === 'ready' && busier ? 'preparing' : o.status;
+    db.prepare(`UPDATE orders SET subtotal_pence = ?, discount_pence = ?, loyalty_reward_pence = ?, total_pence = ?, status = ?, updated_at = ? WHERE id = ?`)
+      .run(sub, disc, reward, sub - disc - reward, status, ts, o.id);
+    if (status !== o.status) db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(o.id, status, ts);
+    db.prepare('INSERT INTO order_amendments (order_id, at, amended_by, changes) VALUES (?, ?, ?, ?)').run(o.id, ts, input.by ?? null, JSON.stringify(changes));
+    const after = getOrder(db, o.id);
+    // What the till should do about money: take the extra, or give some back
+    return { ...after, refund_due_pence: Math.max(0, after.refundable_pence - after.total_pence) };
+  });
+}
+
 /** Card approved on the reader. amount defaults to whatever is left to pay. */
 export function markCardPaid(db, id, paymentId, now = new Date(), amountPence = null, card = null) {
   const o = getOrder(db, id);
-  if (o && o.status !== 'pending_payment') return { order: o, changed: false };
+  if (o && o.status !== 'pending_payment' && (o.remaining_pence <= 0 || o.payments.some((p) => p.card_payment_id === paymentId))) return { order: o, changed: false };
   const r = recordPayment(db, id, { method: 'card', amount_pence: amountPence, card_payment_id: paymentId || `card-${Date.now()}`, card }, now);
   return { order: r.order, changed: r.released };
 }
@@ -795,7 +907,7 @@ export function customerInsight(db, id) {
     WHERE o.id != ? AND o.created_at <= ? AND o.status NOT IN ('cancelled', 'pending_payment') AND (${conds.join(' OR ')})
     ORDER BY o.created_at DESC`).all(o.id, o.created_at, ...args);
   const ids = [o.id, ...past.map((p) => p.id)];
-  const fav = db.prepare(`SELECT name, SUM(quantity) AS n FROM order_lines WHERE item_id IS NOT NULL AND order_id IN (${ids.map(() => '?').join(',')})
+  const fav = db.prepare(`SELECT name, SUM(quantity) AS n FROM order_lines WHERE item_id IS NOT NULL AND removed_at IS NULL AND order_id IN (${ids.map(() => '?').join(',')})
     GROUP BY item_id ORDER BY n DESC, MAX(id) DESC LIMIT 1`).get(...ids);
   const since30 = new Date(new Date(o.created_at).getTime() - 30 * 86400000).toISOString();
   return {
@@ -822,7 +934,7 @@ export function popularItems(db, { days = 28, limit = 20, now = new Date() } = {
   const since = new Date(now.getTime() - days * 86400000).toISOString();
   return db.prepare(`SELECT l.item_id, SUM(l.quantity) AS count FROM order_lines l
       JOIN orders o ON o.id = l.order_id JOIN items i ON i.id = l.item_id
-      WHERE o.status NOT IN ('cancelled', 'pending_payment') AND o.created_at >= ? AND i.active = 1
+      WHERE l.removed_at IS NULL AND o.status NOT IN ('cancelled', 'pending_payment') AND o.created_at >= ? AND i.active = 1
       GROUP BY l.item_id ORDER BY count DESC, MAX(o.created_at) DESC LIMIT ?`)
     .all(since, Math.max(1, Math.min(60, Number(limit) || 20))).map((r) => ({ item_id: r.item_id, count: r.count }));
 }

@@ -151,6 +151,18 @@ API:
 - `GET /api/transactions?day=&q=`
 - `GET /api/orders?day=`
 
+## Amending an order
+
+Front of house can change an order that's still in the kitchen (in kitchen or ready). In **Orders**, tap **Amend** on the order. Its items load into the basket, where you can remove items, change quantities, modifiers or notes, and add new items. Then press **Save changes**.
+
+- The kitchen display updates straight away and shows what changed on the ticket (`POST /api/orders/:id/amend`, broadcast as `order.updated` with an `amendments` list).
+- If the order now costs more, the till asks you to take the difference by card or cash.
+- If it costs less, the refund dialog opens with the difference filled in.
+- A ready order that has had items added goes back to "in kitchen".
+- An order needs at least one item. To cancel it completely, void it.
+
+Completed orders are under **Orders → Completed**, for any day.
+
 ## Who's this customer? (after payment)
 
 When an order is paid, the done screen shows a customer card. It says **First visit** or **Welcome back**, then the visit number, their last visit, visits in the last 30 days, their usual order and their total spend.
@@ -167,6 +179,23 @@ When an order is paid, the done screen shows a customer card. It says **First vi
 ## Popular tab
 
 The first tab on the till, "★ Popular", lists the most ordered items from the last 4 weeks, highest first, counted by quantity (`GET /api/popular`). Voided and unpaid orders and custom items don't count. It updates by itself after each order, and the till opens on it once at least 4 items have history.
+
+## Test mode demo orders
+
+With `TEST_MODE=1` the server makes up a realistic order every 15 seconds (random customer name, items with
+their required options, sometimes a note, eat in at a real table, takeaway, collection or delivery, taken by a
+random team member), just like the preview, so the till, kitchen display and customer board can be tried out
+for real. It pauses while 15 demo orders are waiting, and ready demo orders clear themselves after 5 minutes.
+`DEMO_ORDERS_EVERY=30` changes the gap (seconds, `0` starts it switched off). Switch it on or off from ⚙ on
+the kitchen display, or `PUT /api/demo {enabled, every_seconds}`. It never runs outside test mode.
+
+## Full screen
+
+The till, kitchen display and customer board each have a full screen button (⛶) in the header (the board goes
+full screen when you tap its start screen). It hides the browser's bars in Chrome, Edge, Android and iPad Safari 16.4+.
+For an iPad that always opens with no browser bars: in Safari tap Share → **Add to Home Screen**, then open Scran
+from the new icon. Each page has its own web app manifest (`till.webmanifest`, `kds.webmanifest`,
+`board.webmanifest`), so the till, kitchen and board can each be added as their own app.
 
 ## Kitchen display (KDS)
 
@@ -189,8 +218,8 @@ payment never show).
   sit side by side with a "Same table as …" tag, so they can be cooked and served together.
 - **Kitchen → front of house notifications**: when the kitchen starts an order, front of house gets a pop-up
   ("Brendan has started Alex's kitchen items · Table 4") and a soft tone. When the kitchen finishes its part, front of
-  house gets a green "ready to collect" pop-up, a rising chime and (voice on) "Alex's kitchen items are ready to collect".
-  Ready pop-ups stay until tapped. Front of house tickets also show how the kitchen is getting on. On by default for
+  house gets a green "Scran's ready!" pop-up, a rising chime and the spoken "Scran's ready! Alex's kitchen items"
+  (this one plays even with read-aloud off, unless the chime is off too). Ready pop-ups stay until tapped. Front of house tickets also show how the kitchen is getting on. On by default for
   every screen except Kitchen; change it per unit under ⚙.
 - **Customer order board**: open `/board.html` on a TV customers can see. Two columns, Being prepared and Ready to
   collect, with ticket number and first name only (from `/api/board`, which leaves out addresses, phones and delivery
@@ -198,6 +227,12 @@ payment never show).
 - **Who took the order**: tickets show "Taken by Casey" in her colour when the till sends `taken_by` (a staff id).
 - **Just Eat orders** (`source: 'just_eat'`, keyed in on the till) carry an orange JUST EAT badge with the Just Eat
   order number, and are read aloud as "New Just Eat delivery order for …".
+- **Amended orders**: when front of house amends an order, each screen with affected items gets a red
+  "Order changed" box on the ticket (e.g. "Large Breakfast: now 2, now "No beans" · − 2 Hash Brown · + 1 Fried Egg"),
+  a pop-up, a warning tone and (voice on) "Sam's order has changed…". Added and changed items are highlighted green,
+  removed ones are struck through. A changed item loses its tick so it gets made again. Tap **Got it** to clear the box.
+- **Finished today** (✓ in the header): today's ready, collected and cancelled orders for this screen, newest first,
+  with **Bring back** for one that's still at the pass and was marked ready by mistake.
 - **Voids**: when the till voids an open order, its ticket goes and every screen that had items on it shows a red
   "STOP" pop-up with the reason, a warning tone and (voice on) "Stop. Alex's order has been cancelled".
 - **Custom items** typed in at the till go to the screen that handles most of that station's menu items.
@@ -208,6 +243,7 @@ payment never show).
   which the till sees straight away. **Bump** ticks everything for that screen. **Recall** brings back the
   last bumped order.
 - **Ready rail** along the bottom for the pass: tap an order twice once it has gone out to mark it collected.
+- **Back to the till**: the ‹ Till button top left goes back to the till on the same iPad; the till's Kitchen button now opens the KDS in the same window instead of a new tab, so it works as a home-screen app too.
 - **Deliveries on/off** pill in the header, shared with the till's switch (tap twice to change).
 - **Read aloud**: each new order is announced after the chime, e.g. "New eat in order for Alex. 1 Bacon and
   Sausage Sandwich, White, Butter. 1 Chips, Small." (the name on the order, never the number). Options and item notes are read too. Each screen only reads out its own items. Uses the device's built-in voice; the 🔊 button in the header turns it on or off for that unit.
@@ -225,6 +261,7 @@ KDS API (server/kds.js):
 | GET / PUT | `/api/kds/shift` | Today's `{screenId: [staffId]}`. PUT `{screen, staff_ids}` broadcasts `kds.shift` |
 | POST | `/api/kds/orders/:id/claim` | `{screen, staff_id}` (null to unassign). Orders carry `claims: {screenId: staffId}` |
 | GET | `/api/board` | Customer board: `[{id, number, name (first name), order_type, state: received\|preparing\|ready, since}]` |
+| GET | `/api/kds/done` | Today's ready, collected and cancelled orders with `finished_at`, newest first |
 | GET | `/api/kds/stats` | Today's `{completed, avg_minutes, max_minutes}` from order to ready |
 
 Demo without a server: `node --no-warnings scripts/build-kds-preview.js` writes `dist/kds-preview.html`.

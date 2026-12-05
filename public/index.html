@@ -6,6 +6,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#151515">
   <link rel="icon" href="brand/scran-mark.png">
+  <link rel="manifest" href="till.webmanifest">
+  <link rel="apple-touch-icon" href="brand/app-icon-180.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Till">
   <title>Scran Till</title>
   <link rel="stylesheet" href="till.css">
 </head>
@@ -16,8 +21,9 @@
       <button class="ghost who" id="whoBtn" title="Who is taking orders on this till">On till: <b id="whoName">choose</b></button>
       <button class="ghost delivery-toggle" id="deliveryToggle" title="Switch deliveries on or off">Delivery: <b>On</b></button>
       <button class="ghost" id="soldOutBtn" title="Tap items to mark them sold out or back in stock">Sold out mode</button>
-      <a class="ghost kitchen-link" href="kds.html" target="_blank" rel="noopener">Kitchen</a>
+      <a class="ghost kitchen-link" href="kds.html">Kitchen</a>
       <button class="ghost" id="ordersBtn">Orders <span class="badge" id="openCount">0</span></button>
+      <button class="ghost" data-fullscreen></button>
       <span class="conn" id="conn" title="Live connection"></span>
       <span class="clock" id="clock"></span>
     </div>
@@ -33,6 +39,7 @@
         <button data-type="collection">Collection</button>
         <button data-type="delivery" id="deliveryType">Delivery</button>
       </div>
+      <div class="amend-bar" id="amendBar" hidden><span id="amendText"></span><button class="ghost" id="amendCancel">Cancel</button></div>
       <button class="table-pick" id="tablePick" hidden>Choose table</button>
       <ul class="lines" id="lines"></ul>
       <div class="totals">
@@ -276,5 +283,6 @@
 
   <script type="module" src="till.js"></script>
   <script src="testmode.js"></script>
+  <script src="fullscreen.js"></script>
 </body>
 </html>

@@ -195,3 +195,40 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 .je { padding: 2px 9px; border-radius: 999px; font-weight: 800; font-size: 12px; background: #ff8000; color: #111; }
 .notice.void { background: #4a1010; border-left-color: #ff5a5a; }
 .notice.void .tx { font-size: 18px; }
+@media (max-width: 1500px) { [data-fullscreen] .lbl { display: none; } }
+[data-fullscreen] { white-space: nowrap; }
+.stations { justify-content: safe center; }
+@media (max-width: 1366px) { .voice-btn { font-size: 0; } .voice-btn::first-letter { font-size: 18px; } }
+
+/* Finished today */
+.done-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 65vh; overflow-y: auto; }
+.done-row { background: var(--panel2); border-radius: 12px; padding: 10px 12px; display: grid; gap: 4px; }
+.dr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dr-num { font-size: 20px; }
+.dr-time { margin-left: auto; color: var(--muted); font-size: 13px; }
+.dr-items { font-size: 14px; color: #ddd; }
+.dr-recall { justify-self: start; padding: 8px 14px; }
+.st-ready { color: var(--ok); font-weight: 700; font-size: 13px; }
+.st-coll { color: var(--muted); font-weight: 700; font-size: 13px; }
+.st-cancel { color: var(--bad); font-weight: 700; font-size: 13px; }
+.st-part { color: #ffd27a; font-weight: 700; font-size: 13px; }
+@media (max-width: 1366px) { #doneBtn .lbl { display: none; } }
+
+/* Amended orders */
+.amend { margin: 8px 12px 0; border: 2px solid #ff5a5a; background: #3d1010; border-radius: 12px; padding: 10px 12px; display: grid; gap: 6px; animation: amendflash 1s ease-in-out 4; }
+@keyframes amendflash { 50% { background: #6a1818; } }
+.am-title { font-weight: 900; color: #ffb3a8; letter-spacing: .02em; }
+.am-title span { font-weight: 600; color: #ffd1cb; font-size: 13px; margin-left: 6px; letter-spacing: 0; }
+.am-list { display: flex; flex-wrap: wrap; gap: 6px 10px; font-weight: 700; font-size: 16px; }
+.ch-add { color: #7dffb0; } .ch-rem { color: #ff8a7a; text-decoration: line-through; } .ch-chg { color: #ffd27a; }
+.am-ok { justify-self: start; background: #fff; color: #111; font-weight: 800; padding: 8px 16px; }
+.t-line.is-new { background: #173d25; box-shadow: inset 4px 0 0 var(--ok); }
+.t-line.removed { opacity: .7; cursor: default; }
+.t-line.removed .n, .t-line.removed .q { text-decoration: line-through; color: #ff8a7a; }
+.rm-tag { font-size: 11px; font-weight: 900; color: #111; background: #ff8a7a; border-radius: 6px; padding: 1px 6px; vertical-align: 2px; }
+.notice.amend { background: #3d1010; border-left-color: #ffd27a; }
+@media (prefers-reduced-motion: reduce) { .amend { animation: none; } }
+.notice .sr { display: block; font-size: 22px; font-weight: 900; color: #7dffb0; }
+
+/* Back to the till, for an iPad that switches between till and kitchen */
+.till-link { text-decoration: none; display: inline-flex; align-items: center; gap: 4px; padding: 10px 14px; border-radius: 12px; font-weight: 700; color: var(--text); flex: none; }
