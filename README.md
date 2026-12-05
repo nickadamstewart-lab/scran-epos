@@ -82,6 +82,15 @@ Terminal sign in with "device code" and type the code it prints. It prints the `
 Sandbox testing: Square provides test device IDs that approve or decline without hardware
 (see "Terminal API sandbox testing" in Square's docs).
 
+## Customer display
+
+Open **scran.cafe/till/display.html** on any tablet facing the customer. It shows the basket live as staff
+ring it up on the till, then the amount to pay ("tap, insert or swipe your card on the reader"), then
+"Thank you" with their order number, and goes back to a welcome screen. It works with any card reader,
+needs no app, and keeps the tablet's screen on. With two tills, open one till as `/till/?till=2` (it is
+remembered on that device) and its display as `display.html?till=2`. The till sends what to show with
+`POST /api/display`; displays get it as `display.updated` on the live feed.
+
 ## How it fits together
 
 - `server/db.js`: SQLite (built into Node) schema and all business rules. Prices are stored in pence.
