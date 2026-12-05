@@ -47,6 +47,49 @@ async function api(path, opts = {}) {
   return body;
 }
 
+// ---------- Customer display ----------
+// A tablet facing the customer shows what's in the basket, then the amount to pay, then their order number
+// (display.html). This till sends it what to show. Open the till as ?till=2 to pair a second till with display.html?till=2.
+const tillId = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('till');
+    if (q) localStorage.setItem('scran.tillId', q);
+    return localStorage.getItem('scran.tillId') || 'main';
+  } catch { return 'main'; }
+})();
+const disp = { timer: null, sticky: false, last: '' }; // sticky: showing pay/paid until the next order starts
+function display(view, extra = {}) {
+  const body = JSON.stringify({ till: tillId, view, ...extra });
+  if (body === disp.last) return;
+  disp.last = body;
+  clearTimeout(disp.timer);
+  disp.timer = setTimeout(() => { fetch('api/display', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).catch(() => {}); }, 120);
+}
+const displayLine = (name, qty, total, mods = [], notes = '') => ({ name, qty, total_pence: total, mods, notes: notes || '' });
+// The basket being rung up (and, in the pay screen, the total after any loyalty reward)
+function displayBasket() {
+  if (state.amend) return; // changing an order already paid for: nothing for the customer to check
+  if (!state.basket.length) { if (!disp.sticky) display('idle'); return; }
+  disp.sticky = false;
+  const paying = $('#payDialog')?.open;
+  const sub = basketSubtotal();
+  display('basket', {
+    lines: state.basket.map((l) => displayLine(l.item.name, l.qty, l.unit * l.qty, l.mods.map((m) => m.name), l.notes)),
+    subtotal_pence: sub, discount_pence: discountOf(sub) || null,
+    reward_pence: paying ? rewardOf() || null : null,
+    total_pence: paying ? payTotal() : basketTotal(),
+  });
+}
+// An order that's been saved and is waiting for (part of) its payment
+function displayOrder(view, order, extra = {}) {
+  disp.sticky = true;
+  display(view, {
+    lines: liveLines(order).map((l) => displayLine(l.name, l.quantity, l.line_total_pence, (l.modifiers || []).map((m) => m.name), l.notes)),
+    subtotal_pence: order.subtotal_pence ?? null, discount_pence: order.discount_pence || null, reward_pence: order.loyalty_reward_pence || null,
+    total_pence: order.total_pence, order_number: order.number, customer_name: order.customer_name || '', ...extra,
+  });
+}
+
 async function loadMenu() {
   state.menu = await api('api/menu');
   await loadPopular(false);
@@ -706,6 +749,7 @@ function renderBasket() {
   $('#deliveryType').textContent = state.deliveriesEnabled ? 'Delivery' : 'No delivery';
   $('#deliveryToggle').classList.toggle('off', !state.deliveriesEnabled);
   $('#deliveryToggle').innerHTML = `Delivery: <b>${state.deliveriesEnabled ? 'On' : 'Off'}</b>`;
+  displayBasket();
 }
 $('#lines').addEventListener('click', (e) => {
   const li = e.target.closest('.line'); if (!li) return;
@@ -785,6 +829,7 @@ function cashGivenPence() {
 }
 function renderPay() {
   if (state.member) renderMember();
+  displayBasket();
   document.querySelectorAll('[data-pay]').forEach((b) => b.classList.toggle('on', b.dataset.pay === payMethod));
   $('#cashPanel').hidden = payMethod !== 'cash';
   $('#compPanel').hidden = payMethod !== 'comp';
@@ -823,6 +868,7 @@ $('#cashGiven').addEventListener('input', renderPay);
 $('#compReasons').addEventListener('click', (e) => { const b = e.target.closest('[data-reason]'); if (!b) return; compReason = b.dataset.reason; $('#compOther').value = ''; renderChips('#compReasons', REASONS.comp, compReason); renderPay(); });
 $('#compOther').addEventListener('input', () => { compReason = null; renderChips('#compReasons', REASONS.comp, null); renderPay(); });
 $('#payCancel').onclick = () => $('#payDialog').close();
+$('#payDialog').addEventListener('close', () => displayBasket());
 $('#payConfirm').onclick = async () => {
   $('#payConfirm').disabled = true;
   try {
@@ -859,6 +905,7 @@ $('#payConfirm').onclick = async () => {
 // The printable VAT receipt opens in its own window, with a Print button
 const openReceipt = (id) => window.open(`api/orders/${id}/receipt`, '_blank');
 function showDone(order) {
+  if (!state.basket.length) displayOrder('paid', order, { message: order.status === 'pending_payment' ? '' : 'Thank you!' });
   $('#doneReceipt').onclick = () => openReceipt(order.id);
   $('#doneNumber').textContent = order.number;
   const lastCash = [...(order.payments || [])].reverse().find((p) => p.method === 'cash' && p.cash_tendered_pence != null);
@@ -911,6 +958,7 @@ async function showCustomer(order) {
   el.hidden = false;
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
+$('#doneDialog').addEventListener('close', () => { disp.sticky = false; displayBasket(); });
 
 // ---------- Card reader ----------
 // The order is saved as pending_payment, the total is sent to the Square Terminal, and we poll
@@ -943,6 +991,7 @@ function handOffToSquare(order, amount) {
 }
 async function startCard(order, amount = order.remaining_pence ?? order.total_pence) {
   card.order = order; card.amount = amount;
+  displayOrder('pay', order, { amount_pence: amount, message: state.cardMode === 'manual' ? 'Please pay on the card machine' : 'Please tap, insert or swipe your card on the reader' });
   if (state.cardMode === 'square_app') {
     $('#cardAmount').textContent = gbp(amount);
     $('#cardCash').hidden = true;
@@ -978,6 +1027,7 @@ async function pollCard() {
   }
 }
 function cardFailed(message) {
+  if (card.order) displayOrder('failed', card.order, { amount_pence: card.amount, message: 'Card not taken. Our team will help you.' });
   const partPaid = card.order && (card.order.paid_pence > 0 || card.order.payment_method === 'split');
   cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['cash', 'Take cash instead'], partPaid ? ['back', 'Back to the bill'] : ['void', 'Cancel order']] });
 }
@@ -1007,6 +1057,7 @@ $('#cardActions').addEventListener('click', async (e) => {
     } else if (b.dataset.card === 'void') {
       await api(`api/orders/${o.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'cancelled' }) });
       card.order = null; $('#cardDialog').close();
+      disp.sticky = false; displayBasket();
     }
   } catch (err) {
     cardFailed(err.message);
