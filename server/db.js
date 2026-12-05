@@ -193,26 +193,132 @@ CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_day ON orders(business_day);
 `;
 
+// Each migration runs once, in order, inside a transaction, and the database remembers how far it has got
+// in PRAGMA user_version. Add new ones to the end; never edit or reorder one that has shipped.
+const MIGRATIONS = [
+  // 1: bring databases made before migrations were numbered up to the baseline (columns were added one by one then)
+  { up(db) {
+    const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+    if (!cols('items').includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
+    const orderCols = cols('orders');
+    for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER'], ['taken_by', 'TEXT'], ['discount_kind', 'TEXT'], ['discount_value', 'INTEGER'],
+      ['discount_pence', 'INTEGER NOT NULL DEFAULT 0'], ['discount_reason', 'TEXT'], ['void_reason', 'TEXT'], ['voided_by', 'TEXT'], ['voided_at', 'TEXT'],
+      ['refunded_pence', 'INTEGER NOT NULL DEFAULT 0'], ['customer_id', 'INTEGER'], ['loyalty_reward_pence', 'INTEGER NOT NULL DEFAULT 0'], ['loyalty_sausages_used', 'INTEGER NOT NULL DEFAULT 0']]) {
+      if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
+    }
+    if (!cols('order_lines').includes('removed_at')) db.exec('ALTER TABLE order_lines ADD COLUMN removed_at TEXT'); // removed by an amendment; kept for the KDS
+    const payCols = cols('order_payments');
+    for (const col of ['card_fingerprint', 'card_brand', 'card_last4']) if (!payCols.includes(col)) db.exec(`ALTER TABLE order_payments ADD COLUMN ${col} TEXT`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
+      CREATE INDEX IF NOT EXISTS idx_payments_card ON order_payments(card_fingerprint);`);
+  } },
+  // 2: indexes on the columns that join tables together. SQLite doesn't index foreign keys by itself,
+  // so without these every order read the whole order_lines and order_line_modifiers tables.
+  { up(db) {
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_lines_order ON order_lines(order_id);
+      CREATE INDEX IF NOT EXISTS idx_line_mods_line ON order_line_modifiers(line_id);
+      CREATE INDEX IF NOT EXISTS idx_events_order ON order_events(order_id);
+      CREATE INDEX IF NOT EXISTS idx_payments_at ON order_payments(at);
+      CREATE INDEX IF NOT EXISTS idx_refunds_at ON order_refunds(at);
+      CREATE INDEX IF NOT EXISTS idx_refunds_payment ON order_refunds(payment_id);
+      CREATE INDEX IF NOT EXISTS idx_items_category ON items(category_id);
+      CREATE INDEX IF NOT EXISTS idx_modifiers_group ON modifiers(group_id);
+      CREATE INDEX IF NOT EXISTS idx_item_groups_group ON item_modifier_groups(group_id);`);
+  } },
+  // 3: VAT. Each item has a rate for eating in and one for takeaway (in basis points: 2000 = 20%), and every
+  // order line keeps the rate it was sold at, like its price, so a later change never alters old sales.
+  { up(db) {
+    db.exec(`ALTER TABLE items ADD COLUMN vat_rate_bp INTEGER NOT NULL DEFAULT 2000;
+      ALTER TABLE items ADD COLUMN takeaway_vat_rate_bp INTEGER NOT NULL DEFAULT 2000;
+      ALTER TABLE order_lines ADD COLUMN vat_rate_bp INTEGER NOT NULL DEFAULT 2000;`);
+    // The menu already loaded: cold food and milk drinks are zero-rated to take away (same as data/menu.seed.json)
+    db.exec(`UPDATE items SET takeaway_vat_rate_bp = 0 WHERE category_id IN
+        (SELECT id FROM categories WHERE name IN ('Desserts', 'Cookies', 'Milkshakes', 'Cold Sandwiches'));
+      UPDATE items SET takeaway_vat_rate_bp = 0 WHERE name IN ('Iced Latte', 'Glass Of Milk');
+      UPDATE items SET takeaway_vat_rate_bp = 2000 WHERE name = 'Caramel Shortbread';
+      UPDATE order_lines SET vat_rate_bp = (SELECT i.takeaway_vat_rate_bp FROM items i WHERE i.id = order_lines.item_id)
+        WHERE item_id IS NOT NULL AND order_id IN (SELECT id FROM orders WHERE order_type != 'eat_in');`);
+  } },
+  // 4: real foreign keys on orders.customer_id and orders.group_id. SQLite can't add a foreign key to an existing
+  // column, so the orders table is rebuilt (SQLite's documented 12-step way) with the same columns and rows.
+  { foreignKeysOff: true, up(db) {
+    db.exec(`UPDATE orders SET customer_id = NULL WHERE customer_id IS NOT NULL AND customer_id NOT IN (SELECT id FROM customers);
+      UPDATE orders SET group_id = NULL WHERE group_id IS NOT NULL AND group_id NOT IN (SELECT id FROM orders);
+      CREATE TABLE orders_new (
+        id INTEGER PRIMARY KEY,
+        number INTEGER NOT NULL,
+        business_day TEXT NOT NULL,
+        order_type TEXT NOT NULL,
+        customer_name TEXT,
+        customer_phone TEXT,
+        delivery_address TEXT,
+        table_ref TEXT,
+        group_id INTEGER REFERENCES orders(id),
+        taken_by TEXT,
+        discount_kind TEXT,
+        discount_value INTEGER,
+        discount_pence INTEGER NOT NULL DEFAULT 0,
+        discount_reason TEXT,
+        void_reason TEXT,
+        voided_by TEXT,
+        voided_at TEXT,
+        notes TEXT,
+        status TEXT NOT NULL DEFAULT 'new',
+        payment_method TEXT NOT NULL,
+        subtotal_pence INTEGER NOT NULL,
+        total_pence INTEGER NOT NULL,
+        cash_tendered_pence INTEGER,
+        card_checkout_id TEXT,
+        card_payment_id TEXT,
+        paid_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        refunded_pence INTEGER NOT NULL DEFAULT 0,
+        customer_id INTEGER REFERENCES customers(id),
+        loyalty_reward_pence INTEGER NOT NULL DEFAULT 0,
+        loyalty_sausages_used INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (business_day, number)
+      );`);
+    const cols = db.prepare('PRAGMA table_info(orders_new)').all().map((c) => c.name).join(', ');
+    db.exec(`INSERT INTO orders_new (${cols}) SELECT ${cols} FROM orders;
+      DROP TABLE orders;
+      ALTER TABLE orders_new RENAME TO orders;
+      CREATE INDEX idx_orders_status ON orders(status);
+      CREATE INDEX idx_orders_day ON orders(business_day);
+      CREATE INDEX idx_orders_customer ON orders(customer_id);
+      CREATE INDEX idx_orders_group ON orders(group_id);
+      CREATE INDEX idx_orders_created ON orders(created_at);`);
+  } },
+];
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+function migrate(db) {
+  let version = db.prepare('PRAGMA user_version').get().user_version;
+  if (version > MIGRATIONS.length) throw new Error(`The database is version ${version} but this code only knows up to ${MIGRATIONS.length}. Deploy newer code.`);
+  for (; version < MIGRATIONS.length; version++) {
+    const m = MIGRATIONS[version];
+    if (m.foreignKeysOff) db.exec('PRAGMA foreign_keys = OFF'); // can't be changed inside a transaction
+    try {
+      tx(db, () => {
+        m.up(db);
+        const bad = db.prepare('PRAGMA foreign_key_check').all();
+        if (bad.length) throw new Error(`Migration ${version + 1} left ${bad.length} broken references, e.g. ${JSON.stringify(bad[0])}`);
+        db.exec(`PRAGMA user_version = ${version + 1}`);
+      });
+    } finally {
+      if (m.foreignKeysOff) db.exec('PRAGMA foreign_keys = ON');
+    }
+  }
+}
+
 export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA);
-  // Lightweight migrations for databases created by earlier versions
-  const itemCols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
-  if (!itemCols.includes('sold_out')) db.exec('ALTER TABLE items ADD COLUMN sold_out INTEGER NOT NULL DEFAULT 0');
-  const orderCols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
-  for (const [col, type] of [['card_checkout_id', 'TEXT'], ['card_payment_id', 'TEXT'], ['paid_at', 'TEXT'], ['customer_phone', 'TEXT'], ['delivery_address', 'TEXT'], ['group_id', 'INTEGER'], ['taken_by', 'TEXT'], ['discount_kind', 'TEXT'], ['discount_value', 'INTEGER'],
-    ['discount_pence', 'INTEGER NOT NULL DEFAULT 0'], ['discount_reason', 'TEXT'], ['void_reason', 'TEXT'], ['voided_by', 'TEXT'], ['voided_at', 'TEXT'],
-    ['refunded_pence', 'INTEGER NOT NULL DEFAULT 0'], ['customer_id', 'INTEGER'], ['loyalty_reward_pence', 'INTEGER NOT NULL DEFAULT 0'], ['loyalty_sausages_used', 'INTEGER NOT NULL DEFAULT 0']]) {
-    if (!orderCols.includes(col)) db.exec(`ALTER TABLE orders ADD COLUMN ${col} ${type}`);
-  }
-  db.exec('CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id)');
-  const lineCols = db.prepare('PRAGMA table_info(order_lines)').all().map((c) => c.name);
-  if (!lineCols.includes('removed_at')) db.exec('ALTER TABLE order_lines ADD COLUMN removed_at TEXT'); // removed by an amendment; kept for the KDS
-  const payCols = db.prepare('PRAGMA table_info(order_payments)').all().map((c) => c.name);
-  for (const col of ['card_fingerprint', 'card_brand', 'card_last4']) if (!payCols.includes(col)) db.exec(`ALTER TABLE order_payments ADD COLUMN ${col} TEXT`);
-  db.exec('CREATE INDEX IF NOT EXISTS idx_payments_card ON order_payments(card_fingerprint)');
+  // busy_timeout: a script opening the same file while the app runs waits for its turn instead of failing
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  // The baseline tables (version 0); migrations take it from there
+  if (db.prepare('PRAGMA user_version').get().user_version === 0) db.exec(SCHEMA);
+  migrate(db);
   if (db.prepare('SELECT COUNT(*) AS n FROM floor_tables').get().n === 0) setTables(db, DEFAULT_TABLES);
   return db;
 }
@@ -260,7 +366,7 @@ export function getMenu(db) {
       id: c.id, name: c.name, colour: c.colour,
       items: items.filter((i) => i.category_id === c.id).map((i) => ({
         id: i.id, name: i.name, description: i.description,
-        price_pence: i.price_pence, station: i.station, sold_out: !!i.sold_out,
+        price_pence: i.price_pence, station: i.station, sold_out: !!i.sold_out, vat_rate_bp: i.vat_rate_bp, takeaway_vat_rate_bp: i.takeaway_vat_rate_bp,
         modifier_groups: (itemGroups.get(i.id) || []).map((gid) => groupMap.get(gid)).filter(Boolean),
       })),
     })),
@@ -284,12 +390,17 @@ export function importMenu(db, menu) {
     }
 
     const insCat = db.prepare('INSERT INTO categories (name, colour, sort) VALUES (?, ?, ?)');
-    const insItem = db.prepare('INSERT INTO items (category_id, name, description, price_pence, sort, station, sold_out) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const insItem = db.prepare(`INSERT INTO items (category_id, name, description, price_pence, sort, station, sold_out, vat_rate_bp, takeaway_vat_rate_bp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const insLink = db.prepare('INSERT INTO item_modifier_groups (item_id, group_id, sort) VALUES (?, ?, ?)');
     (menu.categories || []).forEach((c, ci) => {
       const { lastInsertRowid: cid } = insCat.run(c.name, c.colour ?? null, ci);
       (c.items || []).forEach((it, ii) => {
-        const { lastInsertRowid: iid } = insItem.run(cid, it.name, it.description ?? null, toPence(it.price), ii, it.station ?? c.station ?? null, it.sold_out ? 1 : 0);
+        // VAT in percent, on the item or its category. Eating in is always standard rate in UK catering;
+        // takeaway can differ (cold food is usually zero-rated), so it has its own rate that defaults to the eat-in one.
+        const vat = vatBp(it.vat ?? c.vat ?? 20, it.name);
+        const takeaway = vatBp(it.takeaway_vat ?? c.takeaway_vat ?? (it.vat ?? c.vat ?? 20), it.name);
+        const { lastInsertRowid: iid } = insItem.run(cid, it.name, it.description ?? null, toPence(it.price), ii, it.station ?? c.station ?? null, it.sold_out ? 1 : 0, vat, takeaway);
         (it.modifiers || []).forEach((key, gi) => {
           const gid = groupIds.get(key);
           if (!gid) throw new Error(`Item "${it.name}" uses unknown modifier group "${key}"`);
@@ -304,6 +415,14 @@ function toPence(pounds) {
   return Math.round(Number(pounds) * 100);
 }
 
+// UK VAT rates: standard 20%, reduced 5%, zero 0%. Stored in basis points (2000 = 20%).
+export const VAT_RATES_BP = [2000, 500, 0];
+function vatBp(percent, what) {
+  const bp = Math.round(Number(percent) * 100);
+  if (!VAT_RATES_BP.includes(bp)) throw new OrderError(`${what}: VAT must be 20, 5 or 0 (got ${percent})`);
+  return bp;
+}
+
 export function setItemSoldOut(db, id, soldOut) {
   const res = db.prepare('UPDATE items SET sold_out = ? WHERE id = ? AND active = 1').run(soldOut ? 1 : 0, id);
   return res.changes > 0;
@@ -315,10 +434,13 @@ export class OrderError extends Error {
   constructor(msg) { super(msg); this.status = 400; }
 }
 
-function insertLine(db, orderId, l) {
+// Eat in pays the item's eat-in VAT rate; takeaway, collection and delivery pay its takeaway rate
+const lineVatBp = (item, orderType) => (orderType === 'eat_in' ? item.vat_rate_bp : item.takeaway_vat_rate_bp) ?? 2000;
+
+function insertLine(db, orderId, l, orderType) {
   const { lastInsertRowid } = db.prepare(`INSERT INTO order_lines
-    (order_id, item_id, name, station, quantity, unit_price_pence, line_total_pence, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(orderId, l.item.id ?? null, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes);
+    (order_id, item_id, name, station, quantity, unit_price_pence, line_total_pence, notes, vat_rate_bp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(orderId, l.item.id ?? null, l.item.name, l.item.station, l.qty, l.unit, l.total, l.notes, lineVatBp(l.item, orderType));
   const insMod = db.prepare(`INSERT INTO order_line_modifiers (line_id, modifier_id, group_name, name, price_pence) VALUES (?, ?, ?, ?, ?)`);
   for (const m of l.mods) insMod.run(Number(lastInsertRowid), m.id, m.group_name, m.name, m.price_pence);
   return Number(lastInsertRowid);
@@ -338,7 +460,10 @@ function priceLine(db, line, { allowSoldOut = false } = {}) {
       if (!name) throw new OrderError('Custom item needs a name');
       if (!Number.isInteger(price) || price < 0 || price > 50000) throw new OrderError(`Bad price for ${name}`);
       if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new OrderError(`Bad quantity for ${name}`);
-      return { item: { id: null, name, station: line.station || 'kitchen' }, qty, mods: [], unit: price, total: price * qty, notes: line.notes?.trim() || null };
+      // Custom items are standard rated unless the till says otherwise (e.g. 0 for a cold takeaway item)
+      const vat = line.custom_vat_rate_bp == null ? 2000 : Number(line.custom_vat_rate_bp);
+      if (!VAT_RATES_BP.includes(vat)) throw new OrderError(`Bad VAT rate for ${name}`);
+      return { item: { id: null, name, station: line.station || 'kitchen', vat_rate_bp: vat, takeaway_vat_rate_bp: vat }, qty, mods: [], unit: price, total: price * qty, notes: line.notes?.trim() || null };
     }
     const item = getItem.get(line.item_id);
     if (!item) throw new OrderError(`Unknown item ${line.item_id}`);
@@ -424,7 +549,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
       member?.id ?? null, reward, reward ? LOYALTY.sausages_for_reward : 0,
     );
     const orderId = Number(lastInsertRowid);
-    for (const l of priced) insertLine(db, orderId, l);
+    for (const l of priced) insertLine(db, orderId, l, input.order_type);
     db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitPayment ? 'pending_payment' : 'new', ts);
     // Paid in full at the till: record it in the payments ledger too
     if (!awaitPayment && ['cash', 'card'].includes(input.payment_method) && total > 0) {
@@ -460,6 +585,7 @@ export function getOrder(db, id) {
     last_amended_at: amendments.length ? amendments[amendments.length - 1].at : null,
     loyalty: o.customer_id != null ? orderLoyalty(db, o) : null,
     paid_pence: paid,
+    vat: orderVat(lines.filter((l) => !l.removed_at), o.discount_pence + o.loyalty_reward_pence),
     // Still to pay: the whole bill while waiting for payment, or what an amendment added on
     remaining_pence: o.status === 'cancelled' || (!payments.length && ['cash', 'card'].includes(o.payment_method) && o.status !== 'pending_payment')
       ? 0 : Math.max(0, o.total_pence - paid),
@@ -572,7 +698,7 @@ export function amendOrder(db, id, input = {}, now = new Date()) {
     const line = live.get(Number(c.line_id));
     if (!line || removeIds.includes(line.id)) throw new OrderError(`Line ${c.line_id} is not on this order`);
     const next = priceLine(db, line.item_id == null
-      ? { custom_name: line.name, custom_price_pence: line.unit_price_pence, quantity: c.quantity ?? line.quantity, notes: c.notes !== undefined ? c.notes : line.notes, station: line.station }
+      ? { custom_name: line.name, custom_price_pence: line.unit_price_pence, custom_vat_rate_bp: line.vat_rate_bp, quantity: c.quantity ?? line.quantity, notes: c.notes !== undefined ? c.notes : line.notes, station: line.station }
       : { item_id: line.item_id, quantity: c.quantity ?? line.quantity, notes: c.notes !== undefined ? c.notes : line.notes,
         modifier_ids: c.modifier_ids ?? line.modifiers.map((m) => m.modifier_id) }, { allowSoldOut: true });
     const before = lineText(line);
@@ -600,7 +726,7 @@ export function amendOrder(db, id, input = {}, now = new Date()) {
       for (const m of next.mods) insMod.run(line.id, m.id, m.group_name, m.name, m.price_pence);
     }
     for (const l of adds) {
-      const lid = insertLine(db, o.id, l);
+      const lid = insertLine(db, o.id, l, o.order_type);
       changes.push({ kind: 'added', line_id: lid, name: l.item.name, quantity: l.qty, after: lineText({ quantity: l.qty, name: l.item.name, modifiers: l.mods, notes: l.notes }) });
     }
     if (newNotes !== undefined && newNotes !== (o.notes || null)) {
@@ -939,6 +1065,87 @@ export function popularItems(db, { days = 28, limit = 20, now = new Date() } = {
     .all(since, Math.max(1, Math.min(60, Number(limit) || 20))).map((r) => ({ item_id: r.item_id, count: r.count }));
 }
 
+// ---------- VAT ----------
+// Menu prices include VAT. The VAT in a VAT-inclusive amount at rate r is amount × r / (100% + r).
+// A bill discount or loyalty reward lowers what was actually paid, so it is shared across the VAT rates in
+// proportion to their sales before the VAT is worked out.
+
+const vatIn = (gross, bp) => Math.round((gross * bp) / (10000 + bp));
+
+/** Splits `total` pence across `weights` in proportion, in whole pence that add up exactly (largest remainder). */
+export function shareOut(total, weights) {
+  const sum = weights.reduce((t, w) => t + w, 0);
+  if (!sum || !total) return weights.map(() => 0);
+  const raw = weights.map((w) => (total * w) / sum);
+  const out = raw.map(Math.floor);
+  let left = total - out.reduce((t, x) => t + x, 0);
+  const order = raw.map((r, i) => [r - Math.floor(r), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (const [, i] of order) { if (left <= 0) break; out[i]++; left--; }
+  return out;
+}
+
+/** Gross by VAT rate ({ rate_bp: pence }) after taking off `reduction` pence, as [{ rate_bp, gross_pence, vat_pence, net_pence }]. */
+function vatRows(byRate, reduction) {
+  const rates = Object.keys(byRate).map(Number).sort((a, b) => b - a);
+  const cut = shareOut(Math.min(reduction, rates.reduce((t, r) => t + byRate[r], 0)), rates.map((r) => byRate[r]));
+  return rates.map((r, i) => {
+    const gross = byRate[r] - cut[i];
+    const vat = vatIn(gross, r);
+    return { rate_bp: r, gross_pence: gross, vat_pence: vat, net_pence: gross - vat };
+  });
+}
+
+/** VAT on one order: its live lines, less the discount and loyalty reward. */
+export function orderVat(lines, reductionPence = 0) {
+  const byRate = {};
+  for (const l of lines) byRate[l.vat_rate_bp] = (byRate[l.vat_rate_bp] || 0) + l.line_total_pence;
+  const rates = vatRows(byRate, reductionPence);
+  return { rates, vat_pence: rates.reduce((t, r) => t + r.vat_pence, 0), net_pence: rates.reduce((t, r) => t + r.net_pence, 0) };
+}
+
+/** VAT in a refund: the money given back is shared across the order's VAT rates in the same proportion as it was paid. */
+export function refundVat(vat, amountPence) {
+  const live = vat.rates.filter((r) => r.gross_pence > 0);
+  const parts = shareOut(Math.min(amountPence, live.reduce((t, r) => t + r.gross_pence, 0)), live.map((r) => r.gross_pence));
+  return live.map((r, i) => ({ rate_bp: r.rate_bp, gross_pence: parts[i], vat_pence: vatIn(parts[i], r.rate_bp) }));
+}
+
+/** Each order's VAT ({ rates }), worked out from its lines in one query. Map of order id → orderVat result. */
+export function vatByOrder(db, ids) {
+  const json = JSON.stringify([...new Set(ids)]);
+  const byOrder = new Map();
+  for (const r of db.prepare(`SELECT l.order_id, l.vat_rate_bp, SUM(l.line_total_pence) AS gross FROM order_lines l
+    WHERE l.removed_at IS NULL AND l.order_id IN (SELECT value FROM json_each(?)) GROUP BY l.order_id, l.vat_rate_bp`).all(json)) {
+    if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, {});
+    byOrder.get(r.order_id)[r.vat_rate_bp] = r.gross;
+  }
+  const out = new Map();
+  for (const o of db.prepare('SELECT id, status, discount_pence, loyalty_reward_pence FROM orders WHERE id IN (SELECT value FROM json_each(?))').all(json)) {
+    const rates = vatRows(byOrder.get(o.id) || {}, o.discount_pence + o.loyalty_reward_pence);
+    out.set(o.id, { status: o.status, rates, vat_pence: rates.reduce((t, r) => t + r.vat_pence, 0) });
+  }
+  return out;
+}
+
+/**
+ * VAT for a report: VAT on sales (orders not voided), less VAT on refunds given in the period.
+ * Refunds on voided orders are left out, because those sales were never counted.
+ * orders: order rows; refunds: refund rows with order_id and amount_pence.
+ */
+export function vatSummary(db, orders, refunds = []) {
+  const vat = vatByOrder(db, [...orders.map((o) => o.id), ...refunds.map((r) => r.order_id)]);
+  const out = {};
+  const row = (bp) => (out[bp] ??= { rate_bp: bp, sales_pence: 0, sales_vat_pence: 0, refunds_pence: 0, refunds_vat_pence: 0 });
+  for (const o of orders) for (const r of vat.get(o.id).rates) { const x = row(r.rate_bp); x.sales_pence += r.gross_pence; x.sales_vat_pence += r.vat_pence; }
+  for (const f of refunds) {
+    if (vat.get(f.order_id)?.status === 'cancelled') continue;
+    for (const r of refundVat(vat.get(f.order_id), f.amount_pence)) { const x = row(r.rate_bp); x.refunds_pence += r.gross_pence; x.refunds_vat_pence += r.vat_pence; }
+  }
+  const rates = Object.values(out).sort((a, b) => b.rate_bp - a.rate_bp).map((x) => ({ ...x, vat_pence: x.sales_vat_pence - x.refunds_vat_pence }));
+  const total = (k) => rates.reduce((t, x) => t + x[k], 0);
+  return { rates, sales_vat_pence: total('sales_vat_pence'), refunds_vat_pence: total('refunds_vat_pence'), vat_pence: total('vat_pence') };
+}
+
 // ---------- End of day ----------
 
 /** Takings for one day, for cashing up. */
@@ -957,7 +1164,7 @@ export function dayReport(db, day = londonDay()) {
     WHERE o.business_day = ? AND o.status = 'cancelled' GROUP BY r.method`).all(day);
   for (const r of voidRefunded) { refunds[r.method] = (refunds[r.method] || 0) - r.pence; if (refunds[r.method] <= 0) delete refunds[r.method]; }
   // Refunds given today (whatever day the order was), by method
-  const given = db.prepare(`SELECT method, amount_pence, at FROM order_refunds WHERE at >= ? AND at <= ?`)
+  const given = db.prepare(`SELECT order_id, method, amount_pence, at FROM order_refunds WHERE at >= ? AND at <= ?`)
     .all(new Date(Date.parse(day + 'T00:00:00Z') - 86400000).toISOString(), new Date(Date.parse(day + 'T00:00:00Z') + 2 * 86400000).toISOString())
     .filter((r) => londonDay(new Date(r.at)) === day);
   const refundedToday = {};
@@ -984,12 +1191,14 @@ export function dayReport(db, day = londonDay()) {
     voids: { count: voids.length, pence: sum(voids, (o) => o.total_pence), refunded_pence: refunds },
     by_type: byType,
     average_pence: live.length ? Math.round(sum(live, (o) => o.total_pence) / live.length) : 0,
+    vat: vatSummary(db, live, given),
   };
 }
 
 // ---------- Settings ----------
 
-const SETTING_DEFAULTS = { deliveries_enabled: true };
+// business_name, business_address and vat_number are printed on VAT receipts
+const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '' };
 
 export function getSettings(db) {
   const out = { ...SETTING_DEFAULTS };
@@ -1003,7 +1212,8 @@ export function updateSettings(db, patch) {
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in SETTING_DEFAULTS)) throw new OrderError(`Unknown setting ${k}`);
     if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
-    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(v));
+    const value = typeof v === 'string' ? v.trim().slice(0, 300) : v;
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(value));
   }
   return getSettings(db);
 }

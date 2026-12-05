@@ -638,6 +638,8 @@
    "name": "Hot Sandwiches",
    "colour": "#d9480f",
    "station": "kitchen",
+   "vat": 20,
+   "takeaway_vat": 20,
    "items": [
     {
      "name": "Bacon Sandwich",
@@ -720,6 +722,8 @@
    "name": "Full Breakfast",
    "colour": "#e8590c",
    "station": "kitchen",
+   "vat": 20,
+   "takeaway_vat": 20,
    "items": [
     {
      "name": "Large Breakfast",
@@ -769,6 +773,8 @@
    "name": "Hot Drinks",
    "colour": "#8d5524",
    "station": "drinks",
+   "vat": 20,
+   "takeaway_vat": 20,
    "items": [
     {
      "name": "Tea",
@@ -857,6 +863,8 @@
    "name": "Desserts",
    "colour": "#c2255c",
    "station": "counter",
+   "vat": 20,
+   "takeaway_vat": 0,
    "items": [
     {
      "name": "Coconut Jam Drops",
@@ -866,7 +874,8 @@
     {
      "name": "Caramel Shortbread",
      "price": 3.5,
-     "sold_out": true
+     "sold_out": true,
+     "takeaway_vat": 20
     },
     {
      "name": "Jammy Dodger Blondie",
@@ -889,6 +898,8 @@
    "name": "Cookies",
    "colour": "#b5651d",
    "station": "counter",
+   "vat": 20,
+   "takeaway_vat": 0,
    "items": [
     {
      "name": "Biscoff Stuffed",
@@ -921,6 +932,8 @@
    "name": "Milkshakes",
    "colour": "#e64980",
    "station": "drinks",
+   "vat": 20,
+   "takeaway_vat": 0,
    "items": [
     {
      "name": "Chocolate Milkshake",
@@ -949,6 +962,8 @@
    "name": "Cold Drinks",
    "colour": "#1c7ed6",
    "station": "drinks",
+   "vat": 20,
+   "takeaway_vat": 20,
    "items": [
     {
      "name": "Bottled Water",
@@ -977,7 +992,8 @@
       "coffee_syrup",
       "iced_coffee_extras",
       "extra_coffee"
-     ]
+     ],
+     "takeaway_vat": 0
     },
     {
      "name": "Orange Juice",
@@ -985,7 +1001,8 @@
     },
     {
      "name": "Glass Of Milk",
-     "price": 1.5
+     "price": 1.5,
+     "takeaway_vat": 0
     },
     {
      "name": "Can of Pepsi Max",
@@ -1024,6 +1041,8 @@
    "name": "Cold Sandwiches",
    "colour": "#2b8a3e",
    "station": "counter",
+   "vat": 20,
+   "takeaway_vat": 0,
    "items": [
     {
      "name": "Cheese Sandwich",
@@ -1084,6 +1103,8 @@
    "name": "Chips, Jackets",
    "colour": "#f59f00",
    "station": "kitchen",
+   "vat": 20,
+   "takeaway_vat": 20,
    "items": [
     {
      "name": "Chips",
@@ -1120,6 +1141,8 @@
    "name": "Toast & Light Bites",
    "colour": "#e0a100",
    "station": "kitchen",
+   "vat": 20,
+   "takeaway_vat": 20,
    "items": [
     {
      "name": "Beans on Toast",
@@ -1200,6 +1223,8 @@
    "name": "Extras & Sides",
    "colour": "#5c7cfa",
    "station": "kitchen",
+   "vat": 20,
+   "takeaway_vat": 20,
    "items": [
     {
      "name": "Fried Egg",
@@ -1276,5 +1301,6 @@
     }
    ]
   }
- ]
+ ],
+ "_vat": "VAT in percent: 'vat' is for eating in (always 20 in UK catering), 'takeaway_vat' for takeaway, collection and delivery. Set on a category or an item; an item's own value wins. Hot food and hot drinks, soft drinks, water and juice are 20 to take away. Cold food such as sandwiches, cakes and cookies, and milk drinks, are usually 0 to take away. Check with the accountant."
 }

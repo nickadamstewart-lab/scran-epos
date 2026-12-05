@@ -2,7 +2,7 @@
 // Everything under /management/api needs a manager sign-in. The password is never stored:
 // the server only has MANAGER_PASS_HASH (make one with `npm run manager-password`).
 import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
-import { getOrder, londonDay } from './db.js';
+import { getOrder, londonDay, vatSummary, vatByOrder } from './db.js';
 import { getStaff } from './kds.js';
 
 const COOKIE = 'scran_mgr';
@@ -137,7 +137,7 @@ export function salesSummary(db, { from, to }, compare = null) {
   // Items and categories. Line totals are before any bill discount.
   const lines = db.prepare(`SELECT l.item_id, l.name, l.quantity, l.line_total_pence, c.name AS category FROM order_lines l
     JOIN orders o ON o.id = l.order_id LEFT JOIN items i ON i.id = l.item_id LEFT JOIN categories c ON c.id = i.category_id
-    WHERE ${LIVE} AND o.business_day BETWEEN ? AND ?`).all(from, to);
+    WHERE ${LIVE} AND l.removed_at IS NULL AND o.business_day BETWEEN ? AND ?`).all(from, to);
   const items = new Map();
   const cats = new Map();
   for (const l of lines) {
@@ -182,6 +182,7 @@ export function salesSummary(db, { from, to }, compare = null) {
       voids: { count: voids.length, pence: sum(voids, (o) => o.total_pence) },
       unpaid_pence: sum(live.filter((o) => o.payment_method === 'unpaid'), (o) => o.total_pence),
       customers: new Set(live.filter((o) => o.customer_id != null).map((o) => o.customer_id)).size,
+      vat: vatSummary(db, live, refunds),
     },
     // What to compare against: the range asked for (e.g. the same day last week), or the same number of days just before
     previous: (() => {
@@ -211,7 +212,7 @@ export function listRangeOrders(db, { from, to, q, limit = 300 }) {
   const rows = db.prepare(`SELECT o.id, o.number, o.business_day, o.created_at, o.order_type, o.customer_name, o.status, o.payment_method,
       o.total_pence, o.refunded_pence, o.discount_kind, o.taken_by,
       (SELECT GROUP_CONCAT(COALESCE(p.card_last4, ''), ',') FROM order_payments p WHERE p.order_id = o.id) AS last4s,
-      (SELECT SUM(l.quantity) FROM order_lines l WHERE l.order_id = o.id) AS items
+      (SELECT SUM(l.quantity) FROM order_lines l WHERE l.order_id = o.id AND l.removed_at IS NULL) AS items
     FROM orders o WHERE o.status != 'pending_payment' AND o.business_day BETWEEN ? AND ? ORDER BY o.id DESC`).all(from, to);
   const hits = text ? rows.filter((o) => String(o.number) === text || (o.customer_name || '').toLowerCase().includes(text) || (o.last4s || '').split(',').includes(text)) : rows;
   return {
@@ -245,10 +246,12 @@ const pounds = (p) => (p / 100).toFixed(2);
 /** Every order in the range as CSV, for a spreadsheet or the accountant. */
 export function ordersCsv(db, range) {
   const { orders } = listRangeOrders(db, { ...range, limit: Infinity });
-  const head = ['Day', 'Time', 'Ticket', 'Type', 'Customer', 'Status', 'Paid by', 'Items', 'Total', 'Refunded', 'Taken by'];
+  const head = ['Day', 'Time', 'Ticket', 'Type', 'Customer', 'Status', 'Paid by', 'Items', 'Total', 'VAT', 'Net of VAT', 'Refunded', 'Taken by'];
+  const vat = new Map([...vatByOrder(db, orders.map((o) => o.id))].map(([id, v]) => [id, v.vat_pence]));
   const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit' });
   const rows = orders.reverse().map((o) => [o.business_day, timeFmt.format(new Date(o.created_at)), o.number, o.order_type, o.customer_name,
-    o.status === 'cancelled' ? 'voided' : o.status, o.payment_method, o.items, pounds(o.total_pence), pounds(o.refunded_pence || 0), o.taken_by_name]);
+    o.status === 'cancelled' ? 'voided' : o.status, o.payment_method, o.items, pounds(o.total_pence), pounds(vat.get(o.id)), pounds(o.total_pence - vat.get(o.id)),
+    pounds(o.refunded_pence || 0), o.taken_by_name]);
   return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 

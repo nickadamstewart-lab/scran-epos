@@ -295,7 +295,14 @@
         <div class="row total"><span>Takings after refunds</span><span class="money">${money(t.net_pence)}</span></div>
         ${t.unpaid_pence ? `<div class="row muted"><span>Still to pay (pay later)</span><span class="money">${money(t.unpaid_pence)}</span></div>` : ''}
         <div class="row muted"><span>Voided bills (not counted)</span><span class="money">${money(t.voids.pence)}</span></div>
-      </div></section>`;
+      </div></section>
+
+      ${t.vat ? `<section class="card"><h2>VAT</h2><div class="sum-rows">
+        ${t.vat.rates.map((v) => `<div class="row"><span>${v.rate_bp / 100}% on ${money(v.sales_pence)} sales</span><span class="money">${money(v.sales_vat_pence)}</span></div>`).join('')}
+        ${t.vat.refunds_vat_pence ? `<div class="row"><span>VAT on refunds</span><span class="money">−${money(t.vat.refunds_vat_pence)}</span></div>` : ''}
+        <div class="row total"><span>VAT due</span><span class="money">${money(t.vat.vat_pence)}</span></div>
+        <div class="row muted"><span>Sales after refunds, less VAT</span><span class="money">${money(t.net_pence - t.vat.vat_pence)}</span></div>
+      </div></section>` : ''}`;
   }
 
   // ---------- Items ----------

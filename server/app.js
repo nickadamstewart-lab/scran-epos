@@ -7,6 +7,7 @@ import { getMenu, importMenu, amendOrder, popularItems, customerInsight, planRef
 
 import { mountKds, getStaff } from './kds.js';
 import { mountManagement } from './management.js';
+import { receiptHtml } from './receipt.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -72,6 +73,13 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
     const o = getOrder(db, Number(req.params.id));
     if (!o) return res.status(404).json({ error: 'Not found' });
     res.json(o);
+  });
+
+  // Printable (VAT) receipt for an order
+  app.get('/api/orders/:id/receipt', (req, res) => {
+    const o = getOrder(db, Number(req.params.id));
+    if (!o) return res.status(404).send('Order not found');
+    res.set('Content-Type', 'text/html; charset=utf-8').send(receiptHtml(o, getSettings(db)));
   });
 
   app.post('/api/orders', (req, res) => {
