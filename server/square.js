@@ -9,12 +9,17 @@
 //   square_app: SQUARE_MODE=square_app + SQUARE_APPLICATION_ID. The till (on an iPad/iPhone) hands the
 //             amount to the Square Point of Sale app on the same device, which takes the card on a
 //             Square Reader (or Tap to Pay on iPhone) and returns to the till. No server calls to Square.
+//   sumup:    SUMUP_API_KEY + SUMUP_MERCHANT_CODE set: a SumUp Solo through SumUp's Cloud API (server/sumup.js).
 //   manual:   nothing set. Staff key the amount into the card machine themselves and press
 //             "Confirm" on the till (how it worked before).
 import { randomUUID } from 'node:crypto';
+import { sumupFromEnv } from './sumup.js';
 
 
 export function createCardReader(env = process.env, fetchImpl = globalThis.fetch) {
+  // SumUp Solo (server/sumup.js) when its keys are set: it takes priority over the Square settings
+  const sumup = sumupFromEnv(env, fetchImpl);
+  if (sumup) return sumup;
   if (env.SQUARE_MODE === 'simulate') return simulatedReader(Number(env.SIMULATE_DELAY_MS ?? 4000));
   if (env.SQUARE_MODE === 'square_app') {
     if (!env.SQUARE_APPLICATION_ID) throw new Error('SQUARE_MODE=square_app needs SQUARE_APPLICATION_ID');

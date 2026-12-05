@@ -9,7 +9,7 @@ services:
     container_name: scranepos-app
     build: .
     env_file:
-      - path: .env # SQUARE_* settings, never committed (see .env.example)
+      - path: .env # SUMUP_* / SQUARE_* settings, never committed (see .env.example)
         required: false
     environment:
       DB_FILE: /data/scran.db
