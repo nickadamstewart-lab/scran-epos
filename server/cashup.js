@@ -10,7 +10,33 @@ import { londonDay, dayReport, OrderError } from './db.js';
 
 // Notes and coins in a UK till, in pence
 export const DENOMINATIONS = [5000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5, 2, 1];
+// The usual float, coin by coin (pence value => how many). £100 in all. Saved over with setFloatMakeup.
+export const DEFAULT_FLOAT_MAKEUP = { 1000: 2, 500: 4, 200: 10, 100: 20, 50: 20, 20: 25, 10: 30, 5: 20, 2: 25, 1: 50 };
 export const DEFAULT_FLOAT_PENCE = 10000;
+
+export function getFloatMakeup(db) {
+  const r = db.prepare("SELECT value FROM settings WHERE key = 'float_makeup'").get();
+  return r ? JSON.parse(r.value) : { ...DEFAULT_FLOAT_MAKEUP };
+}
+
+export function setFloatMakeup(db, counts) {
+  const clean = cleanCounts(counts);
+  if (countTotal(clean) === 0) fail('The float needs at least one coin or note');
+  db.prepare("INSERT INTO settings (key, value) VALUES ('float_makeup', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(clean));
+  return clean;
+}
+
+// Only real denominations with a count above 0, as whole numbers
+function cleanCounts(counts) {
+  const out = {};
+  for (const [value, n] of Object.entries(counts || {})) {
+    const v = Number(value);
+    if (!DENOMINATIONS.includes(v)) fail(`${value}p isn't a UK note or coin`);
+    const k = pence(n || 0, 'A count');
+    if (k) out[v] = k;
+  }
+  return out;
+}
 
 function fail(msg) { throw new OrderError(msg); }
 
@@ -30,7 +56,13 @@ function openSession(db) {
 
 function carriedFloat(db) {
   const last = lastClosed(db);
-  return last ? last.next_float_pence : DEFAULT_FLOAT_PENCE;
+  return last ? last.next_float_pence : countTotal(getFloatMakeup(db));
+}
+
+function carriedCounts(db) {
+  const last = lastClosed(db);
+  if (!last) return getFloatMakeup(db);
+  return last.next_float_counts ? JSON.parse(last.next_float_counts) : null;
 }
 
 // The open session, starting one with the carried float if there isn't one
@@ -48,8 +80,8 @@ export function openTill(db, { float_pence, counts, by } = {}, now = new Date())
   const s = ensureSession(db, now);
   const fromCounts = counts ? countTotal(counts) : null;
   const float = fromCounts ?? (float_pence == null ? s.float_pence : pence(float_pence, 'Float'));
-  db.prepare('UPDATE cash_sessions SET float_pence = ?, float_confirmed = 1, opened_by = COALESCE(?, opened_by) WHERE id = ?')
-    .run(float, by || null, s.id);
+  db.prepare('UPDATE cash_sessions SET float_pence = ?, float_counts = ?, float_confirmed = 1, opened_by = COALESCE(?, opened_by) WHERE id = ?')
+    .run(float, counts ? JSON.stringify(cleanCounts(counts)) : null, by || null, s.id);
   return cashStatus(db, now);
 }
 
@@ -129,9 +161,10 @@ export function cashStatus(db, now = new Date()) {
   return {
     open: open ? summarise(db, open, now.toISOString()) : null,
     carried_float_pence: carriedFloat(db),
+    carried_float_counts: carriedCounts(db),
+    float_makeup: getFloatMakeup(db),
     last_cashup: last ? cashupOut(last) : null,
     denominations: DENOMINATIONS,
-    default_float_pence: DEFAULT_FLOAT_PENCE,
   };
 }
 
@@ -140,16 +173,27 @@ function cashupOut(s) {
     id: s.id, z_number: s.id, opened_at: s.opened_at, closed_at: s.closed_at, closed_by: s.closed_by,
     counts: s.counts ? JSON.parse(s.counts) : null, counted_pence: s.counted_pence, expected_pence: s.expected_pence,
     variance_pence: s.variance_pence, card_machine_pence: s.card_machine_pence, next_float_pence: s.next_float_pence,
+    next_float_counts: s.next_float_counts ? JSON.parse(s.next_float_counts) : null,
     banked_pence: s.banked_pence, notes: s.notes, summary: s.summary ? JSON.parse(s.summary) : null,
   };
 }
 
 // Count the drawer and close the session. Returns the Z report.
-export function closeTill(db, { counts, counted_pence, card_machine_pence, next_float_pence, notes, by } = {}, now = new Date()) {
+export function closeTill(db, { counts, counted_pence, float_counts, next_float_pence, card_machine_pence, notes, by } = {}, now = new Date()) {
   const s = openSession(db) || ensureSession(db, now);
   const counted = counts ? countTotal(counts) : (counted_pence == null ? fail('Count the drawer first') : pence(counted_pence, 'Counted cash'));
-  const nextFloat = next_float_pence == null ? Math.min(counted, s.float_pence) : pence(next_float_pence, 'Float for tomorrow');
+  // What stays in the drawer: coin by coin (float_counts), a plain amount, or the usual float
+  let leave = float_counts ? cleanCounts(float_counts) : null;
+  if (!leave && next_float_pence == null) leave = getFloatMakeup(db);
+  const nextFloat = leave ? countTotal(leave) : pence(next_float_pence, 'Float for tomorrow');
+  if (leave && counts) {
+    const have = cleanCounts(counts);
+    for (const [d, n] of Object.entries(leave)) {
+      if (n > (have[d] || 0)) fail(`You counted ${have[d] || 0} × ${label(Number(d))}, so you can't leave ${n}. Change the float for tomorrow.`);
+    }
+  }
   if (nextFloat > counted) fail(`There's only £${(counted / 100).toFixed(2)} in the drawer to leave as a float`);
+  const bank = leave && counts ? Object.fromEntries(Object.entries(cleanCounts(counts)).map(([d, n]) => [d, n - (leave[d] || 0)]).filter(([, n]) => n > 0)) : null;
   const cardMachine = card_machine_pence == null || card_machine_pence === '' ? null : pence(card_machine_pence, 'Card machine total');
   const at = now.toISOString();
   const sum = summarise(db, s, at);
@@ -161,15 +205,17 @@ export function closeTill(db, { counts, counted_pence, card_machine_pence, next_
     ...sum, closed_at: at, closed_by: by || null, day,
     counts: counts || null, counted_pence: counted, variance_pence: variance,
     card_machine_pence: cardMachine, card_variance_pence: cardMachine == null ? null : cardMachine - sum.card_net_pence,
-    next_float_pence: nextFloat, banked_pence: counted - nextFloat, notes: String(notes || '').trim() || null,
+    next_float_pence: nextFloat, next_float_counts: leave, bank_counts: bank, banked_pence: counted - nextFloat, notes: String(notes || '').trim() || null,
     sales,
   };
   db.prepare(`UPDATE cash_sessions SET closed_at = ?, closed_by = ?, counts = ?, counted_pence = ?, expected_pence = ?, variance_pence = ?,
-    card_machine_pence = ?, next_float_pence = ?, banked_pence = ?, notes = ?, summary = ? WHERE id = ?`)
-    .run(at, by || null, counts ? JSON.stringify(counts) : null, counted, sum.expected_cash_pence, variance,
-      cardMachine, nextFloat, counted - nextFloat, summary.notes, JSON.stringify(summary), s.id);
+    card_machine_pence = ?, next_float_pence = ?, next_float_counts = ?, banked_pence = ?, notes = ?, summary = ? WHERE id = ?`)
+    .run(at, by || null, counts ? JSON.stringify(cleanCounts(counts)) : null, counted, sum.expected_cash_pence, variance,
+      cardMachine, nextFloat, leave ? JSON.stringify(leave) : null, counted - nextFloat, summary.notes, JSON.stringify(summary), s.id);
   return cashupOut(db.prepare('SELECT * FROM cash_sessions WHERE id = ?').get(s.id));
 }
+
+const label = (p) => (p >= 100 ? `£${p / 100}` : `${p}p`);
 
 export function listCashups(db, { limit = 30 } = {}) {
   return db.prepare('SELECT * FROM cash_sessions WHERE closed_at IS NOT NULL ORDER BY id DESC LIMIT ?').all(Number(limit) || 30).map(cashupOut);
@@ -194,6 +240,7 @@ export function mountCash(app, db, broadcast = () => {}) {
   app.post('/api/cash/movements', (req, res) => send(res, () => changed(addMovement(db, req.body || {}))));
   app.delete('/api/cash/movements/:id', (req, res) => send(res, () => changed(removeMovement(db, req.params.id))));
   app.post('/api/cash/close', (req, res) => send(res, () => changed(closeTill(db, req.body || {}))));
+  app.put('/api/cash/float-makeup', (req, res) => send(res, () => changed({ float_makeup: setFloatMakeup(db, req.body?.counts) })));
   app.get('/api/cashups', (_req, res) => send(res, () => listCashups(db)));
   app.get('/api/cashups/:id', (req, res) => send(res, () => getCashup(db, req.params.id)));
 }

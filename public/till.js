@@ -1037,28 +1037,35 @@ $('#reportBtn').onclick = async () => {
 $('#reportClose').onclick = () => $('#reportDialog').close();
 
 // ---------- Cash up ----------
-// Float in the morning, paid in / out during the day, count the drawer at close, leave tomorrow's float.
-const cash = { status: null, counts: {}, float: null, cardMachine: '', notes: '', countingFloat: false };
+// Float in the morning, paid in / out during the day, count the drawer at close, leave tomorrow's float coin by coin.
+const cash = { status: null, counts: {}, leave: null, floatCounts: null, cardMachine: '', notes: '', countingFloat: false };
 const coin = (p) => (p >= 100 ? '£' + p / 100 : p + 'p');
 const who = (id) => (id ? esc(staffById(id)?.name || id) : '');
-function cashCountTotal() { return Object.entries(cash.counts).reduce((t, [v, n]) => t + Number(v) * (Number(n) || 0), 0); }
+const totalOf = (c) => Object.entries(c || {}).reduce((t, [v, n]) => t + Number(v) * (Number(n) || 0), 0);
 function cashErr(msg) { $('#cashError').textContent = msg || ''; $('#cashError').hidden = !msg; }
 
 async function loadCash() {
   cash.status = await api('api/cash');
-  const s = cash.status.open;
-  if (cash.float == null) cash.float = s ? s.float_pence : cash.status.carried_float_pence;
+  if (!cash.leave) cash.leave = { ...cash.status.float_makeup };
   renderCash();
+}
+
+// A grid of notes and coins: one number box each, with the value underneath
+function denomGrid(key, counts, note = () => '') {
+  return `<div class="denoms" data-grid="${key}">${cash.status.denominations.map((d) => `<label><span>${coin(d)}</span><input inputmode="numeric" data-denom="${d}" value="${counts[d] || ''}" placeholder="0"><small>${note(d) || (counts[d] ? gbp(d * counts[d]) : '')}</small></label>`).join('')}</div>`;
 }
 
 function renderCash() {
   const st = cash.status, s = st.open;
-  const counted = cashCountTotal();
+  const counted = totalOf(cash.counts);
   const anyCount = Object.values(cash.counts).some((n) => Number(n) > 0);
   const expected = s ? s.expected_cash_pence : st.carried_float_pence;
   const variance = counted - expected;
   const floatPence = s ? s.float_pence : st.carried_float_pence;
-  const nextFloat = Math.min(cash.float ?? floatPence, counted);
+  const leaveTotal = totalOf(cash.leave);
+  const short = st.denominations.filter((d) => anyCount && (cash.leave[d] || 0) > (Number(cash.counts[d]) || 0));
+  const bank = anyCount ? st.denominations.map((d) => [d, (Number(cash.counts[d]) || 0) - (cash.leave[d] || 0)]).filter(([, n]) => n > 0) : [];
+  const usual = JSON.stringify(Object.entries(cash.leave).filter(([, n]) => n)) === JSON.stringify(Object.entries(st.float_makeup).filter(([, n]) => n));
   const row = (label, value, cls = '') => `<tr class="${cls}"><td>${label}</td><td>${value}</td></tr>`;
   const floatLine = s && s.float_confirmed
     ? `Started with <b>${gbp(s.float_pence)}</b>${s.opened_by ? ` · counted by ${who(s.opened_by)}` : ''} at ${hhmm(s.opened_at)}${s.float_pence !== s.float_carried_pence ? ` <span class="warn">(last cash up left ${gbp(s.float_carried_pence)})</span>` : ''}`
@@ -1069,14 +1076,15 @@ function renderCash() {
     <section class="cash-sec">
       <h3>1. Float</h3>
       <p>${floatLine}</p>
-      ${cash.countingFloat ? `<div class="cash-inline"><label>Float in the drawer now £ <input id="cashFloatIn" inputmode="decimal" value="${(floatPence / 100).toFixed(2)}"></label>
+      ${cash.countingFloat ? `${denomGrid('float', cash.floatCounts, (d) => (st.carried_float_counts?.[d] ? `left ${st.carried_float_counts[d]}` : ''))}
+        <div class="cash-inline"><b>Float counted: ${gbp(totalOf(cash.floatCounts))}</b>
         <button type="button" class="primary" id="cashFloatOk">Confirm float</button><button type="button" class="ghost" id="cashFloatCancel">Cancel</button></div>`
         : (!s || !s.float_confirmed ? `<button type="button" class="ghost" id="cashFloatCount">Count the float</button>` : '')}
     </section>
     <section class="cash-sec">
       <h3>2. Paid in and out of the drawer</h3>
       ${s && s.movements.length ? `<table class="report-table cash-moves"><tbody>${s.movements.map((m) => `<tr><td>${hhmm(m.at)} · ${m.kind === 'paid_out' ? 'Paid out' : 'Paid in'} · ${esc(m.reason)}${m.by ? ' · ' + who(m.by) : ''}</td>
-        <td>${m.kind === 'paid_out' ? '−' : '+'}${gbp(m.amount_pence)} <button type="button" class="link" data-unmove="${m.id}" aria-label="Remove">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nothing yet. Use this for things like milk bought from the till, or change brought in.</p>'}
+        <td>${m.kind === 'paid_out' ? '−' : '+'}${gbp(m.amount_pence)} <button type="button" class="link" data-unmove="${m.id}" aria-label="Remove">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nothing yet. Use this for cash taken out to buy things like milk, or change put in.</p>'}
       <div class="cash-inline">
         <select id="cashMoveKind"><option value="paid_out">Paid out</option><option value="paid_in">Paid in</option></select>
         <label>£ <input id="cashMoveAmt" inputmode="decimal" placeholder="0.00" size="6"></label>
@@ -1097,7 +1105,7 @@ function renderCash() {
     </section>
     <section class="cash-sec">
       <h3>4. Count the drawer</h3>
-      <div class="denoms">${st.denominations.map((d) => `<label><span>${coin(d)}</span><input inputmode="numeric" data-denom="${d}" value="${cash.counts[d] || ''}" placeholder="0"><small>${cash.counts[d] ? gbp(d * cash.counts[d]) : ''}</small></label>`).join('')}</div>
+      ${denomGrid('count', cash.counts)}
       <div class="cash-result">
         <div><small>Counted</small><b>${gbp(counted)}</b></div>
         <div><small>Expected</small><b>${gbp(expected)}</b></div>
@@ -1115,47 +1123,59 @@ function renderCash() {
         ${machine != null ? `<span class="${machine === cardNet ? 'ok' : 'short'}">${machine === cardNet ? 'Matches' : `Out by ${gbp(Math.abs(machine - cardNet))}`}</span>` : ''}</div>
     </section>
     <section class="cash-sec">
-      <h3>6. Leave a float for tomorrow</h3>
-      <div class="cash-inline"><label>Float £ <input id="cashNextFloat" inputmode="decimal" value="${((cash.float ?? floatPence) / 100).toFixed(2)}" size="8"></label>
-        <span>Take out to bank: <b>${gbp(Math.max(0, counted - nextFloat))}</b></span></div>
+      <h3>6. Leave in the drawer for tomorrow</h3>
+      <p class="muted">How many of each to leave. Change the numbers if you keep ending up with too many of one coin.</p>
+      ${denomGrid('leave', cash.leave, (d) => (cash.leave[d] && short.includes(d) ? `<span class="short">only ${Number(cash.counts[d]) || 0} counted</span>` : ''))}
+      <table class="report-table"><tbody>
+        ${row('<b>Opening float for tomorrow</b>', `<b id="cashLeaveTotal">${gbp(leaveTotal)}</b>`, 'total')}
+        ${anyCount ? row('Take out to bank', `<b>${gbp(Math.max(0, counted - leaveTotal))}</b>`) : ''}
+      </tbody></table>
+      ${bank.length ? `<p class="muted z-counts">To bank: ${bank.map(([d, n]) => `${n} × ${coin(d)}`).join(' · ')}</p>` : ''}
+      <div class="cash-inline">
+        <button type="button" class="ghost" id="cashLeaveSave" ${usual ? 'disabled' : ''}>${usual ? 'This is the usual float' : 'Save as the usual float'}</button>
+        ${usual ? '' : '<button type="button" class="ghost" id="cashLeaveReset">Back to the usual float</button>'}
+      </div>
       <input id="cashNotes" class="cash-notes" placeholder="Notes (optional), e.g. why it's short" maxlength="200" value="${esc(cash.notes)}">
     </section>
     <footer><span class="muted">${st.last_cashup ? `Last cash up: ${new Date(st.last_cashup.closed_at).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })}` : ''}</span>
-      <button type="button" class="primary" id="cashCloseTill" ${anyCount ? '' : 'disabled'}>Cash up and close the till</button></footer>`;
+      <button type="button" class="primary" id="cashCloseTill" ${anyCount && !short.length && leaveTotal <= counted ? '' : 'disabled'}>Cash up and close the till</button></footer>`;
 }
 
 $('#cashBtn').onclick = async () => {
-  Object.assign(cash, { counts: {}, float: null, cardMachine: '', notes: '', countingFloat: false });
+  Object.assign(cash, { counts: {}, leave: null, floatCounts: null, cardMachine: '', notes: '', countingFloat: false });
   cashErr();
   try { await loadCash(); $('#cashDialog').showModal(); } catch (err) { console.error(err); }
 };
 $('#cashClose').onclick = () => $('#cashDialog').close();
 
-// Typing in a count box re-renders only the totals, so focus stays put
+// Typing in a box re-renders the totals, then puts the cursor back where it was
 $('#cashBody').addEventListener('input', (e) => {
-  const d = e.target.dataset.denom;
-  if (d) { const n = e.target.value.replace(/\D/g, ''); if (n) cash.counts[d] = Number(n); else delete cash.counts[d]; }
-  else if (e.target.id === 'cashMachine') cash.cardMachine = e.target.value;
-  else if (e.target.id === 'cashNextFloat') { const p = parsePounds(e.target.value); cash.float = p == null ? 0 : p; }
+  const d = e.target.dataset.denom, grid = e.target.closest('[data-grid]')?.dataset.grid;
+  if (d) {
+    const target = grid === 'leave' ? cash.leave : grid === 'float' ? cash.floatCounts : cash.counts;
+    const n = e.target.value.replace(/\D/g, '');
+    if (n) target[d] = Number(n); else delete target[d];
+  } else if (e.target.id === 'cashMachine') cash.cardMachine = e.target.value;
   else if (e.target.id === 'cashNotes') { cash.notes = e.target.value; return; }
   else return;
-  const id = e.target.id, denom = d, pos = e.target.selectionStart;
+  const id = e.target.id, pos = e.target.selectionStart;
   renderCash();
-  const again = denom ? $(`[data-denom="${denom}"]`) : $('#' + id);
-  if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* number-ish inputs */ } }
+  const again = d ? $(`[data-grid="${grid}"] [data-denom="${d}"]`) : $('#' + id);
+  if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* not a text box */ } }
 });
 
 $('#cashBody').addEventListener('click', async (e) => {
   const t = e.target;
+  if (t.id === 'cashBack') return renderCash();
+  const tr = t.closest('[data-z]');
+  if (tr) { try { showZ(await api(`api/cashups/${tr.dataset.z}`)); } catch (err) { cashErr(err.message); } return; }
   cashErr();
   try {
-    if (t.id === 'cashFloatCount') { cash.countingFloat = true; renderCash(); $('#cashFloatIn').select(); return; }
+    if (t.id === 'cashFloatCount') { cash.countingFloat = true; cash.floatCounts = { ...(cash.status.carried_float_counts || {}) }; renderCash(); return; }
     if (t.id === 'cashFloatCancel') { cash.countingFloat = false; renderCash(); return; }
     if (t.id === 'cashFloatOk') {
-      const p = parsePounds($('#cashFloatIn').value);
-      if (p == null || p < 0) return cashErr('Enter the float in pounds, e.g. 100');
-      cash.status = await api('api/cash/open', { method: 'POST', body: JSON.stringify({ float_pence: p, by: state.takenBy }) });
-      cash.countingFloat = false; cash.float = cash.status.open.float_pence; renderCash(); return;
+      cash.status = await api('api/cash/open', { method: 'POST', body: JSON.stringify({ counts: cash.floatCounts, by: state.takenBy }) });
+      cash.countingFloat = false; renderCash(); return;
     }
     if (t.id === 'cashMoveAdd') {
       const p = parsePounds($('#cashMoveAmt').value);
@@ -1164,15 +1184,39 @@ $('#cashBody').addEventListener('click', async (e) => {
       renderCash(); return;
     }
     if (t.dataset.unmove) { cash.status = await api(`api/cash/movements/${t.dataset.unmove}`, { method: 'DELETE' }); renderCash(); return; }
+    if (t.id === 'cashLeaveSave') {
+      const out = await api('api/cash/float-makeup', { method: 'PUT', body: JSON.stringify({ counts: cash.leave }) });
+      cash.status.float_makeup = out.float_makeup; renderCash(); return;
+    }
+    if (t.id === 'cashLeaveReset') { cash.leave = { ...cash.status.float_makeup }; renderCash(); return; }
     if (t.id === 'cashCloseTill') {
       const machine = cash.cardMachine === '' ? null : parsePounds(cash.cardMachine);
-      const z = await api('api/cash/close', { method: 'POST', body: JSON.stringify({ counts: cash.counts, next_float_pence: cash.float, card_machine_pence: machine, notes: cash.notes, by: state.takenBy }) });
+      const z = await api('api/cash/close', { method: 'POST', body: JSON.stringify({ counts: cash.counts, float_counts: cash.leave, card_machine_pence: machine, notes: cash.notes, by: state.takenBy }) });
       $('#cashDialog').close();
       showZ(z);
     }
   } catch (err) { cashErr(err.message); }
 });
 
+// Quick paid in / out from the top bar, e.g. £3 out for milk, without opening the cash up
+$('#moveBtn').onclick = () => {
+  $('#moveAmt').value = ''; $('#moveWhy').value = ''; $('#moveError').hidden = true;
+  $('#moveDialog').showModal(); $('#moveAmt').focus();
+};
+$('#moveCancel').onclick = () => $('#moveDialog').close();
+$('#moveDialog').addEventListener('click', (e) => { const b = e.target.closest('[data-why]'); if (b) $('#moveWhy').value = b.dataset.why; });
+$('#moveSave').onclick = async () => {
+  const err = (m) => { $('#moveError').textContent = m; $('#moveError').hidden = false; };
+  const p = parsePounds($('#moveAmt').value);
+  if (!p || p <= 0) return err('Enter an amount');
+  const kind = $('#moveDialog').querySelector('input[name="moveKind"]:checked').value;
+  try {
+    await api('api/cash/movements', { method: 'POST', body: JSON.stringify({ kind, amount_pence: p, reason: $('#moveWhy').value, by: state.takenBy }) });
+    $('#moveDialog').close();
+  } catch (e) { err(e.message); }
+};
+
+const coinList = (c) => Object.entries(c).filter(([, n]) => n).sort((a, b) => b[0] - a[0]).map(([d, n]) => `${n} × ${coin(Number(d))}`).join(' · ');
 function zHtml(z) {
   const s = z.summary || {};
   const r = (label, value, cls = '') => `<tr class="${cls}"><td>${label}</td><td>${value}</td></tr>`;
@@ -1200,7 +1244,9 @@ function zHtml(z) {
       ${r('Float left for tomorrow', gbp(z.next_float_pence))}
       ${r('<b>To bank</b>', `<b>${gbp(z.banked_pence)}</b>`, 'total')}
     </tbody></table>
-    ${z.counts ? `<p class="muted z-counts">${Object.entries(z.counts).filter(([, n]) => n).sort((a, b) => b[0] - a[0]).map(([d, n]) => `${n} × ${coin(Number(d))}`).join(' · ')}</p>` : ''}
+    ${z.counts ? `<p class="muted z-counts">Counted: ${coinList(z.counts)}</p>` : ''}
+    ${z.next_float_counts ? `<p class="muted z-counts">Left for tomorrow: ${coinList(z.next_float_counts)}</p>` : ''}
+    ${s.bank_counts && Object.keys(s.bank_counts).length ? `<p class="muted z-counts">To bank: ${coinList(s.bank_counts)}</p>` : ''}
     <h3>Cards</h3>
     <table class="report-table"><tbody>
       ${r(`Card sales · ${s.card_sales?.count ?? 0}`, gbp(s.card_sales?.pence ?? 0))}
@@ -1242,11 +1288,6 @@ $('#cashHistory').onclick = async () => {
       <button type="button" class="ghost" id="cashBack">Back to cash up</button></section>`;
   } catch (err) { cashErr(err.message); }
 };
-$('#cashBody').addEventListener('click', async (e) => {
-  if (e.target.id === 'cashBack') return renderCash();
-  const tr = e.target.closest('[data-z]');
-  if (tr) { try { showZ(await api(`api/cashups/${tr.dataset.z}`)); } catch (err) { cashErr(err.message); } }
-});
 
 // ---------- Loyalty ----------
 // 1 sausage for every full £10 in one order (£30 = 3), each lasts 3 months, 5 sausages = £5 off. Members are found by phone, name or email.

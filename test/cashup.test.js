@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { openDb, importMenu, getMenu, createOrder, recordPayment, planRefund, recordRefunds } from '../server/db.js';
-import { cashStatus, openTill, addMovement, removeMovement, closeTill, listCashups, countTotal, DEFAULT_FLOAT_PENCE } from '../server/cashup.js';
+import { cashStatus, openTill, addMovement, removeMovement, closeTill, listCashups, countTotal, DEFAULT_FLOAT_PENCE, DEFAULT_FLOAT_MAKEUP, getFloatMakeup, setFloatMakeup } from '../server/cashup.js';
 import { createApp } from '../server/app.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
@@ -61,7 +61,7 @@ test('a counted float that differs from what was left is used, and closed days a
   const st = openTill(db, { counts: { 2000: 4, 1000: 1 } }, t(8)); // £90 actually there
   assert.deepEqual([st.open.float_pence, st.open.float_carried_pence], [9000, DEFAULT_FLOAT_PENCE]);
   const m = addMovement(db, { kind: 'paid_out', amount_pence: 100, reason: 'Milk' }, t(9)).open.movements[0];
-  closeTill(db, { counted_pence: 8900 }, t(17));
+  closeTill(db, { counted_pence: 8900, next_float_pence: 8900 }, t(17));
   assert.throws(() => removeMovement(db, m.id, t(18)), /cashed up already/);
 });
 
@@ -88,4 +88,27 @@ test('cash up over the API', async () => {
     assert.equal(out.carried_float_pence, 4000);
     assert.ok(events.includes('cash.updated'));
   } finally { server.close(); }
+});
+
+test('the float for tomorrow is left coin by coin, from a usual layout that can be changed', () => {
+  const db = fresh();
+  assert.equal(countTotal(DEFAULT_FLOAT_MAKEUP), DEFAULT_FLOAT_PENCE);
+  // Fewer 50p's, more £1's: still £100
+  const usual = setFloatMakeup(db, { ...DEFAULT_FLOAT_MAKEUP, 50: 10, 100: 25, 2: 0 });
+  assert.equal(usual[2], undefined);
+  assert.deepEqual(getFloatMakeup(db), usual);
+  assert.equal(cashStatus(db, t(8)).carried_float_pence, countTotal(usual));
+  assert.deepEqual(cashStatus(db, t(8)).float_makeup, usual);
+  assert.throws(() => setFloatMakeup(db, {}), /at least one/);
+  openTill(db, { counts: usual }, t(8));
+  order(db, 4, 'cash', t(9)); // £6 in coins: a £5 note and a £1
+  const counts = { ...usual, 500: usual[500] + 1, 100: usual[100] + 1 };
+  // Can't leave more £1's than were counted
+  assert.throws(() => closeTill(db, { counts, float_counts: { ...usual, 100: 99 } }, t(17)), /You counted 26 × £1, so you can't leave 99/);
+  const z = closeTill(db, { counts }, t(17)); // leaves the usual float
+  assert.deepEqual([z.variance_pence, z.next_float_pence, z.banked_pence], [0, countTotal(usual), 600]);
+  assert.deepEqual(z.next_float_counts, usual);
+  assert.deepEqual(z.summary.bank_counts, { 100: 1, 500: 1 });
+  // Next morning the float to check is what was left, coin by coin
+  assert.deepEqual(cashStatus(db, t(20)).carried_float_counts, usual);
 });

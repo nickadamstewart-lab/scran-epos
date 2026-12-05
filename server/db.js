@@ -299,6 +299,7 @@ const MIGRATIONS = [
       float_pence INTEGER NOT NULL,            -- what's in the drawer at the start
       float_carried_pence INTEGER NOT NULL,    -- what the last cash up said it left in the drawer
       float_confirmed INTEGER NOT NULL DEFAULT 0, -- 1 once someone has counted the float in the morning
+      float_counts TEXT,                       -- JSON coin by coin, when the morning count was done that way
       closed_at TEXT,
       closed_by TEXT,
       counts TEXT,                             -- JSON { "2000": 3, "100": 7, ... } pence value => how many
@@ -307,6 +308,7 @@ const MIGRATIONS = [
       variance_pence INTEGER,                  -- counted - expected: positive is over, negative is short
       card_machine_pence INTEGER,              -- the card machine's own end-of-day total, if typed in
       next_float_pence INTEGER,                -- left in the drawer for tomorrow
+      next_float_counts TEXT,                  -- JSON coin by coin of what was left
       banked_pence INTEGER,                    -- taken out to the safe / bank
       notes TEXT,
       summary TEXT                             -- JSON snapshot of the Z report at close, for reprints

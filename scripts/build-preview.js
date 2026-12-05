@@ -186,6 +186,58 @@ const shim = `
     refresh(o); setTimeout(() => emit('order.updated', o));
     return { ...o, refund_due_pence: Math.max(0, o.refundable_pence - o.total_pence) };
   };
+  // ---- Cash up (mirrors server/cashup.js) ----
+  const cashS = []; const cashM = []; let cmid = 0;
+  const DENOMS = [5000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5, 2, 1]; let MAKEUP = { 1000: 2, 500: 4, 200: 10, 100: 20, 50: 20, 20: 25, 10: 30, 5: 20, 2: 25, 1: 50 };
+  const openS = () => cashS.find(s => !s.closed_at);
+  const lastS = () => cashS.filter(s => s.closed_at).slice(-1)[0];
+  const countTot0 = (c) => Object.entries(c || {}).reduce((t, e) => t + Number(e[0]) * (Number(e[1]) || 0), 0);
+  const carried = () => (lastS() ? lastS().next_float_pence : countTot0(MAKEUP));
+  const carriedCounts = () => (lastS() ? lastS().next_float_counts : Object.assign({}, MAKEUP));
+  const ensureS = () => openS() || (cashS.push({ id: cashS.length + 1, opened_at: new Date().toISOString(), opened_by: null, float_pence: carried(), float_carried_pence: carried(), float_confirmed: 0 }), openS());
+  const countTot = (c) => Object.entries(c || {}).reduce((t, e) => t + Number(e[0]) * (Number(e[1]) || 0), 0);
+  const cashSum = (s, until) => {
+    const prev = cashS.filter(x => x.id < s.id && x.closed_at).slice(-1)[0]; const after = prev ? prev.closed_at : '0000';
+    const inW = (at) => at > after && at <= until;
+    const pays = orders.flatMap(o => o.payments || []).filter(p => inW(p.at));
+    const refs = orders.flatMap(o => o.refunds || []).filter(r => inW(r.at));
+    const agg = (l) => ({ count: l.length, pence: l.reduce((t, x) => t + x.amount_pence, 0) });
+    const moves = cashM.filter(m => m.session_id === s.id);
+    const pin = moves.filter(m => m.kind === 'paid_in').reduce((t, m) => t + m.amount_pence, 0), pout = moves.filter(m => m.kind === 'paid_out').reduce((t, m) => t + m.amount_pence, 0);
+    const cs = agg(pays.filter(p => p.method === 'cash')), cc = agg(pays.filter(p => p.method === 'card'));
+    const cr = agg(refs.filter(r => r.how === 'cash')), ccr = agg(refs.filter(r => r.how !== 'cash'));
+    return { z_number: s.id, from: prev ? prev.closed_at : null, opened_at: s.opened_at, opened_by: s.opened_by, float_pence: s.float_pence, float_carried_pence: s.float_carried_pence, float_confirmed: !!s.float_confirmed,
+      cash_sales: cs, card_sales: cc, cash_refunds: cr, card_refunds: ccr, paid_in_pence: pin, paid_out_pence: pout, movements: moves,
+      expected_cash_pence: s.float_pence + cs.pence - cr.pence + pin - pout, card_net_pence: cc.pence - ccr.pence };
+  };
+  const zOut = (s) => ({ id: s.id, z_number: s.id, opened_at: s.opened_at, closed_at: s.closed_at, closed_by: s.closed_by, counts: s.counts, counted_pence: s.counted_pence, expected_pence: s.expected_pence,
+    variance_pence: s.variance_pence, card_machine_pence: s.card_machine_pence, next_float_pence: s.next_float_pence, next_float_counts: s.next_float_counts, banked_pence: s.banked_pence, notes: s.notes, summary: s.summary });
+  const cashStatus = () => ({ open: openS() ? cashSum(openS(), new Date().toISOString()) : null, carried_float_pence: carried(), carried_float_counts: carriedCounts(), float_makeup: Object.assign({}, MAKEUP), last_cashup: lastS() ? zOut(lastS()) : null, denominations: DENOMS });
+  const cashRoute = (url, method, body) => {
+    if (url === '/api/cash') return cashStatus();
+    if (url === '/api/cash/open') { const s = ensureS(); s.float_pence = body.counts ? countTot(body.counts) : (body.float_pence == null ? s.float_pence : body.float_pence); s.float_confirmed = 1; s.opened_by = body.by || s.opened_by; return cashStatus(); }
+    if (url === '/api/cash/movements') {
+      if (!(body.amount_pence > 0)) throw new Error('Enter an amount');
+      if (!String(body.reason || '').trim()) throw new Error(body.kind === 'paid_out' ? 'Say what the money was for, e.g. milk' : 'Say where the money came from');
+      cashM.push({ id: ++cmid, session_id: ensureS().id, kind: body.kind, amount_pence: body.amount_pence, reason: body.reason.trim(), by: body.by || null, at: new Date().toISOString() }); return cashStatus();
+    }
+    let m;
+    if ((m = url.match(/^\\/api\\/cash\\/movements\\/(\\d+)$/))) { const i = cashM.findIndex(x => x.id === Number(m[1])); if (i >= 0) cashM.splice(i, 1); return cashStatus(); }
+    if (url === '/api/cash/close') {
+      const s = ensureS(); const counted = countTot(body.counts); const leave = body.float_counts || Object.assign({}, MAKEUP); const nf = countTot(leave);
+      for (const d in leave) if (leave[d] > (body.counts[d] || 0)) throw new Error('You counted ' + (body.counts[d] || 0) + ' of that coin, so you can\\'t leave ' + leave[d] + '. Change the float for tomorrow.');
+      if (nf > counted) throw new Error('There\\'s only £' + (counted / 100).toFixed(2) + ' in the drawer to leave as a float');
+      const at = new Date().toISOString(); const sum = cashSum(s, at); const cm = body.card_machine_pence == null ? null : body.card_machine_pence;
+      Object.assign(s, { closed_at: at, closed_by: body.by || null, counts: body.counts, counted_pence: counted, expected_pence: sum.expected_cash_pence, variance_pence: counted - sum.expected_cash_pence,
+        card_machine_pence: cm, next_float_pence: nf, next_float_counts: leave, banked_pence: counted - nf, notes: String(body.notes || '').trim() || null });
+      s.summary = Object.assign({}, sum, { closed_at: at, counted_pence: counted, variance_pence: s.variance_pence, card_machine_pence: cm, card_variance_pence: cm == null ? null : cm - sum.card_net_pence, next_float_pence: nf, next_float_counts: leave, bank_counts: Object.fromEntries(Object.entries(body.counts).map(e => [e[0], e[1] - (leave[e[0]] || 0)]).filter(e => e[1] > 0)), banked_pence: s.banked_pence, sales: dayReport() });
+      return zOut(s);
+    }
+    if (url === '/api/cash/float-makeup') { MAKEUP = Object.fromEntries(Object.entries(body.counts).filter(e => e[1] > 0)); return { float_makeup: MAKEUP }; }
+    if (url === '/api/cashups') return cashS.filter(s => s.closed_at).reverse().map(zOut);
+    if ((m = url.match(/^\\/api\\/cashups\\/(\\d+)$/))) return zOut(cashS[Number(m[1]) - 1]);
+    return undefined;
+  };
   window.fetch = async (url, opts = {}) => {
     try { return route(url, opts); } catch (e) { return json({ error: e.message }, 400); }
   };
@@ -194,6 +246,7 @@ const shim = `
     const body = opts.body ? JSON.parse(opts.body) : null;
     const method = opts.method || 'GET';
     let m;
+    if (url.startsWith('/api/cash')) { const out = cashRoute(url, method, body); if (out !== undefined) { if (method !== 'GET') setTimeout(() => emit('cash.updated', {})); return json(out); } }
     if (url === '/api/config') return json({ card_mode: 'simulate', loyalty: LOYALTY, ...settings });
     if (url.startsWith('/api/customers?')) {
       const q = decodeURIComponent(url.split('q=')[1] || '').trim(); const d = q.replace(/\\D/g, '');
