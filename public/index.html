@@ -217,6 +217,17 @@
     <div id="reportBody"></div>
   </dialog>
 
+  <!-- Cash up: float, paid in/out, count the drawer, Z report -->
+  <dialog id="cashDialog" class="sheet wide">
+    <header><h2>Cash up</h2><div class="floor-head-btns"><button type="button" class="ghost" id="cashHistory">Past cash ups</button><button type="button" class="ghost" id="cashClose">Close</button></div></header>
+    <div id="cashBody"></div>
+    <p class="error" id="cashError" hidden></p>
+  </dialog>
+  <dialog id="zDialog" class="sheet">
+    <header><h2 id="zTitle">Z report</h2><div class="floor-head-btns"><button type="button" class="ghost" id="zPrint">Print</button><button type="button" class="ghost" id="zClose">Close</button></div></header>
+    <div id="zBody" class="z-body"></div>
+  </dialog>
+
   <!-- Floor plan -->
   <dialog id="floorDialog" class="sheet wide floor">
     <header>
@@ -268,7 +279,7 @@
 
   <!-- Today's orders -->
   <dialog id="ordersDialog" class="sheet wide">
-    <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="ordersClose">Close</button></div></header>
+    <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="cashBtn">Cash up</button><button class="ghost" id="ordersClose">Close</button></div></header>
     <div class="orders-bar">
       <div class="order-filter" id="orderFilter">
         <button data-f="open" class="on">Live <span id="liveCount"></span></button><button data-f="done">Completed</button><button data-f="void">Voided</button><button data-f="all">All</button><button data-f="tx">Transactions</button>

@@ -289,6 +289,41 @@ const MIGRATIONS = [
       CREATE INDEX idx_orders_group ON orders(group_id);
       CREATE INDEX idx_orders_created ON orders(created_at);`);
   } },
+  // 5: cash up. One cash session per drawer count (its id is the Z number): float, paid in / out, the count,
+  // over/short and the float left for tomorrow. See server/cashup.js.
+  { up(db) {
+    db.exec(`CREATE TABLE IF NOT EXISTS cash_sessions (
+      id INTEGER PRIMARY KEY,                  -- also the Z number
+      opened_at TEXT NOT NULL,
+      opened_by TEXT,                          -- staff id; null when the till opened itself on the first cash sale
+      float_pence INTEGER NOT NULL,            -- what's in the drawer at the start
+      float_carried_pence INTEGER NOT NULL,    -- what the last cash up said it left in the drawer
+      float_confirmed INTEGER NOT NULL DEFAULT 0, -- 1 once someone has counted the float in the morning
+      closed_at TEXT,
+      closed_by TEXT,
+      counts TEXT,                             -- JSON { "2000": 3, "100": 7, ... } pence value => how many
+      counted_pence INTEGER,
+      expected_pence INTEGER,
+      variance_pence INTEGER,                  -- counted - expected: positive is over, negative is short
+      card_machine_pence INTEGER,              -- the card machine's own end-of-day total, if typed in
+      next_float_pence INTEGER,                -- left in the drawer for tomorrow
+      banked_pence INTEGER,                    -- taken out to the safe / bank
+      notes TEXT,
+      summary TEXT                             -- JSON snapshot of the Z report at close, for reprints
+    );
+    CREATE INDEX IF NOT EXISTS idx_cash_sessions_closed ON cash_sessions(closed_at);
+    
+    CREATE TABLE IF NOT EXISTS cash_movements (
+      id INTEGER PRIMARY KEY,
+      session_id INTEGER NOT NULL REFERENCES cash_sessions(id),
+      kind TEXT NOT NULL CHECK (kind IN ('paid_in', 'paid_out')),
+      amount_pence INTEGER NOT NULL CHECK (amount_pence > 0),
+      reason TEXT NOT NULL,
+      by TEXT,
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cash_movements_session ON cash_movements(session_id);`);
+  } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
