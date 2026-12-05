@@ -87,6 +87,7 @@ dialog footer { display: flex; gap: 10px; justify-content: flex-end; align-items
 dialog.done { text-align: center; width: min(420px, 90vw); }
 .ticket { font-size: 110px; font-weight: 900; color: var(--accent); line-height: 1; margin: 6px 0 12px; }
 dialog.done .primary { width: 100%; font-size: 20px; margin-top: 10px; }
+dialog.done #doneReceipt { width: 100%; margin-top: 10px; }
 
 .order-filter { display: flex; gap: 8px; margin-bottom: 10px; }
 .order-filter button { background: var(--panel2); padding: 10px 16px; }

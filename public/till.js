@@ -404,7 +404,10 @@ $('#payConfirm').onclick = async () => {
     $('#payError').textContent = err.message; $('#payError').hidden = false; $('#payConfirm').disabled = false;
   }
 };
+// The printable VAT receipt opens in its own window, with a Print button
+const openReceipt = (id) => window.open(`api/orders/${id}/receipt`, '_blank');
 function showDone(order) {
+  $('#doneReceipt').onclick = () => openReceipt(order.id);
   $('#doneNumber').textContent = order.number;
   const lastCash = [...(order.payments || [])].reverse().find((p) => p.method === 'cash' && p.cash_tendered_pence != null);
   const change = lastCash ? ` · Change ${gbp(lastCash.cash_tendered_pence - lastCash.amount_pence)}`
@@ -644,6 +647,7 @@ function renderOrders() {
         ${AMENDABLE.includes(o.status) && isToday() ? `<button data-amend-order="${o.id}">Amend</button>` : ''}
         ${o.status === 'pending_payment' && !o.paid_pence ? `<button data-comp-order="${o.id}">Comp</button>` : ''}
         ${o.refundable_pence > 0 ? `<button data-refund-order="${o.id}">Refund</button>` : ''}
+        ${o.status !== 'pending_payment' ? `<button data-receipt="${o.id}">Receipt</button>` : ''}
         ${o.status !== 'cancelled' && isToday() ? `<button data-void-order="${o.id}">Void</button>` : ''}
         ${state.linkFrom && state.linkFrom !== o.id && OPEN.includes(o.status) ? `<button data-linkto="${o.id}">Link here</button>` : ''}
         ${!state.linkFrom && OPEN.includes(o.status) && isToday() ? `<button data-linkfrom="${o.id}">Link…</button>` : ''}
@@ -665,6 +669,8 @@ $('#orderFilter').addEventListener('click', (e) => {
   loadOrdersView();
 });
 $('#orderList').addEventListener('click', async (e) => {
+  const rc = e.target.closest('[data-receipt]');
+  if (rc) { openReceipt(rc.dataset.receipt); return; }
   const am = e.target.closest('[data-amend-order]');
   if (am) { startAmend(await api(`/api/orders/${am.dataset.amendOrder}`), am); return; }
   const rf = e.target.closest('[data-refund-order]');
@@ -1020,6 +1026,9 @@ $('#reportBtn').onclick = async () => {
       <tr><td>Gross (before discounts)</td><td>${gbp(r.gross_pence)}</td></tr>
       ${Object.entries(r.by_type).map(([k, v]) => `<tr><td>${TYPE_LABEL[k] || esc(k)} · ${v.orders} orders</td><td>${gbp(v.total_pence)}</td></tr>`).join('')}
       ${r.unpaid_pence ? `<tr><td>Unpaid (pay later)</td><td>${gbp(r.unpaid_pence)}</td></tr>` : ''}
+      ${r.vat ? r.vat.rates.map((v) => `<tr><td>VAT at ${v.rate_bp / 100}% on ${gbp(v.sales_pence)} sales</td><td>${gbp(v.sales_vat_pence)}</td></tr>`).join('') : ''}
+      ${r.vat?.refunds_vat_pence ? `<tr><td>VAT on refunds</td><td>−${gbp(r.vat.refunds_vat_pence)}</td></tr>` : ''}
+      ${r.vat ? `<tr><td><b>VAT due</b></td><td><b>${gbp(r.vat.vat_pence)}</b></td></tr>` : ''}
     </tbody></table>`;
     $('#reportDialog').showModal();
   } catch (err) { console.error(err); }

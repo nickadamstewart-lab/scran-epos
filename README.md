@@ -103,6 +103,31 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 
 The server always re-prices orders from the menu and checks option rules, so the till can't send a wrong price.
 
+### Database migrations
+
+The schema version is kept in SQLite's `PRAGMA user_version`. `MIGRATIONS` in `server/db.js` is a numbered list:
+on start-up the app runs any the database hasn't had yet, each in its own transaction, then checks foreign keys.
+To change the schema, add a new migration to the end of the list. Never edit or reorder one that has shipped.
+A database from newer code than the running app is refused rather than guessed at.
+
+## VAT
+
+Menu prices include VAT. Every item has two rates, in `data/menu.seed.json` as `vat` (eating in) and `takeaway_vat`
+(takeaway, collection and delivery), on the category or the item (the item wins). Rates are 20, 5 or 0.
+In UK catering everything eaten in is 20%. To take away, hot food, hot drinks, soft drinks, juice and water are 20%,
+and cold food (sandwiches, cakes, cookies) and milk drinks are usually 0%. **Check the rates with the accountant.**
+
+- Each order line keeps the rate it was sold at (`order_lines.vat_rate_bp`, 2000 = 20%), like its price.
+- A discount or loyalty reward is shared across the rates in proportion before the VAT is worked out.
+- A refund is shared across the order's rates in the same proportion as it was paid.
+- Orders return `vat` (`rates: [{rate_bp, gross_pence, vat_pence, net_pence}]`, `vat_pence`, `net_pence`).
+- End of day and the management site show VAT on sales by rate, VAT on refunds, and VAT due. The management CSV has VAT per order.
+- Custom items are 20% unless the till sends `custom_vat_rate_bp: 0`.
+- **Receipt**: the Receipt button (after payment, and on every order in Orders) opens a printable receipt,
+  `GET /api/orders/:id/receipt`. It becomes a VAT receipt, with the VAT number, once settings have `vat_number`.
+  Set the details with `PATCH /api/settings` `{ "vat_number": "GB...", "business_address": "...", "business_name": "Scran" }`.
+- In code: `orderVat(lines, reduction)` for one order, `vatByOrder(db, ids)` for many, `vatSummary(db, orders, refunds)` for a report.
+
 ## Bills: discounts, comps, split, void, end of day
 
 - **Discount**: the Discount button on the basket takes 10/20/50%, £1/£2 off, or any % or £ amount. A reason is required. The server works out the discount again and stores it with the order (`discount_kind`, `discount_value`, `discount_pence`, `discount_reason`).
