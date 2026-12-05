@@ -45,6 +45,35 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
 
   app.get('/api/menu', (_req, res) => res.json(getMenu(db)));
 
+  // ----- Customer display -----
+  // The till says what the customer should see (their basket, the amount to pay, their order number);
+  // a tablet facing the customer shows it live (public/display.html?till=<id>). Kept in memory only.
+  const displays = new Map();
+  const text = (v, n = 80) => String(v ?? '').slice(0, n);
+  const pence = (v) => (Number.isInteger(v) ? v : null);
+  const VIEWS = ['idle', 'basket', 'pay', 'failed', 'paid'];
+  app.get('/api/display', (req, res) => res.json(displays.get(text(req.query.till || 'main', 40)) || { till: text(req.query.till || 'main', 40), view: 'idle' }));
+  app.post('/api/display', (req, res) => {
+    const b = req.body || {};
+    if (!VIEWS.includes(b.view)) throw new OrderError('Unknown display view');
+    const d = {
+      till: text(b.till || 'main', 40),
+      view: b.view,
+      lines: (Array.isArray(b.lines) ? b.lines : []).slice(0, 100).map((l) => ({
+        name: text(l.name), qty: Number.isInteger(l.qty) ? l.qty : 1, total_pence: pence(l.total_pence),
+        mods: (Array.isArray(l.mods) ? l.mods : []).slice(0, 20).map((m) => text(m, 40)), notes: text(l.notes, 120),
+      })),
+      subtotal_pence: pence(b.subtotal_pence), discount_pence: pence(b.discount_pence), reward_pence: pence(b.reward_pence),
+      total_pence: pence(b.total_pence), amount_pence: pence(b.amount_pence),
+      order_number: Number.isInteger(b.order_number) ? b.order_number : null,
+      customer_name: text(b.customer_name, 40), message: text(b.message, 120),
+      at: new Date().toISOString(),
+    };
+    displays.set(d.till, d);
+    broadcast('display.updated', d);
+    res.json(d);
+  });
+
   // Replace the menu from JSON (same shape as data/menu.seed.json)
   app.put('/api/menu', (req, res) => {
     importMenu(db, req.body);
