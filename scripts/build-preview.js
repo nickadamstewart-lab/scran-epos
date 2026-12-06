@@ -9,10 +9,13 @@ const db = openDb(':memory:');
 importMenu(db, JSON.parse(readFileSync('data/menu.seed.json', 'utf8')));
 const menu = getMenu(db);
 const tables = getTables(db);
+// The real passcode is not in this public repo: set PREVIEW_PASSCODE when building. Without it the demo code is 0000.
+const PASS = process.env.PREVIEW_PASSCODE || '0000';
 
 const shim = `
 (() => {
   const MENU = ${JSON.stringify(menu)};
+  const PREVIEW_PASS = ${JSON.stringify(PASS)};
   const orders = []; const listeners = new Set();
   const items = new Map(MENU.categories.flatMap(c => c.items).map(i => [i.id, i]));
   const emit = (type, data) => listeners.forEach(ws => ws.onmessage?.({ data: JSON.stringify({ type, data }) }));
@@ -273,6 +276,32 @@ const shim = `
       if (dup) throw new Error(dup.name + ' is already in ' + cat.name + ' at £' + (dup.price_pence / 100).toFixed(2));
       const item = { id: Math.max(0, ...MENU.categories.flatMap(c => c.items).map(i => i.id)) + 1, name, price_pence: body.price_pence, station: (cat.items[0] || {}).station || null, sold_out: false, vat_rate_bp: 2000, takeaway_vat_rate_bp: 2000, modifier_groups: [] };
       cat.items.push(item); items.set(item.id, item); setTimeout(() => emit('menu.updated', MENU)); return json({ item, menu: MENU }, 201);
+    }
+    if (url === '/api/menu/unlock') { if (String(body.passcode).trim() !== PREVIEW_PASS) return json({ error: 'That passcode is wrong' }, 403); return json({ ok: true }); }
+    if ((m = url.match(/^\\/api\\/items\\/(\\d+)\\/choices$/)) && method === 'PUT') {
+      if ((opts.headers || {})['X-Menu-Passcode'] !== PREVIEW_PASS) return json({ error: 'That passcode is wrong' }, 403);
+      const it = items.get(Number(m[1])); let next = 1000 + Math.floor(Math.random() * 1e6);
+      const all = new Map(MENU.categories.flatMap(c => c.items).flatMap(i => i.modifier_groups).map(g => [g.id, g]));
+      it.modifier_groups = body.groups.map(g => {
+        if (!String(g.name).trim()) throw new Error('A question needs some words, e.g. "Chocolate powder?"');
+        if (!g.options.length) throw new Error('"' + g.name + '" needs at least one choice');
+        const grp = (g.id && all.get(g.id)) || { id: next++ };
+        Object.assign(grp, { name: g.name.trim(), min_select: g.min_select, max_select: Math.min(g.max_select, g.options.length) });
+        grp.modifiers = g.options.map(o => ({ id: o.id || next++, name: o.name.trim(), price_pence: o.price_pence, is_default: !!o.is_default }));
+        return grp;
+      });
+      setTimeout(() => emit('menu.updated', MENU)); return json(MENU);
+    }
+    if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && (method === 'PUT' || method === 'DELETE')) {
+      if ((opts.headers || {})['X-Menu-Passcode'] !== PREVIEW_PASS) return json({ error: 'That passcode is wrong' }, 403);
+      const id = Number(m[1]); const from = MENU.categories.find(c => c.items.some(i => i.id === id)); const it = from.items.find(i => i.id === id);
+      if (method === 'DELETE') { from.items = from.items.filter(i => i !== it); items.delete(id); setTimeout(() => emit('menu.updated', MENU)); return json(MENU); }
+      const name = String(body.name || '').trim(); const to = MENU.categories.find(c => c.id === body.category_id) || from;
+      if (!name) throw new Error('Give the item a name');
+      const dup = to.items.find(i => i !== it && i.name.toLowerCase() === name.toLowerCase()); if (dup) throw new Error(dup.name + ' is already in ' + to.name);
+      it.name = name; it.price_pence = body.price_pence;
+      if (to !== from) { from.items = from.items.filter(i => i !== it); to.items.push(it); }
+      setTimeout(() => emit('menu.updated', MENU)); return json(MENU);
     }
     if (url === '/api/categories/order' && method === 'PUT') { const by = new Map(MENU.categories.map(c => [c.id, c])); MENU.categories = body.ids.map(id => by.get(id)); setTimeout(() => emit('menu.updated', MENU)); return json(MENU); }
     if (url === '/api/tables' && method === 'GET') return json(TABLES);

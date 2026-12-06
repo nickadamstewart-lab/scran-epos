@@ -316,6 +316,205 @@ $('#modForm').addEventListener('submit', (e) => {
   $('#modDialog').close();
 });
 
+// ---------- Edit an item's choices (manager passcode) ----------
+// From the options pop-up: add a question such as "Chocolate powder?" (Yes / No), rename questions and choices,
+// change prices and what's ticked to start with, or take a question off this item. A question shared by several
+// items (like the sauce question on the hot sandwiches) changes on all of them.
+const edit = { item: null, groups: [], back: null };
+const RULES = { one: [1, 1], opt: [0, 1], any: [0, null] };
+const ruleOf = (g) => (g.min_select === 1 && g.max_select === 1 ? 'one' : g.min_select === 0 && g.max_select === 1 ? 'opt' : g.min_select === 0 ? 'any' : 'keep');
+const usedBy = (gid) => state.menu.categories.flatMap((c) => c.items).filter((i) => i.modifier_groups.some((g) => g.id === gid));
+// The manager passcode, asked once and remembered on this till for 10 minutes. then() runs once it's unlocked.
+const manager = { code: null, then: null, cancel: null };
+function withPasscode(then, cancel = () => {}) {
+  if (manager.code) return then();
+  Object.assign(manager, { then, cancel });
+  $('#passInput').value = ''; $('#passError').hidden = true; $('#passDialog').showModal(); $('#passInput').focus();
+}
+$('#passCancel').onclick = () => { $('#passDialog').close(); manager.cancel?.(); };
+$('#passInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#passOk').click(); });
+$('#passOk').onclick = async () => {
+  const code = $('#passInput').value.trim();
+  try {
+    await api('api/menu/unlock', { method: 'POST', body: JSON.stringify({ passcode: code }) });
+    manager.code = code; setTimeout(() => { manager.code = null; }, 10 * 60_000);
+    $('#passDialog').close(); manager.then?.();
+  } catch (err) { $('#passError').textContent = err.message; $('#passError').hidden = false; $('#passInput').select(); }
+};
+const managerApi = (path, opts = {}) => api(path, { ...opts, headers: { 'Content-Type': 'application/json', 'X-Menu-Passcode': manager.code || '' } })
+  .catch((e) => { if (/passcode/i.test(e.message)) manager.code = null; throw e; });
+
+$('#modEdit').onclick = () => {
+  edit.fromHold = false; edit.item = modCtx.item; edit.back = state.basket.find((l) => l.key === modCtx.editKey) || null;
+  $('#modDialog').close();
+  withPasscode(openChoices, reopenMods);
+};
+function openChoices() {
+  edit.groups = edit.item.modifier_groups.map((g) => ({ id: g.id, name: g.name, rule: ruleOf(g), min_select: g.min_select, max_select: g.max_select,
+    options: g.modifiers.map((m) => ({ id: m.id, name: m.name, price: m.price_pence ? (m.price_pence / 100).toFixed(2) : '', is_default: m.is_default })) }));
+  $('#choiceTitle').textContent = `Edit choices · ${edit.item.name}`;
+  $('#choiceError').hidden = true;
+  renderChoices(); $('#choiceDialog').showModal();
+}
+function renderChoices() {
+  $('#choiceGroups').innerHTML = edit.groups.length ? edit.groups.map((g, gi) => {
+    const others = g.id ? usedBy(g.id).filter((i) => i.id !== edit.item.id) : [];
+    return `<section class="choice-group" data-g="${gi}">
+      <div class="cg-head">
+        <input data-f="name" value="${esc(g.name)}" placeholder="Question, e.g. Chocolate powder?" maxlength="80">
+        <select data-f="rule">
+          <option value="one" ${g.rule === 'one' ? 'selected' : ''}>Pick one (must answer)</option>
+          <option value="opt" ${g.rule === 'opt' ? 'selected' : ''}>Pick one (optional)</option>
+          <option value="any" ${g.rule === 'any' ? 'selected' : ''}>Pick any</option>
+          ${g.rule === 'keep' ? `<option value="keep" selected>Pick ${g.min_select}–${g.max_select}</option>` : ''}
+        </select>
+        <button type="button" class="ghost small" data-act="up" ${gi === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
+        <button type="button" class="ghost small danger-text" data-act="drop">Remove</button>
+      </div>
+      ${others.length ? `<p class="muted cg-shared">Also on ${others.length === 1 ? esc(others[0].name) : `${others.length} other items`}: changes here change it there too. Remove only takes it off ${esc(edit.item.name)}.</p>` : ''}
+      <div class="cg-opts">${g.options.map((o, oi) => `<div class="cg-opt" data-o="${oi}">
+        <input data-f="oname" value="${esc(o.name)}" placeholder="Choice" maxlength="60">
+        <label class="cg-price">+£ <input data-f="price" value="${esc(o.price)}" inputmode="decimal" placeholder="0.00" size="5"></label>
+        <label class="cg-def"><input type="checkbox" data-f="def" ${o.is_default ? 'checked' : ''}> ticked</label>
+        <button type="button" class="link" data-act="odrop" aria-label="Remove choice">✕</button></div>`).join('')}</div>
+      <button type="button" class="link" data-act="oadd">+ Add a choice</button>
+    </section>`;
+  }).join('') : '<p class="muted">No questions yet. Add one below.</p>';
+}
+$('#choiceGroups').addEventListener('input', (e) => {
+  const sec = e.target.closest('[data-g]'); if (!sec) return;
+  const g = edit.groups[Number(sec.dataset.g)], row = e.target.closest('[data-o]'), o = row && g.options[Number(row.dataset.o)];
+  const f = e.target.dataset.f;
+  if (f === 'name') g.name = e.target.value;
+  else if (f === 'rule') g.rule = e.target.value;
+  else if (f === 'oname') o.name = e.target.value;
+  else if (f === 'price') o.price = e.target.value;
+  else if (f === 'def') {
+    o.is_default = e.target.checked;
+    if (o.is_default && g.rule !== 'any') { g.options.forEach((x) => { if (x !== o) x.is_default = false; }); renderChoices(); } // pick-one: only one ticked
+  }
+});
+$('#choiceGroups').addEventListener('change', (e) => { if (e.target.dataset.f === 'rule' || e.target.dataset.f === 'def') e.target.dispatchEvent(new Event('input', { bubbles: true })); });
+$('#choiceGroups').addEventListener('click', (e) => {
+  const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
+  const gi = Number(e.target.closest('[data-g]').dataset.g), g = edit.groups[gi];
+  if (act === 'drop') edit.groups.splice(gi, 1);
+  if (act === 'up') edit.groups.splice(gi - 1, 0, ...edit.groups.splice(gi, 1));
+  if (act === 'oadd') g.options.push({ id: null, name: '', price: '', is_default: false });
+  if (act === 'odrop') g.options.splice(Number(e.target.closest('[data-o]').dataset.o), 1);
+  renderChoices();
+  if (act === 'oadd') $(`[data-g="${gi}"] [data-o="${g.options.length - 1}"] input`).focus();
+});
+$('#choiceAddYesNo').onclick = () => {
+  edit.groups.push({ id: null, name: '', rule: 'one', options: [{ id: null, name: 'Yes', price: '', is_default: false }, { id: null, name: 'No', price: '', is_default: false }] });
+  renderChoices(); $(`[data-g="${edit.groups.length - 1}"] [data-f="name"]`).focus();
+};
+$('#choiceAddGroup').onclick = () => {
+  edit.groups.push({ id: null, name: '', rule: 'one', options: [{ id: null, name: '', price: '', is_default: false }, { id: null, name: '', price: '', is_default: false }] });
+  renderChoices(); $(`[data-g="${edit.groups.length - 1}"] [data-f="name"]`).focus();
+};
+$('#choiceCancel').onclick = () => { $('#choiceDialog').close(); if (!edit.fromHold) reopenMods(); };
+$('#choiceSave').onclick = async () => {
+  const err = (m) => { $('#choiceError').textContent = m; $('#choiceError').hidden = false; };
+  const groups = [];
+  for (const g of edit.groups) {
+    const options = g.options.filter((o) => o.name.trim() || o.id).map((o) => {
+      const p = o.price.trim() === '' ? 0 : parsePounds(o.price);
+      return { id: o.id, name: o.name, price_pence: p == null ? -1 : p, is_default: o.is_default };
+    });
+    const [min, max] = g.rule === 'keep' ? [g.min_select, g.max_select] : RULES[g.rule];
+    groups.push({ id: g.id, name: g.name, min_select: min, max_select: max ?? Math.max(1, options.length), options });
+  }
+  $('#choiceSave').disabled = true;
+  try {
+    state.menu = await managerApi(`api/items/${edit.item.id}/choices`, { method: 'PUT', body: JSON.stringify({ groups }) });
+    renderCats(); renderItems();
+    $('#choiceDialog').close();
+    if (!edit.fromHold) reopenMods();
+  } catch (e) {
+    err(e.message);
+  } finally { $('#choiceSave').disabled = false; }
+};
+// Back to the options pop-up for the same item, with the latest choices
+function reopenMods() {
+  const fresh = state.menu.categories.flatMap((c) => c.items).find((i) => i.id === edit.item?.id);
+  if (!fresh) return;
+  if (edit.back && state.basket.includes(edit.back)) {
+    const ids = new Set(fresh.modifier_groups.flatMap((g) => g.modifiers.map((m) => m.id)));
+    edit.back.item = fresh; edit.back.mods = edit.back.mods.filter((m) => ids.has(m.id)); // choices that no longer exist drop off
+    openMods(fresh, edit.back);
+  } else openMods(fresh);
+}
+
+// ---------- Press and hold a menu item: edit, choices, sold out, delete, or add a new one ----------
+// Everything except sold out needs the manager passcode.
+let itemHold = null, suppressItemClick = false;
+$('#items').addEventListener('pointerdown', (e) => {
+  suppressItemClick = false;
+  const b = e.target.closest('[data-item]'); if (!b || state.soldOutMode) return;
+  itemHold = { id: Number(b.dataset.item), x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+    itemHold = null; suppressItemClick = true; navigator.vibrate?.(15); openItemMenu(Number(b.dataset.item));
+  }, 500) };
+});
+window.addEventListener('pointermove', (e) => { if (itemHold && Math.hypot(e.clientX - itemHold.x, e.clientY - itemHold.y) > 10) { clearTimeout(itemHold.timer); itemHold = null; } });
+['pointerup', 'pointercancel'].forEach((t) => window.addEventListener(t, () => { if (itemHold) { clearTimeout(itemHold.timer); itemHold = null; } }));
+$('#items').addEventListener('contextmenu', (e) => { if (e.target.closest('[data-item]')) e.preventDefault(); });
+$('#items').addEventListener('click', (e) => { if (suppressItemClick) { e.stopImmediatePropagation(); suppressItemClick = false; } }, true);
+
+const menuItem = (id) => state.menu.categories.flatMap((c) => c.items.map((i) => ({ ...i, category_id: c.id }))).find((i) => i.id === id);
+let held = null; // { item } or { newIn: categoryId }
+function openItemMenu(id) {
+  const it = menuItem(id); if (!it) return;
+  held = { item: it };
+  $('#itemMenuTitle').textContent = it.name;
+  $('#itemMenuSold').textContent = it.sold_out ? 'Back in stock' : 'Mark sold out';
+  $('#itemMenuChoices').textContent = it.modifier_groups.length ? `Edit choices (${it.modifier_groups.length} questions)` : 'Add choices';
+  $('#itemMenuError').hidden = true;
+  $('#itemMenu').showModal();
+}
+function openItemForm(title) {
+  const it = held.item;
+  $('#itemFormTitle').textContent = title;
+  $('#itemFormName').value = it ? it.name : '';
+  $('#itemFormPrice').value = it ? (it.price_pence / 100).toFixed(2) : '';
+  $('#itemFormCat').innerHTML = state.menu.categories.map((c) => `<option value="${c.id}" ${(it ? it.category_id : held.newIn) === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  $('#itemFormError').hidden = true;
+  $('#itemFormSave').textContent = it ? 'Save' : 'Add to menu';
+  $('#itemForm').showModal(); $('#itemFormName').focus();
+}
+$('#itemMenuClose').onclick = () => $('#itemMenu').close();
+$('#itemMenuSold').onclick = async () => {
+  const it = held.item; $('#itemMenu').close();
+  try { state.menu = await api(`api/items/${it.id}`, { method: 'PATCH', body: JSON.stringify({ sold_out: !it.sold_out }) }); renderItems(); } catch (err) { console.error(err); }
+};
+$('#itemMenuEdit').onclick = () => { $('#itemMenu').close(); withPasscode(() => openItemForm(`Edit ${held.item.name}`)); };
+$('#itemMenuAdd').onclick = () => { const cat = held.item.category_id; $('#itemMenu').close(); withPasscode(() => { held = { item: null, newIn: cat }; openItemForm('New menu item'); }); };
+$('#itemMenuChoices').onclick = () => {
+  $('#itemMenu').close();
+  withPasscode(() => { edit.fromHold = true; edit.item = held.item; edit.back = null; openChoices(); });
+};
+$('#itemMenuDelete').onclick = () => {
+  $('#itemMenu').close();
+  withPasscode(() => { $('#itemDelName').textContent = held.item.name; $('#itemDelError').hidden = true; $('#itemDel').showModal(); });
+};
+$('#itemDelCancel').onclick = () => $('#itemDel').close();
+$('#itemDelOk').onclick = async () => {
+  try { state.menu = await managerApi(`api/items/${held.item.id}`, { method: 'DELETE' }); renderItems(); $('#itemDel').close(); }
+  catch (err) { $('#itemDelError').textContent = err.message; $('#itemDelError').hidden = false; }
+};
+$('#itemFormCancel').onclick = () => $('#itemForm').close();
+$('#itemFormSave').onclick = async () => {
+  const name = $('#itemFormName').value.trim(), price = parsePounds($('#itemFormPrice').value), category_id = Number($('#itemFormCat').value);
+  const err = (m) => { $('#itemFormError').textContent = m; $('#itemFormError').hidden = false; };
+  if (!name) return err('Give the item a name');
+  if (price == null || price < 0) return err('Enter a price, e.g. 2.50');
+  try {
+    if (held.item) state.menu = await managerApi(`api/items/${held.item.id}`, { method: 'PUT', body: JSON.stringify({ name, price_pence: price, category_id }) });
+    else state.menu = (await api('api/items', { method: 'POST', body: JSON.stringify({ name, price_pence: price, category_id }) })).menu;
+    renderCats(); renderItems(); $('#itemForm').close();
+  } catch (e) { err(e.message); }
+};
+
 // ---------- Basket ----------
 let lineSeq = 0;
 function addToBasket(item, mods, qty, notes) {
@@ -1618,7 +1817,7 @@ connect();
 const DISMISS = {
   modDialog: 'modCancel', payDialog: 'payCancel', whoDialog: 'whoClose', refundDialog: 'refundCancel', loyaltyDialog: 'loyaltyClose',
   discDialog: 'discCancel', customDialog: 'customCancel', splitDialog: 'splitClose', voidDialog: 'voidCancel', reportDialog: 'reportClose',
-  cashDialog: 'cashClose', moveDialog: 'moveCancel', zDialog: 'zClose', floorDialog: 'floorClose', doneDialog: 'doneBtn', ordersDialog: 'ordersClose',
+  cashDialog: 'cashClose', moveDialog: 'moveCancel', passDialog: 'passCancel', choiceDialog: 'choiceCancel', itemMenu: 'itemMenuClose', itemForm: 'itemFormCancel', itemDel: 'itemDelCancel', zDialog: 'zClose', floorDialog: 'floorClose', doneDialog: 'doneBtn', ordersDialog: 'ordersClose',
 };
 function dismiss(dialog) {
   const btn = document.getElementById(DISMISS[dialog.id]);

@@ -220,6 +220,14 @@ When an order is paid, the done screen shows a customer card. It says **First vi
 
 **+ Custom item** (at the end of each category) adds something that isn't on the menu. By default it's also saved to the menu in that category (or another one picked in the pop-up), using the category's usual kitchen station and VAT rates, so next time it's a normal button on every till (`POST /api/items`). Untick "Save to the menu" for a one-off.
 
+## Editing the menu on the till
+
+Hold an item tile for half a second to get its menu: edit name, price or category; edit choices; mark sold out; add a new item to that category; delete it. Everything except sold out asks for the manager passcode once, then stays unlocked until the till is reloaded.
+
+Edit choices (also the pencil on the choices sheet) lets you add, rename or remove questions and options, set prices and defaults, and add a ready-made Yes/No question such as "Chocolate powder?". A question shared by several items changes on all of them. Removed options and deleted items stay on old orders and reports.
+
+The passcode is stored only as a scrypt hash in `server/menu-edit.js`, because this repo is public. Set `MENU_PASSCODE` on the server to use a different one. Five wrong guesses in a minute lock it for a minute.
+
 ## Reordering categories
 
 Press and hold a category on the left for a moment, then drag it up or down and let go. The new order is saved on the server (`PUT /api/categories/order` with `{ ids }`) and every till updates straight away. Search and Popular always stay at the top, and a quick swipe still just scrolls the list.
