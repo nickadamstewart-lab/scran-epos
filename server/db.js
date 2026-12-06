@@ -498,6 +498,26 @@ export function setItemSoldOut(db, id, soldOut) {
   return res.changes > 0;
 }
 
+// A custom item from the till, saved into a category so it can be picked next time. It goes to the end of the
+// category, the kitchen station and VAT rates most used by that category's items.
+export function addMenuItem(db, { category_id, name, price_pence } = {}) {
+  const cat = db.prepare('SELECT * FROM categories WHERE id = ? AND active = 1').get(Number(category_id));
+  if (!cat) throw new OrderError('Choose a category for the item');
+  const clean = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!clean) throw new OrderError('Give the item a name');
+  const price = Number(price_pence);
+  if (!Number.isInteger(price) || price < 0 || price > 100000) throw new OrderError('Enter a price, e.g. 2.50');
+  const dup = db.prepare('SELECT * FROM items WHERE category_id = ? AND active = 1 AND lower(name) = lower(?)').get(cat.id, clean);
+  if (dup) throw new OrderError(`${dup.name} is already in ${cat.name} at £${(dup.price_pence / 100).toFixed(2)}`);
+  const usual = (col) => db.prepare(`SELECT ${col} AS v FROM items WHERE category_id = ? AND active = 1 GROUP BY ${col} ORDER BY COUNT(*) DESC LIMIT 1`).get(cat.id)?.v;
+  const vat = usual('vat_rate_bp') ?? 2000, takeaway = usual('takeaway_vat_rate_bp') ?? vat;
+  const sort = (db.prepare('SELECT MAX(sort) AS m FROM items WHERE category_id = ?').get(cat.id).m ?? -1) + 1;
+  const { lastInsertRowid } = db.prepare(`INSERT INTO items (category_id, name, price_pence, sort, station, vat_rate_bp, takeaway_vat_rate_bp)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(cat.id, clean, price, sort, usual('station') ?? null, vat, takeaway);
+  const menu = getMenu(db);
+  return { menu, item: menu.categories.flatMap((c) => c.items).find((i) => i.id === Number(lastInsertRowid)) };
+}
+
 // The till's category list, top to bottom. ids must be exactly the live categories, in the new order.
 export function setCategoryOrder(db, ids) {
   const live = db.prepare('SELECT id FROM categories WHERE active = 1').all().map((r) => r.id);

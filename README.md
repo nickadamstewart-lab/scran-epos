@@ -216,6 +216,10 @@ When an order is paid, the done screen shows a customer card. It says **First vi
 - Cash with no loyalty member can't be recognised, and the card says so.
 - API: `GET /api/orders/:id/customer`.
 
+## Custom items
+
+**+ Custom item** (at the end of each category) adds something that isn't on the menu. By default it's also saved to the menu in that category (or another one picked in the pop-up), using the category's usual kitchen station and VAT rates, so next time it's a normal button on every till (`POST /api/items`). Untick "Save to the menu" for a one-off.
+
 ## Reordering categories
 
 Press and hold a category on the left for a moment, then drag it up or down and let go. The new order is saved on the server (`PUT /api/categories/order` with `{ ids }`) and every till updates straight away. Search and Popular always stay at the top, and a quick swipe still just scrolls the list.

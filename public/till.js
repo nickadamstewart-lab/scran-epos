@@ -220,7 +220,7 @@ $('#cats').addEventListener('click', (e) => {
 $('#items').addEventListener('click', (e) => {
   if (e.target.id === 'searchClear') { search.q = ''; $('#itemSearch').value = ''; renderSearch(); $('#itemSearch').focus(); return; }
   if (e.target.id === 'searchForget') { search.recent = []; try { localStorage.removeItem(RECENT_KEY); } catch { /* ignore */ } renderSearch(); return; }
-  if (e.target.closest('[data-custom]') && !state.soldOutMode) { $('#customName').value = ''; $('#customPrice').value = ''; renderCustom(); $('#customDialog').showModal(); return; }
+  if (e.target.closest('[data-custom]') && !state.soldOutMode) { openCustom(); return; }
   const b = e.target.closest('[data-item]'); if (!b) return;
   const item = currentCat().items.find((i) => i.id === Number(b.dataset.item));
   if (state.soldOutMode) {
@@ -851,12 +851,34 @@ $('#discApply').onclick = () => {
 $('#discRemove').onclick = () => { state.discount = null; renderBasket(); };
 
 // ---------- Custom item ----------
-function renderCustom() { $('#customAdd').disabled = !$('#customName').value.trim() || parsePounds($('#customPrice').value) == null || parsePounds($('#customPrice').value) < 0; }
+// Something not on the menu. It's added to the order and, unless unticked, saved to the menu in the category it was
+// made in (or another one picked here), so next time it's a normal button.
+function openCustom() {
+  $('#customName').value = ''; $('#customPrice').value = ''; $('#customError').hidden = true; $('#customSave').checked = true;
+  $('#customCat').innerHTML = state.menu.categories.map((c) => `<option value="${c.id}" ${c.id === state.catId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  renderCustom(); $('#customDialog').showModal();
+}
+function renderCustom() {
+  $('#customAdd').disabled = !$('#customName').value.trim() || parsePounds($('#customPrice').value) == null || parsePounds($('#customPrice').value) < 0;
+  $('#customCat').disabled = !$('#customSave').checked;
+  $('#customAdd').textContent = $('#customSave').checked ? 'Add and save' : 'Add';
+}
 ['#customName', '#customPrice'].forEach((id) => $(id).addEventListener('input', renderCustom));
+$('#customSave').addEventListener('change', renderCustom);
 $('#customCancel').onclick = () => $('#customDialog').close();
-$('#customAdd').onclick = () => {
-  const item = { id: null, custom: true, name: $('#customName').value.trim(), price_pence: parsePounds($('#customPrice').value), modifier_groups: [] };
-  addToBasket(item, [], 1, ''); $('#customDialog').close();
+$('#customAdd').onclick = async () => {
+  const name = $('#customName').value.trim(), price = parsePounds($('#customPrice').value);
+  if (!$('#customSave').checked) {
+    addToBasket({ id: null, custom: true, name, price_pence: price, modifier_groups: [] }, [], 1, ''); $('#customDialog').close(); return;
+  }
+  $('#customAdd').disabled = true;
+  try {
+    const { item, menu } = await api('api/items', { method: 'POST', body: JSON.stringify({ category_id: Number($('#customCat').value), name, price_pence: price }) });
+    state.menu = menu; renderCats(); renderItems();
+    addToBasket(item, [], 1, ''); $('#customDialog').close();
+  } catch (err) {
+    $('#customError').textContent = err.message; $('#customError').hidden = false; $('#customAdd').disabled = false;
+  }
 };
 
 // ---------- Amend an order in the kitchen ----------

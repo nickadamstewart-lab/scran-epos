@@ -173,6 +173,8 @@
     <header><h2>Custom item</h2></header>
     <label class="notes">What is it? <input id="customName" maxlength="60" placeholder="e.g. Birthday cake slice"></label>
     <label class="notes">Price £ <input id="customPrice" inputmode="decimal" maxlength="7" placeholder="0.00"></label>
+    <label class="custom-save"><input type="checkbox" id="customSave" checked> Save to the menu in <select id="customCat"></select></label>
+    <p class="error" id="customError" hidden></p>
     <footer><button type="button" class="ghost" id="customCancel">Cancel</button><button type="button" class="primary" id="customAdd" disabled>Add</button></footer>
   </dialog>
 
