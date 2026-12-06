@@ -146,6 +146,7 @@ $('#items').addEventListener('keydown', (e) => {
 
 function currentCat() { return state.catId === 'search' ? searchCat() : state.catId === 'popular' ? popularCat() : state.menu.categories.find((c) => c.id === state.catId); }
 function renderItems() {
+  if (itemHold?.active) return; // don't redraw under a finger that's dragging (it redraws on letting go)
   $('#items').classList.toggle('searching', state.catId === 'search');
   if (state.catId === 'search') return renderSearch();
   const cat = currentCat();
@@ -405,6 +406,11 @@ $('#choiceGroups').addEventListener('click', (e) => {
   renderChoices();
   if (act === 'oadd') $(`[data-g="${gi}"] [data-o="${g.options.length - 1}"] input`).focus();
 });
+// "Original / Ultra White / Mango Loco": staff must pick one, like Fruit Shoot's flavour
+$('#choiceAddVariants').onclick = () => {
+  edit.groups.push({ id: null, name: 'Which one?', rule: 'one', options: [{ id: null, name: '', price: '', is_default: false }, { id: null, name: '', price: '', is_default: false }] });
+  renderChoices(); $(`[data-g="${edit.groups.length - 1}"] [data-o="0"] input`).focus();
+};
 $('#choiceAddYesNo').onclick = () => {
   edit.groups.push({ id: null, name: '', rule: 'one', options: [{ id: null, name: 'Yes', price: '', is_default: false }, { id: null, name: 'No', price: '', is_default: false }] });
   renderChoices(); $(`[data-g="${edit.groups.length - 1}"] [data-f="name"]`).focus();
@@ -448,16 +454,53 @@ function reopenMods() {
 
 // ---------- Press and hold a menu item: edit, choices, sold out, delete, or add a new one ----------
 // Everything except sold out needs the manager passcode.
+// Hold a tile to pick it up. Let go without moving: the item menu. Drag it: move it, like the categories on the left.
 let itemHold = null, suppressItemClick = false;
+const canReorderItems = () => /^\d+$/.test(String(state.catId)) && !state.soldOutMode;
 $('#items').addEventListener('pointerdown', (e) => {
   suppressItemClick = false;
-  const b = e.target.closest('[data-item]'); if (!b || state.soldOutMode) return;
-  itemHold = { id: Number(b.dataset.item), x: e.clientX, y: e.clientY, timer: setTimeout(() => {
-    itemHold = null; suppressItemClick = true; navigator.vibrate?.(15); openItemMenu(Number(b.dataset.item));
+  const b = e.target.closest('[data-item]'); if (!b || state.soldOutMode || e.button > 0) return;
+  itemHold = { id: Number(b.dataset.item), btn: b, x: e.clientX, y: e.clientY, active: false, moved: false, pointerId: e.pointerId, timer: setTimeout(() => {
+    if (!itemHold) return;
+    itemHold.active = true; suppressItemClick = true; navigator.vibrate?.(15);
+    b.classList.add('dragging'); $('#items').classList.add('reordering');
+    try { b.setPointerCapture(itemHold.pointerId); } catch { /* already released */ }
   }, 500) };
 });
-window.addEventListener('pointermove', (e) => { if (itemHold && Math.hypot(e.clientX - itemHold.x, e.clientY - itemHold.y) > 10) { clearTimeout(itemHold.timer); itemHold = null; } });
-['pointerup', 'pointercancel'].forEach((t) => window.addEventListener(t, () => { if (itemHold) { clearTimeout(itemHold.timer); itemHold = null; } }));
+window.addEventListener('pointermove', (e) => {
+  if (!itemHold) return;
+  if (!itemHold.active) { if (Math.hypot(e.clientX - itemHold.x, e.clientY - itemHold.y) > 10) { clearTimeout(itemHold.timer); itemHold = null; } return; } // a scroll
+  if (!canReorderItems()) return;
+  if (!itemHold.moved && Math.hypot(e.clientX - itemHold.x, e.clientY - itemHold.y) < 12) return; // a wobbly finger isn't a drag
+  e.preventDefault();
+  const grid = $('#items'), me = itemHold.btn;
+  const over = [...grid.querySelectorAll('[data-item]')].find((t) => { if (t === me) return false; const r = t.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
+  if (over) {
+    const r = over.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
+    const ref = after ? over.nextElementSibling : over;
+    if (ref !== me && me.nextElementSibling !== ref) { grid.insertBefore(me, ref); itemHold.moved = true; }
+  }
+  const r = grid.getBoundingClientRect();
+  if (e.clientY < r.top + 40) grid.scrollTop -= 12; else if (e.clientY > r.bottom - 40) grid.scrollTop += 12;
+});
+window.addEventListener('touchmove', (e) => { if (itemHold?.active) e.preventDefault(); }, { passive: false });
+async function endItemHold() {
+  if (!itemHold) return;
+  clearTimeout(itemHold.timer);
+  const { active, moved, btn, id } = itemHold; itemHold = null;
+  if (!active) return;
+  btn.classList.remove('dragging'); $('#items').classList.remove('reordering');
+  if (!moved) { renderItems(); return openItemMenu(id); }
+  const catId = Number(state.catId);
+  const ids = [...$('#items').querySelectorAll('[data-item]')].map((b) => Number(b.dataset.item));
+  const cat = state.menu.categories.find((c) => c.id === catId); const byId = new Map(cat.items.map((i) => [i.id, i]));
+  cat.items = ids.map((i) => byId.get(i)).filter(Boolean);
+  try { state.menu = await api(`api/categories/${catId}/items/order`, { method: 'PUT', body: JSON.stringify({ ids }) }); }
+  catch (err) { console.error(err); state.menu = await api('api/menu').catch(() => state.menu); }
+  renderItems();
+}
+window.addEventListener('pointerup', endItemHold);
+window.addEventListener('pointercancel', endItemHold);
 $('#items').addEventListener('contextmenu', (e) => { if (e.target.closest('[data-item]')) e.preventDefault(); });
 $('#items').addEventListener('click', (e) => { if (suppressItemClick) { e.stopImmediatePropagation(); suppressItemClick = false; } }, true);
 
@@ -472,6 +515,13 @@ function openItemMenu(id) {
   $('#itemMenuError').hidden = true;
   $('#itemMenu').showModal();
 }
+// One type per line; "Mango Loco +0.20" costs 20p more. A bad price comes back as price_pence null.
+function parseVariants(text) {
+  return text.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const m = l.match(/^(.*?)\s*\+\s*£?\s*([\d.]+)\s*$/);
+    return m ? { name: m[1].trim(), price_pence: parsePounds(m[2]) } : { name: l, price_pence: 0 };
+  }).map((v) => ({ ...v, name: v.name.slice(0, 60) }));
+}
 function openItemForm(title) {
   const it = held.item;
   $('#itemFormTitle').textContent = title;
@@ -479,6 +529,7 @@ function openItemForm(title) {
   $('#itemFormPrice').value = it ? (it.price_pence / 100).toFixed(2) : '';
   $('#itemFormCat').innerHTML = state.menu.categories.map((c) => `<option value="${c.id}" ${(it ? it.category_id : held.newIn) === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   $('#itemFormError').hidden = true;
+  $('#itemFormVariants').value = ''; $('#itemFormVarWrap').hidden = !!it; $('#itemFormVarHint').hidden = !it;
   $('#itemFormSave').textContent = it ? 'Save' : 'Add to menu';
   $('#itemForm').showModal(); $('#itemFormName').focus();
 }
@@ -508,9 +559,18 @@ $('#itemFormSave').onclick = async () => {
   const err = (m) => { $('#itemFormError').textContent = m; $('#itemFormError').hidden = false; };
   if (!name) return err('Give the item a name');
   if (price == null || price < 0) return err('Enter a price, e.g. 2.50');
+  const variants = held.item ? [] : parseVariants($('#itemFormVariants').value);
+  const bad = variants.find((v) => v.price_pence == null); if (bad) return err(`Check the price after "${bad.name}", e.g. +0.20`);
+  if (variants.length === 1) return err('Add at least two types, or leave the box empty');
+  if (new Set(variants.map((v) => v.name.toLowerCase())).size < variants.length) return err('Two of the types have the same name');
   try {
     if (held.item) state.menu = await managerApi(`api/items/${held.item.id}`, { method: 'PUT', body: JSON.stringify({ name, price_pence: price, category_id }) });
-    else state.menu = (await api('api/items', { method: 'POST', body: JSON.stringify({ name, price_pence: price, category_id }) })).menu;
+    else {
+      const { item, menu } = await api('api/items', { method: 'POST', body: JSON.stringify({ name, price_pence: price, category_id }) });
+      state.menu = menu;
+      if (variants.length) state.menu = await managerApi(`api/items/${item.id}/choices`, { method: 'PUT', body: JSON.stringify({ groups: [
+        { name: 'Which one?', min_select: 1, max_select: 1, options: variants.map((v) => ({ name: v.name, price_pence: v.price_pence, is_default: false })) }] }) });
+    }
     renderCats(); renderItems(); $('#itemForm').close();
   } catch (e) { err(e.message); }
 };
