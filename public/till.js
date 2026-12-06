@@ -501,7 +501,9 @@ async function endItemHold() {
 }
 window.addEventListener('pointerup', endItemHold);
 window.addEventListener('pointercancel', endItemHold);
-$('#items').addEventListener('contextmenu', (e) => { if (e.target.closest('[data-item]')) e.preventDefault(); });
+// No browser long-press / right-click menu (Back, Reload...) anywhere on the till, except in text boxes so paste still works.
+// Watched on the whole page: a long press can end over the pop-up that just opened, not the tile.
+document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, [contenteditable]')) e.preventDefault(); }, true);
 $('#items').addEventListener('click', (e) => { if (suppressItemClick) { e.stopImmediatePropagation(); suppressItemClick = false; } }, true);
 
 const menuItem = (id) => state.menu.categories.flatMap((c) => c.items.map((i) => ({ ...i, category_id: c.id }))).find((i) => i.id === id);
