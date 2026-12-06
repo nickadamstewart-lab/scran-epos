@@ -146,6 +146,29 @@
     }
    ]
   },
+  "would_you_like_any_sauce_scran_sauce": {
+   "name": "Would you like any sauce?",
+   "min": 0,
+   "max": 5,
+   "options": [
+    {
+     "name": "Scran Sauce",
+     "default": true
+    },
+    {
+     "name": "Heinz Ketchup"
+    },
+    {
+     "name": "HP Brown"
+    },
+    {
+     "name": "Heinz Mayo"
+    },
+    {
+     "name": "Heinz Salad Cream"
+    }
+   ]
+  },
   "egg_cooked": {
    "name": "Egg cooked",
    "min": 0,
@@ -694,6 +717,7 @@
      "modifiers": [
       "what_type_of_bread_would_you_like",
       "would_you_like_lurpack_butter",
+      "how_would_you_like_your_bacon_cooked",
       "do_you_want_to_add_anything",
       "would_you_like_any_sauce",
       "egg_cooked"
@@ -714,7 +738,12 @@
     {
      "name": "The Scranwich",
      "description": "Our signature sarni, an eggy breadcake packed with 2 rashers of premium bacon, 2 of our Scran sausage, and a slice of fried bread in the middle, with Scran sauce, banging!",
-     "price": 6.95
+     "price": 6.95,
+     "modifiers": [
+      "how_would_you_like_your_bacon_cooked",
+      "do_you_want_to_add_anything",
+      "would_you_like_any_sauce_scran_sauce"
+     ]
     }
    ]
   },

@@ -1,0 +1,47 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb, importMenu, getMenu, SCHEMA_VERSION } from '../server/db.js';
+
+const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
+const find = (db, name) => getMenu(db).categories.flatMap((c) => c.items).find((i) => i.name === name);
+const groups = (item) => item.modifier_groups.map((g) => g.name);
+const defaults = (g) => g.modifiers.filter((m) => m.is_default).map((m) => m.name);
+
+function check(db) {
+  const best = find(db, 'BEST Sandwich');
+  assert.deepEqual(groups(best), ['What type of bread would you like?', 'Would you like Lurpack butter?', 'How would you like your bacon cooked?',
+    'Do you want to add anything?', 'Would you like any sauce?', 'Egg cooked']);
+  const sw = find(db, 'The Scranwich');
+  assert.deepEqual(groups(sw), ['How would you like your bacon cooked?', 'Do you want to add anything?', 'Would you like any sauce?']);
+  assert.deepEqual(defaults(sw.modifier_groups[2]), ['Scran Sauce']);
+  assert.equal(sw.modifier_groups[1].modifiers.length, find(db, 'Sausage Sandwich').modifier_groups.find((g) => g.name === 'Do you want to add anything?').modifiers.length);
+  // Other sandwiches keep the sauce question with nothing ticked
+  assert.deepEqual(defaults(find(db, 'Bacon Sandwich').modifier_groups.find((g) => g.name === 'Would you like any sauce?')), []);
+}
+
+test('a new till gets the BEST Sandwich and Scranwich options from the seed menu', () => {
+  const db = openDb(':memory:'); importMenu(db, seed); check(db);
+});
+
+test('an existing till gets them from migration 6', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scran-'));
+  try {
+    const file = join(dir, 't.db');
+    // The menu as it was before: BEST without bacon cooked, Scranwich with no options
+    const old = structuredClone(seed);
+    delete old.modifier_groups.would_you_like_any_sauce_scran_sauce;
+    for (const c of old.categories) for (const i of c.items) {
+      if (i.name === 'BEST Sandwich') i.modifiers = i.modifiers.filter((k) => k !== 'how_would_you_like_your_bacon_cooked');
+      if (i.name === 'The Scranwich') delete i.modifiers;
+    }
+    let db = openDb(file); importMenu(db, old);
+    assert.equal(find(db, 'The Scranwich').modifier_groups.length, 0);
+    db.exec(`PRAGMA user_version = 5`); db.close();
+    db = openDb(file); check(db);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

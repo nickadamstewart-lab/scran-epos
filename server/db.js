@@ -326,6 +326,39 @@ const MIGRATIONS = [
     );
     CREATE INDEX IF NOT EXISTS idx_cash_movements_session ON cash_movements(session_id);`);
   } },
+  // 6: menu fixes asked for by Nick. The BEST Sandwich gets "How would you like your bacon cooked?", and The Scranwich
+  // gets bacon cooked, "Do you want to add anything?" and its own copy of the sauce question with Scran Sauce ticked.
+  // A new database gets the same from data/menu.seed.json, so this only changes a menu that's already loaded.
+  { up(db) {
+    const item = (name) => db.prepare('SELECT id FROM items WHERE name = ? AND active = 1 ORDER BY id DESC LIMIT 1').get(name)?.id;
+    // The group of that name that a live item already uses (a re-imported menu leaves old copies behind)
+    const group = (name) => db.prepare(`SELECT g.id FROM modifier_groups g JOIN item_modifier_groups l ON l.group_id = g.id
+      JOIN items i ON i.id = l.item_id WHERE i.active = 1 AND g.name = ? ORDER BY g.id DESC LIMIT 1`).get(name)?.id;
+    const setGroups = (itemId, groupIds) => {
+      db.prepare('DELETE FROM item_modifier_groups WHERE item_id = ?').run(itemId);
+      const ins = db.prepare('INSERT INTO item_modifier_groups (item_id, group_id, sort) VALUES (?, ?, ?)');
+      groupIds.forEach((g, i) => ins.run(itemId, g, i));
+    };
+    const best = item('BEST Sandwich'), scranwich = item('The Scranwich');
+    const bacon = group('How would you like your bacon cooked?'), add = group('Do you want to add anything?'), sauce = group('Would you like any sauce?');
+    if (best && bacon) {
+      const now = db.prepare('SELECT l.group_id, g.name FROM item_modifier_groups l JOIN modifier_groups g ON g.id = l.group_id WHERE l.item_id = ? ORDER BY l.sort').all(best);
+      if (!now.some((r) => r.group_id === bacon)) {
+        const ids = now.map((r) => r.group_id);
+        const after = now.findIndex((r) => r.name === 'Would you like Lurpack butter?');
+        ids.splice(after >= 0 ? after + 1 : ids.length, 0, bacon);
+        setGroups(best, ids);
+      }
+    }
+    if (scranwich && bacon && add && sauce) {
+      const g = db.prepare('SELECT * FROM modifier_groups WHERE id = ?').get(sauce);
+      const copy = Number(db.prepare('INSERT INTO modifier_groups (name, min_select, max_select) VALUES (?, ?, ?)').run(g.name, g.min_select, g.max_select).lastInsertRowid);
+      const opts = db.prepare('SELECT * FROM modifiers WHERE group_id = ? AND active = 1 ORDER BY sort').all(sauce);
+      const insMod = db.prepare('INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) VALUES (?, ?, ?, ?, ?)');
+      for (const o of opts) insMod.run(copy, o.name, o.price_pence, o.sort, o.name === 'Scran Sauce' ? 1 : 0);
+      setGroups(scranwich, [bacon, add, copy]);
+    }
+  } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
