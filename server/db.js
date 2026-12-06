@@ -195,6 +195,12 @@ CREATE INDEX IF NOT EXISTS idx_orders_day ON orders(business_day);
 
 // Each migration runs once, in order, inside a transaction, and the database remembers how far it has got
 // in PRAGMA user_version. Add new ones to the end; never edit or reorder one that has shipped.
+// The starting subcategories for Cold Drinks (migration 7, and data/menu.seed.json for a new database)
+const COLD_DRINK_GROUPS = {
+  'Fizzy drinks': ['Coke', 'Diet Coke', 'Can of Sprite', 'Can of Fanta Orange', 'Can of Pepsi Max'],
+  'Juices': ['Orange Juice', 'Oasis - Citrus Punch', 'Oasis - Summer Fruits', 'Fruit Shoot'],
+  'Energy & sports': ['Red Bull', 'Lucozade Sport - Orange'],
+};
 const MIGRATIONS = [
   // 1: bring databases made before migrations were numbered up to the baseline (columns were added one by one then)
   { up(db) {
@@ -359,6 +365,15 @@ const MIGRATIONS = [
       setGroups(scranwich, [bacon, add, copy]);
     }
   } },
+  // 7: subcategories inside a category, e.g. Cold Drinks → Fizzy drinks / Juices / Energy & sports. The till shows each
+  // as a folder tile that opens on a tap. Items with no subcategory show as normal. Sets up Cold Drinks to start with.
+  { up(db) {
+    if (!db.prepare('PRAGMA table_info(items)').all().some((c) => c.name === 'subgroup')) db.exec('ALTER TABLE items ADD COLUMN subgroup TEXT');
+    const cat = db.prepare("SELECT id FROM categories WHERE name = 'Cold Drinks' AND active = 1 ORDER BY id DESC LIMIT 1").get()?.id;
+    if (!cat) return;
+    const put = db.prepare('UPDATE items SET subgroup = ? WHERE category_id = ? AND active = 1 AND name = ?');
+    for (const [group, names] of Object.entries(COLD_DRINK_GROUPS)) for (const n of names) put.run(group, cat, n);
+  } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -435,7 +450,7 @@ export function getMenu(db) {
     categories: categories.map((c) => ({
       id: c.id, name: c.name, colour: c.colour,
       items: items.filter((i) => i.category_id === c.id).map((i) => ({
-        id: i.id, name: i.name, description: i.description,
+        id: i.id, name: i.name, description: i.description, subgroup: i.subgroup || null,
         price_pence: i.price_pence, station: i.station, sold_out: !!i.sold_out, vat_rate_bp: i.vat_rate_bp, takeaway_vat_rate_bp: i.takeaway_vat_rate_bp,
         modifier_groups: (itemGroups.get(i.id) || []).map((gid) => groupMap.get(gid)).filter(Boolean),
       })),
@@ -460,8 +475,8 @@ export function importMenu(db, menu) {
     }
 
     const insCat = db.prepare('INSERT INTO categories (name, colour, sort) VALUES (?, ?, ?)');
-    const insItem = db.prepare(`INSERT INTO items (category_id, name, description, price_pence, sort, station, sold_out, vat_rate_bp, takeaway_vat_rate_bp)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insItem = db.prepare(`INSERT INTO items (category_id, name, description, price_pence, sort, station, sold_out, vat_rate_bp, takeaway_vat_rate_bp, subgroup)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const insLink = db.prepare('INSERT INTO item_modifier_groups (item_id, group_id, sort) VALUES (?, ?, ?)');
     (menu.categories || []).forEach((c, ci) => {
       const { lastInsertRowid: cid } = insCat.run(c.name, c.colour ?? null, ci);
@@ -470,7 +485,7 @@ export function importMenu(db, menu) {
         // takeaway can differ (cold food is usually zero-rated), so it has its own rate that defaults to the eat-in one.
         const vat = vatBp(it.vat ?? c.vat ?? 20, it.name);
         const takeaway = vatBp(it.takeaway_vat ?? c.takeaway_vat ?? (it.vat ?? c.vat ?? 20), it.name);
-        const { lastInsertRowid: iid } = insItem.run(cid, it.name, it.description ?? null, toPence(it.price), ii, it.station ?? c.station ?? null, it.sold_out ? 1 : 0, vat, takeaway);
+        const { lastInsertRowid: iid } = insItem.run(cid, it.name, it.description ?? null, toPence(it.price), ii, it.station ?? c.station ?? null, it.sold_out ? 1 : 0, vat, takeaway, cleanSubgroup(it.subgroup));
         (it.modifiers || []).forEach((key, gi) => {
           const gid = groupIds.get(key);
           if (!gid) throw new Error(`Item "${it.name}" uses unknown modifier group "${key}"`);
@@ -479,6 +494,12 @@ export function importMenu(db, menu) {
       });
     });
   });
+}
+
+// "  fizzy   drinks " → "fizzy drinks"; blank → null (no subcategory)
+export function cleanSubgroup(v) {
+  const t = String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+  return t || null;
 }
 
 function toPence(pounds) {
@@ -500,7 +521,7 @@ export function setItemSoldOut(db, id, soldOut) {
 
 // A custom item from the till, saved into a category so it can be picked next time. It goes to the end of the
 // category, the kitchen station and VAT rates most used by that category's items.
-export function addMenuItem(db, { category_id, name, price_pence } = {}) {
+export function addMenuItem(db, { category_id, name, price_pence, subgroup } = {}) {
   const cat = db.prepare('SELECT * FROM categories WHERE id = ? AND active = 1').get(Number(category_id));
   if (!cat) throw new OrderError('Choose a category for the item');
   const clean = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 60);
@@ -512,8 +533,8 @@ export function addMenuItem(db, { category_id, name, price_pence } = {}) {
   const usual = (col) => db.prepare(`SELECT ${col} AS v FROM items WHERE category_id = ? AND active = 1 GROUP BY ${col} ORDER BY COUNT(*) DESC LIMIT 1`).get(cat.id)?.v;
   const vat = usual('vat_rate_bp') ?? 2000, takeaway = usual('takeaway_vat_rate_bp') ?? vat;
   const sort = (db.prepare('SELECT MAX(sort) AS m FROM items WHERE category_id = ?').get(cat.id).m ?? -1) + 1;
-  const { lastInsertRowid } = db.prepare(`INSERT INTO items (category_id, name, price_pence, sort, station, vat_rate_bp, takeaway_vat_rate_bp)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(cat.id, clean, price, sort, usual('station') ?? null, vat, takeaway);
+  const { lastInsertRowid } = db.prepare(`INSERT INTO items (category_id, name, price_pence, sort, station, vat_rate_bp, takeaway_vat_rate_bp, subgroup)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(cat.id, clean, price, sort, usual('station') ?? null, vat, takeaway, cleanSubgroup(subgroup));
   const menu = getMenu(db);
   return { menu, item: menu.categories.flatMap((c) => c.items).find((i) => i.id === Number(lastInsertRowid)) };
 }

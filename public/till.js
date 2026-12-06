@@ -151,11 +151,26 @@ function renderItems() {
   if (state.catId === 'search') return renderSearch();
   const cat = currentCat();
   const popular = cat?.id === 'popular';
+  const tile = (i, n) => `<button class="item ${i.sold_out ? 'out' : ''} ${!popular && i.subgroup ? 'in-sub' : ''}" data-item="${i.id}" data-sub="${popular ? '' : esc(i.subgroup || '')}" style="--c:${esc(i.colour || cat.colour || '')}">${popular ? `<span class="rank" title="Ordered ${i.ordered} in the last 4 weeks">${n + 1}</span>` : ''}<span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`;
+  let body;
+  if (popular) body = (cat?.items || []).map(tile).join('');
+  else {
+    // Subcategories (e.g. Fizzy drinks) come first as folder tiles; tap to open or close one. Then the loose items.
+    const seen = new Set(); body = '';
+    for (const i of cat?.items || []) {
+      if (!i.subgroup || seen.has(i.subgroup)) continue;
+      seen.add(i.subgroup);
+      const members = cat.items.filter((x) => x.subgroup === i.subgroup), open = openSubs.has(`${cat.id}:${i.subgroup}`);
+      const out = members.filter((x) => x.sold_out).length;
+      body += `<button class="item sub ${open ? 'open' : ''}" data-group="${esc(i.subgroup)}" style="--c:${esc(cat.colour || '')}" aria-expanded="${open}"><span class="name">${esc(i.subgroup)}</span><span class="p">${members.length} item${members.length === 1 ? '' : 's'}${out ? ` · ${out} sold out` : ''} <b class="chev">${open ? '▾' : '▸'}</b></span></button>`;
+      if (open) body += members.map(tile).join('');
+    }
+    body += (cat?.items || []).filter((i) => !i.subgroup).map((i) => tile(i)).join('');
+  }
   $('#items').innerHTML = (popular && !cat.items.length ? '<p class="meta popular-empty">Popular fills in by itself as orders come in: the most ordered item goes first.</p>' : '')
-    + (cat?.items || []).map((i, n) =>
-    `<button class="item ${i.sold_out ? 'out' : ''}" data-item="${i.id}" style="--c:${esc(i.colour || cat.colour || '')}">${popular ? `<span class="rank" title="Ordered ${i.ordered} in the last 4 weeks">${n + 1}</span>` : ''}<span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`).join('')
-    + (popular ? '' : '<button class="item custom" data-custom><span class="name">+ Custom item</span><span class="p">any price</span></button>');
+    + body + (popular ? '' : '<button class="item custom" data-custom><span class="name">+ Custom item</span><span class="p">any price</span></button>');
 }
+const openSubs = new Set(); // "categoryId:Fizzy drinks" for each subcategory that's open
 // ---------- Reorder categories: press and hold, then drag ----------
 // Holding a category for a moment picks it up; drag it up or down and let go. The order is saved for every till.
 // Search and Popular always stay at the top. A quick swipe still scrolls the list as normal.
@@ -222,6 +237,8 @@ $('#items').addEventListener('click', (e) => {
   if (e.target.id === 'searchClear') { search.q = ''; $('#itemSearch').value = ''; renderSearch(); $('#itemSearch').focus(); return; }
   if (e.target.id === 'searchForget') { search.recent = []; try { localStorage.removeItem(RECENT_KEY); } catch { /* ignore */ } renderSearch(); return; }
   if (e.target.closest('[data-custom]') && !state.soldOutMode) { openCustom(); return; }
+  const g = e.target.closest('[data-group]');
+  if (g) { const k = `${state.catId}:${g.dataset.group}`; openSubs.has(k) ? openSubs.delete(k) : openSubs.add(k); renderItems(); return; }
   const b = e.target.closest('[data-item]'); if (!b) return;
   const item = currentCat().items.find((i) => i.id === Number(b.dataset.item));
   if (state.soldOutMode) {
@@ -474,7 +491,8 @@ window.addEventListener('pointermove', (e) => {
   if (!itemHold.moved && Math.hypot(e.clientX - itemHold.x, e.clientY - itemHold.y) < 12) return; // a wobbly finger isn't a drag
   e.preventDefault();
   const grid = $('#items'), me = itemHold.btn;
-  const over = [...grid.querySelectorAll('[data-item]')].find((t) => { if (t === me) return false; const r = t.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
+  // Items move among their own subcategory (or among the loose items); Edit moves one to another subcategory
+  const over = [...grid.querySelectorAll('[data-item]')].find((t) => { if (t === me || t.dataset.sub !== me.dataset.sub) return false; const r = t.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
   if (over) {
     const r = over.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
     const ref = after ? over.nextElementSibling : over;
@@ -492,8 +510,11 @@ async function endItemHold() {
   btn.classList.remove('dragging'); $('#items').classList.remove('reordering');
   if (!moved) { renderItems(); return openItemMenu(id); }
   const catId = Number(state.catId);
-  const ids = [...$('#items').querySelectorAll('[data-item]')].map((b) => Number(b.dataset.item));
+  // Only the dragged item's own group (its subcategory, or the loose items) changes order; everything else keeps its place
+  const sub = btn.dataset.sub || '';
+  const shown = [...$('#items').querySelectorAll('[data-item]')].filter((b) => (b.dataset.sub || '') === sub).map((b) => Number(b.dataset.item));
   const cat = state.menu.categories.find((c) => c.id === catId); const byId = new Map(cat.items.map((i) => [i.id, i]));
+  let k = 0; const ids = cat.items.map((i) => ((i.subgroup || '') === sub ? shown[k++] : i.id));
   cat.items = ids.map((i) => byId.get(i)).filter(Boolean);
   try { state.menu = await api(`api/categories/${catId}/items/order`, { method: 'PUT', body: JSON.stringify({ ids }) }); }
   catch (err) { console.error(err); state.menu = await api('api/menu').catch(() => state.menu); }
@@ -524,6 +545,12 @@ function parseVariants(text) {
     return m ? { name: m[1].trim(), price_pence: parsePounds(m[2]) } : { name: l, price_pence: 0 };
   }).map((v) => ({ ...v, name: v.name.slice(0, 60) }));
 }
+// The subcategories already in the chosen category, offered as suggestions
+function fillSubs() {
+  const cat = state.menu.categories.find((c) => c.id === Number($('#itemFormCat').value));
+  $('#itemFormSubs').innerHTML = [...new Set((cat?.items || []).map((i) => i.subgroup).filter(Boolean))].map((g) => `<option value="${esc(g)}">`).join('');
+}
+$('#itemFormCat').addEventListener('change', fillSubs);
 function openItemForm(title) {
   const it = held.item;
   $('#itemFormTitle').textContent = title;
@@ -531,6 +558,7 @@ function openItemForm(title) {
   $('#itemFormPrice').value = it ? (it.price_pence / 100).toFixed(2) : '';
   $('#itemFormCat').innerHTML = state.menu.categories.map((c) => `<option value="${c.id}" ${(it ? it.category_id : held.newIn) === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   $('#itemFormError').hidden = true;
+  $('#itemFormSub').value = it ? it.subgroup || '' : held.newSub || ''; fillSubs();
   $('#itemFormVariants').value = ''; $('#itemFormVarWrap').hidden = !!it; $('#itemFormVarHint').hidden = !it;
   $('#itemFormSave').textContent = it ? 'Save' : 'Add to menu';
   $('#itemForm').showModal(); $('#itemFormName').focus();
@@ -541,7 +569,7 @@ $('#itemMenuSold').onclick = async () => {
   try { state.menu = await api(`api/items/${it.id}`, { method: 'PATCH', body: JSON.stringify({ sold_out: !it.sold_out }) }); renderItems(); } catch (err) { console.error(err); }
 };
 $('#itemMenuEdit').onclick = () => { $('#itemMenu').close(); withPasscode(() => openItemForm(`Edit ${held.item.name}`)); };
-$('#itemMenuAdd').onclick = () => { const cat = held.item.category_id; $('#itemMenu').close(); withPasscode(() => { held = { item: null, newIn: cat }; openItemForm('New menu item'); }); };
+$('#itemMenuAdd').onclick = () => { const cat = held.item.category_id, sub = held.item.subgroup || ''; $('#itemMenu').close(); withPasscode(() => { held = { item: null, newIn: cat, newSub: sub }; openItemForm('New menu item'); }); };
 $('#itemMenuChoices').onclick = () => {
   $('#itemMenu').close();
   withPasscode(() => { edit.fromHold = true; edit.item = held.item; edit.back = null; openChoices(); });
@@ -558,6 +586,7 @@ $('#itemDelOk').onclick = async () => {
 $('#itemFormCancel').onclick = () => $('#itemForm').close();
 $('#itemFormSave').onclick = async () => {
   const name = $('#itemFormName').value.trim(), price = parsePounds($('#itemFormPrice').value), category_id = Number($('#itemFormCat').value);
+  const subgroup = $('#itemFormSub').value.trim().replace(/\s+/g, ' ');
   const err = (m) => { $('#itemFormError').textContent = m; $('#itemFormError').hidden = false; };
   if (!name) return err('Give the item a name');
   if (price == null || price < 0) return err('Enter a price, e.g. 2.50');
@@ -566,13 +595,14 @@ $('#itemFormSave').onclick = async () => {
   if (variants.length === 1) return err('Add at least two types, or leave the box empty');
   if (new Set(variants.map((v) => v.name.toLowerCase())).size < variants.length) return err('Two of the types have the same name');
   try {
-    if (held.item) state.menu = await managerApi(`api/items/${held.item.id}`, { method: 'PUT', body: JSON.stringify({ name, price_pence: price, category_id }) });
+    if (held.item) state.menu = await managerApi(`api/items/${held.item.id}`, { method: 'PUT', body: JSON.stringify({ name, price_pence: price, category_id, subgroup }) });
     else {
-      const { item, menu } = await api('api/items', { method: 'POST', body: JSON.stringify({ name, price_pence: price, category_id }) });
+      const { item, menu } = await api('api/items', { method: 'POST', body: JSON.stringify({ name, price_pence: price, category_id, subgroup }) });
       state.menu = menu;
       if (variants.length) state.menu = await managerApi(`api/items/${item.id}/choices`, { method: 'PUT', body: JSON.stringify({ groups: [
         { name: 'Which one?', min_select: 1, max_select: 1, options: variants.map((v) => ({ name: v.name, price_pence: v.price_pence, is_default: false })) }] }) });
     }
+    if (subgroup) openSubs.add(`${category_id}:${subgroup}`); // show where it went
     renderCats(); renderItems(); $('#itemForm').close();
   } catch (e) { err(e.message); }
 };

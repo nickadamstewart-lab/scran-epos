@@ -375,3 +375,9 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .admin-opt b { font-size: 18px; }
 .admin-opt span { color: var(--muted); font-size: 14px; }
 #adminDialog footer { display: flex; justify-content: flex-end; margin-top: 14px; }
+.item.sub { background: color-mix(in srgb, var(--c, var(--accent)) 18%, var(--panel)); border-style: solid; }
+.item.sub .name::before { content: "▤ "; opacity: .7; }
+.item.sub.open { outline: 2px solid var(--c, var(--accent)); }
+.item.sub .chev { font-size: 18px; margin-left: 4px; }
+.item.in-sub { background: color-mix(in srgb, var(--c, var(--accent)) 8%, var(--panel)); }
+#itemFormSub { display: block; width: 100%; box-sizing: border-box; font: inherit; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); margin-top: 6px; }
