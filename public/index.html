@@ -22,7 +22,7 @@
       <button class="ghost delivery-toggle" id="deliveryToggle" title="Switch deliveries on or off">Delivery: <b>On</b></button>
       <button class="ghost" id="soldOutBtn" title="Tap items to mark them sold out or back in stock">Sold out mode</button>
       <a class="ghost kitchen-link" href="kds.html">Kitchen</a>
-      <button class="ghost" id="moveBtn" title="Take cash out of the till (e.g. for milk) or put some in">Paid in/out</button>
+      <button class="ghost" id="adminBtn" title="Cash up, paid in/out and end of day">Admin</button>
       <button class="ghost" id="ordersBtn">Orders <span class="badge" id="openCount">0</span></button>
       <button class="ghost" data-fullscreen></button>
       <span class="conn" id="conn" title="Live connection"></span>
@@ -271,6 +271,17 @@
     <div id="reportBody"></div>
   </dialog>
 
+  <!-- Admin: the cash and end-of-day jobs, kept off the main screen -->
+  <dialog id="adminDialog" class="sheet">
+    <header><h2>Admin</h2></header>
+    <div class="admin-list">
+      <button type="button" class="admin-opt" id="moveBtn"><b>Paid in / out</b><span>Take cash out for milk, or put some in</span></button>
+      <button type="button" class="admin-opt" id="cashBtn"><b>Cash up</b><span>Count the drawer, close the till, set tomorrow's float</span></button>
+      <button type="button" class="admin-opt" id="adminZ"><b>Past cash ups</b><span>Z reports from earlier days</span></button>
+      <button type="button" class="admin-opt" id="reportBtn"><b>End of day report</b><span>Sales, payments and refunds for the day</span></button>
+    </div>
+    <footer><button type="button" class="ghost" id="adminClose">Close</button></footer>
+  </dialog>
   <!-- Cash up: float, paid in/out, count the drawer, Z report -->
   <dialog id="cashDialog" class="sheet wide">
     <header><h2>Cash up</h2><div class="floor-head-btns"><button type="button" class="ghost" id="cashHistory">Past cash ups</button><button type="button" class="ghost" id="cashClose">Close</button></div></header>
@@ -345,7 +356,7 @@
 
   <!-- Today's orders -->
   <dialog id="ordersDialog" class="sheet wide">
-    <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="reportBtn">End of day</button><button class="ghost" id="cashBtn">Cash up</button><button class="ghost" id="ordersClose">Close</button></div></header>
+    <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="ordersClose">Close</button></div></header>
     <div class="orders-bar">
       <div class="order-filter" id="orderFilter">
         <button data-f="open" class="on">Live <span id="liveCount"></span></button><button data-f="done">Completed</button><button data-f="void">Voided</button><button data-f="all">All</button><button data-f="tx">Transactions</button>

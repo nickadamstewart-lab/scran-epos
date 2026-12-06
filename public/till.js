@@ -1592,7 +1592,13 @@ $('#cashBody').addEventListener('click', async (e) => {
   } catch (err) { cashErr(err.message); }
 });
 
-// Quick paid in / out from the top bar, e.g. £3 out for milk, without opening the cash up
+// Admin (top bar): paid in/out, cash up, past cash ups, end of day. Picking one closes Admin and opens it.
+$('#adminBtn').onclick = () => $('#adminDialog').showModal();
+$('#adminClose').onclick = () => $('#adminDialog').close();
+$('#adminDialog').addEventListener('click', (e) => { if (e.target.closest('.admin-opt')) $('#adminDialog').close(); }, true);
+$('#adminZ').onclick = async () => { await $('#cashBtn').onclick(); $('#cashHistory').click(); };
+
+// Quick paid in / out from Admin, e.g. £3 out for milk, without opening the cash up
 $('#moveBtn').onclick = () => {
   $('#moveAmt').value = ''; $('#moveWhy').value = ''; $('#moveError').hidden = true;
   $('#moveDialog').showModal(); $('#moveAmt').focus();
@@ -1879,7 +1885,7 @@ connect();
 const DISMISS = {
   modDialog: 'modCancel', payDialog: 'payCancel', whoDialog: 'whoClose', refundDialog: 'refundCancel', loyaltyDialog: 'loyaltyClose',
   discDialog: 'discCancel', customDialog: 'customCancel', splitDialog: 'splitClose', voidDialog: 'voidCancel', reportDialog: 'reportClose',
-  cashDialog: 'cashClose', moveDialog: 'moveCancel', passDialog: 'passCancel', choiceDialog: 'choiceCancel', itemMenu: 'itemMenuClose', itemForm: 'itemFormCancel', itemDel: 'itemDelCancel', zDialog: 'zClose', floorDialog: 'floorClose', doneDialog: 'doneBtn', ordersDialog: 'ordersClose',
+  adminDialog: 'adminClose', cashDialog: 'cashClose', moveDialog: 'moveCancel', passDialog: 'passCancel', choiceDialog: 'choiceCancel', itemMenu: 'itemMenuClose', itemForm: 'itemFormCancel', itemDel: 'itemDelCancel', zDialog: 'zClose', floorDialog: 'floorClose', doneDialog: 'doneBtn', ordersDialog: 'ordersClose',
 };
 function dismiss(dialog) {
   const btn = document.getElementById(DISMISS[dialog.id]);

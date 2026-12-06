@@ -370,3 +370,8 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .item { -webkit-touch-callout: none; -webkit-user-select: none; }
 #itemFormVariants { display: block; width: 100%; box-sizing: border-box; font: inherit; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); margin-top: 6px; resize: vertical; }
 .small-print { display: block; font-size: 13px; margin-top: 6px; }
+.admin-list { display: grid; gap: 10px; min-width: min(460px, 80vw); }
+.admin-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 16px 18px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); font: inherit; cursor: pointer; }
+.admin-opt b { font-size: 18px; }
+.admin-opt span { color: var(--muted); font-size: 14px; }
+#adminDialog footer { display: flex; justify-content: flex-end; margin-top: 14px; }
