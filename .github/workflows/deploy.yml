@@ -26,6 +26,7 @@ jobs:
           HOST: ${{ secrets.DEPLOY_HOST }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
+          if [ -z "$KEY" ]; then echo "::warning::DEPLOY_SSH_KEY isn't set yet, so nothing was deployed (see docs-deploy.md)"; exit 0; fi
           install -m 700 -d ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
