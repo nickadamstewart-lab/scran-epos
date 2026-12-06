@@ -374,6 +374,26 @@ const MIGRATIONS = [
     const put = db.prepare('UPDATE items SET subgroup = ? WHERE category_id = ? AND active = 1 AND name = ?');
     for (const [group, names] of Object.entries(COLD_DRINK_GROUPS)) for (const n of names) put.run(group, cat, n);
   } },
+  // 8: loyalty moved over from Square. Sausage balances still come from orders, plus loyalty_adjustments: sausages
+  // added (or taken away) by hand or by an import, e.g. "4 sausages, imported from Square". Each import row has a
+  // source_ref (the Square loyalty account id) so running the import twice adds nothing twice.
+  // Members also keep a summary of their Square history for the "Welcome back" card.
+  { up(db) {
+    const cols = db.prepare('PRAGMA table_info(customers)').all().map((c) => c.name);
+    for (const [col, type] of [['square_customer_id', 'TEXT'], ['square_since', 'TEXT'], // when they joined Square Loyalty
+      ['square_sausages_earned', 'INTEGER'], // lifetime, on Square
+      ['square_visits', 'INTEGER'], // visits that earned sausages on Square
+      ['square_last_visit', 'TEXT']]) if (!cols.includes(col)) db.exec(`ALTER TABLE customers ADD COLUMN ${col} ${type}`);
+    db.exec(`CREATE TABLE IF NOT EXISTS loyalty_adjustments (
+        id INTEGER PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES customers(id),
+        sausages INTEGER NOT NULL,           -- added (positive) or taken away (negative)
+        at TEXT NOT NULL,                    -- added sausages expire LOYALTY.expiry_months after this
+        reason TEXT NOT NULL,
+        source_ref TEXT UNIQUE               -- e.g. square:<loyalty account id>
+      );
+      CREATE INDEX IF NOT EXISTS idx_adjustments_customer ON loyalty_adjustments(customer_id);`);
+  } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -1046,10 +1066,15 @@ export function sausageExpiry(at) {
  * Sausage balance, worked out from the member's orders: each paid order earns sausages that expire
  * 3 months later; the reward uses up the oldest sausages first. Refunded money doesn't earn.
  */
-export function sausageLedger(orders, now = new Date()) {
+export function sausageLedger(orders, now = new Date(), adjustments = []) {
   const per = LOYALTY.min_spend_pence;
   const counts = (o) => !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid';
   const events = [];
+  // Sausages added by hand or imported from Square last 3 months from when they were added, like earned ones
+  for (const a of adjustments) {
+    if (a.sausages > 0) events.push({ at: a.at, earn: a.sausages, expires: sausageExpiry(a.at) });
+    else if (a.sausages < 0) events.push({ at: a.at, use: -a.sausages });
+  }
   for (const o of orders) {
     const at = o.paid_at || o.created_at;
     const n = counts(o) ? Math.floor((o.total_pence - (o.refunded_pence || 0)) / per) : 0;
@@ -1073,8 +1098,9 @@ export function sausageLedger(orders, now = new Date()) {
 
 function balance(db, customerId, now = new Date()) {
   const orders = db.prepare(`SELECT status, payment_method, total_pence, refunded_pence, loyalty_sausages_used, paid_at, created_at FROM orders WHERE customer_id = ?`).all(customerId);
+  const adjustments = db.prepare('SELECT sausages, at FROM loyalty_adjustments WHERE customer_id = ?').all(customerId);
   const spend = orders.filter((o) => !['cancelled', 'pending_payment'].includes(o.status) && o.payment_method !== 'unpaid');
-  return { spend_pence: spend.reduce((t, o) => t + o.total_pence - o.refunded_pence, 0), visits: spend.length, ...sausageLedger(orders, now) };
+  return { spend_pence: spend.reduce((t, o) => t + o.total_pence - o.refunded_pence, 0), visits: spend.length, ...sausageLedger(orders, now, adjustments) };
 }
 
 export function getCustomer(db, id, now = new Date()) {
@@ -1169,13 +1195,18 @@ export function customerInsight(db, id) {
   const fav = db.prepare(`SELECT name, SUM(quantity) AS n FROM order_lines WHERE item_id IS NOT NULL AND removed_at IS NULL AND order_id IN (${ids.map(() => '?').join(',')})
     GROUP BY item_id ORDER BY n DESC, MAX(id) DESC LIMIT 1`).get(...ids);
   const since30 = new Date(new Date(o.created_at).getTime() - 30 * 86400000).toISOString();
+  // Their history from Square Loyalty, before the new till
+  const square = member?.square_since || member?.square_sausages_earned != null
+    ? { since: member.square_since, sausages_earned: member.square_sausages_earned, visits: member.square_visits, last_visit_at: member.square_last_visit }
+    : null;
   return {
     known: true,
     recognised_by: member && fps.length ? 'loyalty and card' : member ? 'loyalty' : 'card',
-    first_visit: past.length === 0,
+    first_visit: past.length === 0 && !square,
+    square,
     visits: past.length + 1,
     visits_last_30_days: past.filter((p) => p.created_at >= since30).length + 1,
-    last_visit_at: past[0]?.created_at ?? null,
+    last_visit_at: past[0]?.created_at ?? square?.last_visit_at ?? null,
     spent_pence: past.reduce((t, p) => t + p.total_pence, 0) + o.total_pence,
     usual: past.length && fav ? fav.name : null,
     card,
