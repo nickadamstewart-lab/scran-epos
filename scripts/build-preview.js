@@ -274,7 +274,7 @@ const shim = `
       if (!cat) throw new Error('Choose a category for the item');
       const dup = cat.items.find(i => i.name.toLowerCase() === name.toLowerCase());
       if (dup) throw new Error(dup.name + ' is already in ' + cat.name + ' at £' + (dup.price_pence / 100).toFixed(2));
-      const item = { id: Math.max(0, ...MENU.categories.flatMap(c => c.items).map(i => i.id)) + 1, name, price_pence: body.price_pence, station: (cat.items[0] || {}).station || null, sold_out: false, vat_rate_bp: 2000, takeaway_vat_rate_bp: 2000, modifier_groups: [] };
+      const item = { id: Math.max(0, ...MENU.categories.flatMap(c => c.items).map(i => i.id)) + 1, name, price_pence: body.price_pence, subgroup: String(body.subgroup || '').trim() || null, station: (cat.items[0] || {}).station || null, sold_out: false, vat_rate_bp: 2000, takeaway_vat_rate_bp: 2000, modifier_groups: [] };
       cat.items.push(item); items.set(item.id, item); setTimeout(() => emit('menu.updated', MENU)); return json({ item, menu: MENU }, 201);
     }
     if (url === '/api/menu/unlock') { if (String(body.passcode).trim() !== PREVIEW_PASS) return json({ error: 'That passcode is wrong' }, 403); return json({ ok: true }); }
@@ -300,6 +300,7 @@ const shim = `
       if (!name) throw new Error('Give the item a name');
       const dup = to.items.find(i => i !== it && i.name.toLowerCase() === name.toLowerCase()); if (dup) throw new Error(dup.name + ' is already in ' + to.name);
       it.name = name; it.price_pence = body.price_pence;
+      it.subgroup = body.subgroup !== undefined ? (String(body.subgroup || '').trim() || null) : to !== from ? null : it.subgroup;
       if (to !== from) { from.items = from.items.filter(i => i !== it); to.items.push(it); }
       setTimeout(() => emit('menu.updated', MENU)); return json(MENU);
     }

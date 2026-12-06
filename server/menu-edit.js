@@ -5,7 +5,7 @@
 // to use a different code without a code change.
 
 import { scryptSync, timingSafeEqual } from 'node:crypto';
-import { getMenu, OrderError } from './db.js';
+import { getMenu, OrderError, cleanSubgroup } from './db.js';
 
 const SALT = '45aeece64d4fe95eddc94921105b3299';
 const HASH = '61058f8a5ba583358e582b70826f3a5ba6ca89b3f38e71c9a7588b050d8fa13d';
@@ -101,7 +101,7 @@ export function mountMenuEdit(app, db, broadcast = () => {}) {
 
 // ---------- Items: edit and delete from the till (press and hold an item) ----------
 
-export function updateMenuItem(db, id, { name, price_pence, category_id } = {}) {
+export function updateMenuItem(db, id, { name, price_pence, category_id, subgroup } = {}) {
   const item = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1').get(Number(id));
   if (!item) fail('That item is no longer on the menu');
   const clean = name == null ? item.name : String(name).trim().replace(/\s+/g, ' ').slice(0, 60);
@@ -115,7 +115,9 @@ export function updateMenuItem(db, id, { name, price_pence, category_id } = {}) 
   if (dup) fail(`${dup.name} is already in ${cat.name}`);
   const moved = catId !== item.category_id;
   const sort = moved ? (db.prepare('SELECT MAX(sort) AS m FROM items WHERE category_id = ?').get(catId).m ?? -1) + 1 : item.sort;
-  db.prepare('UPDATE items SET name = ?, price_pence = ?, category_id = ?, sort = ? WHERE id = ?').run(clean, price, catId, sort, item.id);
+  // subgroup: undefined keeps it, '' or null takes it out of its subcategory. Moving category drops it unless a new one is given.
+  const sub = subgroup !== undefined ? cleanSubgroup(subgroup) : moved ? null : item.subgroup;
+  db.prepare('UPDATE items SET name = ?, price_pence = ?, category_id = ?, sort = ?, subgroup = ? WHERE id = ?').run(clean, price, catId, sort, sub, item.id);
   return getMenu(db);
 }
 

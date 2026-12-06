@@ -97,6 +97,8 @@
     <label class="notes">Name <input id="itemFormName" maxlength="60"></label>
     <label class="notes">Price £ <input id="itemFormPrice" inputmode="decimal" maxlength="7" placeholder="0.00"></label>
     <label class="notes">Category <select id="itemFormCat"></select></label>
+    <label class="notes">Subcategory <span class="muted">(optional, e.g. Fizzy drinks)</span>
+      <input id="itemFormSub" maxlength="40" list="itemFormSubs" placeholder="None: shows on its own"><datalist id="itemFormSubs"></datalist></label>
     <label class="notes" id="itemFormVarWrap">Types or flavours <span class="muted">(optional, one per line)</span>
       <textarea id="itemFormVariants" rows="4" placeholder="Original&#10;Ultra White&#10;Mango Loco +0.20"></textarea>
       <span class="muted small-print">Staff must pick one when they add it, like Fruit Shoot. Add "+0.20" after a type that costs more.</span></label>

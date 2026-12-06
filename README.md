@@ -228,6 +228,10 @@ Edit choices (also the pencil on the choices sheet) lets you add, rename or remo
 
 The passcode is stored only as a scrypt hash in `server/menu-edit.js`, because this repo is public. Set `MENU_PASSCODE` on the server to use a different one. Five wrong guesses in a minute lock it for a minute.
 
+## Subcategories
+
+A category can have subcategories, e.g. Cold Drinks → Fizzy drinks, Juices, Energy & sports. They show first as folder tiles, closed; tap one to open it and tap again to close. Items without one show after them as normal. To put an item in one (or make a new one), hold it → Edit → Subcategory; leave it blank to take it out. A new item added from inside a subcategory goes in it. Dragging moves an item within its own subcategory.
+
 ## Reordering items
 
 Hold an item tile and drag it to a new spot, the same way as the categories. Let go without moving and you get the item menu (edit, choices, sold out, add, delete). The order is saved for every till. Popular and Search keep their own order.

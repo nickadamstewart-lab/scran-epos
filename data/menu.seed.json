@@ -1000,19 +1000,23 @@
     },
     {
      "name": "Coke",
-     "price": 1.5
+     "price": 1.5,
+     "subgroup": "Fizzy drinks"
     },
     {
      "name": "Diet Coke",
-     "price": 1.5
+     "price": 1.5,
+     "subgroup": "Fizzy drinks"
     },
     {
      "name": "Can of Sprite",
-     "price": 1.5
+     "price": 1.5,
+     "subgroup": "Fizzy drinks"
     },
     {
      "name": "Can of Fanta Orange",
-     "price": 1.5
+     "price": 1.5,
+     "subgroup": "Fizzy drinks"
     },
     {
      "name": "Iced Latte",
@@ -1026,7 +1030,8 @@
     },
     {
      "name": "Orange Juice",
-     "price": 2
+     "price": 2,
+     "subgroup": "Juices"
     },
     {
      "name": "Glass Of Milk",
@@ -1035,30 +1040,36 @@
     },
     {
      "name": "Can of Pepsi Max",
-     "price": 1.5
+     "price": 1.5,
+     "subgroup": "Fizzy drinks"
     },
     {
      "name": "Fruit Shoot",
      "price": 1,
      "modifiers": [
       "fruit_shoot_option"
-     ]
+     ],
+     "subgroup": "Juices"
     },
     {
      "name": "Oasis - Citrus Punch",
-     "price": 2.25
+     "price": 2.25,
+     "subgroup": "Juices"
     },
     {
      "name": "Oasis - Summer Fruits",
-     "price": 2.25
+     "price": 2.25,
+     "subgroup": "Juices"
     },
     {
      "name": "Lucozade Sport - Orange",
-     "price": 2
+     "price": 2,
+     "subgroup": "Energy & sports"
     },
     {
      "name": "Red Bull",
-     "price": 2.5
+     "price": 2.5,
+     "subgroup": "Energy & sports"
     },
     {
      "name": "Glass Of Tap Water",

@@ -76,3 +76,38 @@ test('items in a category can be put in any order, over the API too', async () =
     assert.ok(events.includes('menu.updated'));
   } finally { server.close(); }
 });
+
+test('subcategories: Cold Drinks starts grouped, and items can be put in, moved between and taken out of one', async () => {
+  const { addMenuItem } = await import('../server/db.js');
+  const { updateMenuItem } = await import('../server/menu-edit.js');
+  const db = fresh();
+  const cold = () => getMenu(db).categories.find((c) => c.name === 'Cold Drinks');
+  const sub = (n) => cold().items.find((i) => i.name === n).subgroup;
+  assert.equal(sub('Coke'), 'Fizzy drinks');
+  assert.equal(sub('Orange Juice'), 'Juices');
+  assert.equal(sub('Bottled Water'), null);
+  const { item } = addMenuItem(db, { category_id: cold().id, name: 'Monster', price_pence: 220, subgroup: '  Energy   & sports ' });
+  assert.equal(item.subgroup, 'Energy & sports');
+  updateMenuItem(db, item.id, { subgroup: 'Fizzy drinks' });
+  assert.equal(sub('Monster'), 'Fizzy drinks');
+  updateMenuItem(db, item.id, { name: 'Monster Energy' }); // not given: kept
+  assert.equal(sub('Monster Energy'), 'Fizzy drinks');
+  updateMenuItem(db, item.id, { subgroup: '' });
+  assert.equal(sub('Monster Energy'), null);
+  const hot = getMenu(db).categories.find((c) => c.name === 'Hot Drinks');
+  updateMenuItem(db, cold().items.find((i) => i.name === 'Coke').id, { category_id: hot.id });
+  assert.equal(getMenu(db).categories.find((c) => c.id === hot.id).items.find((i) => i.name === 'Coke').subgroup, null, 'moving category leaves the subcategory behind');
+});
+
+test('migration 7 groups the cold drinks on a menu that is already loaded', async () => {
+  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const file = join(mkdtempSync(join(tmpdir(), 'scran-')), 'm7.db');
+  let db = openDb(file); importMenu(db, seed);
+  db.exec('ALTER TABLE items DROP COLUMN subgroup'); db.exec('PRAGMA user_version = 6'); db.close();
+  db = openDb(file);
+  const cold = getMenu(db).categories.find((c) => c.name === 'Cold Drinks');
+  assert.equal(cold.items.find((i) => i.name === 'Can of Sprite').subgroup, 'Fizzy drinks');
+  assert.equal(cold.items.find((i) => i.name === 'Red Bull').subgroup, 'Energy & sports');
+  assert.equal(cold.items.find((i) => i.name === 'Glass Of Tap Water').subgroup, null);
+  db.close();
+});
