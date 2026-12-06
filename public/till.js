@@ -843,12 +843,16 @@ async function showCustomer(order) {
     el.hidden = false; return;
   }
   const card = i.card ? `${BRAND[i.card.brand] || esc(i.card.brand || 'Card')} •••• ${esc(i.card.last4 || '')}` : '';
+  const tillVisits = i.visits > 1; // been before since the new till started
+  const sq = i.square;
   const facts = i.first_visit ? [] : [
-    `${ordinal(i.visits)} visit`,
-    `last here ${new Date(i.last_visit_at).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/London' })} (${daysAgo(i.last_visit_at)})`,
+    sq?.since ? `member since ${new Date(sq.since).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'Europe/London' })}` : null,
+    sq?.visits ? `${sq.visits} visits on the old till` : null,
+    tillVisits ? `${ordinal(i.visits)} visit${sq ? ' on this till' : ''}` : null,
+    i.last_visit_at ? `last here ${new Date(i.last_visit_at).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Europe/London' })} (${daysAgo(i.last_visit_at)})` : null,
     i.visits_last_30_days > 1 ? `${i.visits_last_30_days} visits in the last 30 days` : null,
-    i.usual ? `usually has ${esc(i.usual)}` : null,
-    `${gbp(i.spent_pence)} spent in total`,
+    tillVisits && i.usual ? `usually has ${esc(i.usual)}` : null,
+    tillVisits ? `${gbp(i.spent_pence)} spent${sq ? ' on this till' : ' in total'}` : null,
   ].filter(Boolean);
   el.className = `cust-card ${i.first_visit ? 'first' : 'back'}`;
   el.innerHTML = `<div class="cust-head"><span class="badge">${i.first_visit ? 'First visit' : 'Welcome back'}</span>`

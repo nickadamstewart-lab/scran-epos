@@ -148,6 +148,35 @@ and cold food (sandwiches, cakes, cookies) and milk drinks are usually 0%. **Che
 - Balances are worked out from orders, so they never drift: voided orders take back their sausages, and voiding or comping an order that used the reward gives the 5 sausages back. Unpaid, pay-later and split bills still being paid don't earn sausages yet.
 - API: `GET /api/customers?q=`, `POST /api/customers`, `GET/PATCH /api/customers/:id`. Orders take `customer_id` and `use_loyalty_reward`, and return `loyalty` (balance, earned, used) and `loyalty_reward_pence`.
 
+### Moving loyalty members over from Square
+
+`scripts/square-loyalty-import.js` copies every Square Loyalty member onto the till. It only reads from Square.
+Square's rules were the same as ours, so 1 Square point becomes 1 sausage, and a reward unlocked on Square but not
+used yet gives its 5 points back. Imported sausages last a fresh 3 months from the day of the import.
+
+- Members are matched by phone. Anyone already signed up on the till keeps their details and gets the Square sausages
+  and history added. Square members with a non-UK phone can't be imported (the spreadsheet lists them).
+- A Square member with no name is called "Square member" plus the last 4 digits of their phone. Fix the name on the till.
+- Marketing emails are on only for people with an email who haven't unsubscribed on Square.
+- Each member keeps a summary of their Square history (member since, visits, last visit, sausages earned), which the
+  Welcome back card shows. Square's card fingerprints aren't carried over: a new card provider can't match them.
+- Imported sausages are stored in `loyalty_adjustments` (one row per Square account, so a second run adds nothing).
+
+On the server, with a Square **production** access token:
+
+```sh
+read -rs SQUARE_LOYALTY_TOKEN && export SQUARE_LOYALTY_TOKEN   # paste the token; it isn't shown or kept in history
+# 1. Dry run: changes nothing, writes a spreadsheet of every member to /data/square-import/
+docker exec -e SQUARE_LOYALTY_TOKEN scranepos-app node scripts/square-loyalty-import.js
+docker cp scranepos-app:/data/square-import ./square-import   # to look at it
+# 2. On switch-over evening, after turning Square Loyalty off:
+docker exec -e SQUARE_LOYALTY_TOKEN scranepos-app node scripts/square-loyalty-import.js --apply
+```
+
+`--snapshot <file>` reuses Square data saved by an earlier run, `--no-history` skips the slow points history,
+`--sandbox` uses Square's sandbox. The files hold customers' names and phone numbers: delete them when done.
+Don't run `--apply` on a test-mode database that will be wiped before going live.
+
 ## Orders screen and refunds
 
 The **Orders** button opens a screen with five tabs:
