@@ -318,3 +318,15 @@ button.link { background: none; padding: 2px 6px; color: var(--muted); }
 #moveWhy { flex: 1; min-width: 160px; }
 #moveDialog footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 .denoms small .short { color: #d2452f; }
+
+/* Item search */
+.cats button.search { border-left-color: var(--muted); }
+.search-bar { grid-column: 1 / -1; display: flex; gap: 8px; position: sticky; top: 0; z-index: 2; background: var(--bg, #111); padding-bottom: 4px; }
+.search-bar input { flex: 1; font: inherit; font-size: 20px; padding: 14px 16px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.search-bar input:focus { outline: 2px solid var(--accent); }
+.search-bar input::-webkit-search-cancel-button { display: none; }
+.search-results { display: contents; }
+.search-head { grid-column: 1 / -1; margin: 4px 2px 0; }
+.item .cat-tag { display: block; font-size: 12px; margin-top: 2px; }
+.items.searching { grid-auto-rows: auto; }
+.items.searching .item { min-height: 120px; }

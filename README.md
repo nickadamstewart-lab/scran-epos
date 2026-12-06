@@ -216,6 +216,10 @@ When an order is paid, the done screen shows a customer card. It says **First vi
 - Cash with no loyalty member can't be recognised, and the card says so.
 - API: `GET /api/orders/:id/customer`.
 
+## Search
+
+The **🔍 Search** button at the top of the categories finds any item by typing part of its name or category ("bac sand" finds Bacon Sandwich). Enter adds the top result. With nothing typed, it shows the last 12 items picked from a search on this till, newest first, with a Clear link. Recent searches are kept on the till itself (browser storage), not on the server.
+
 ## Popular tab
 
 The first tab on the till, "★ Popular", lists the most ordered items from the last 4 weeks, highest first, counted by quantity (`GET /api/popular`). Voided and unpaid orders and custom items don't count. It updates by itself after each order, and the till opens on it once at least 4 items have history.

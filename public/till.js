@@ -52,7 +52,7 @@ async function loadMenu() {
   await loadPopular(false);
   // Open on Popular once there's enough history to be useful
   if (state.catId == null) state.catId = state.popular.length >= 4 ? 'popular' : state.menu.categories[0]?.id ?? null;
-  if (state.catId !== 'popular' && !state.menu.categories.some((c) => c.id === state.catId)) state.catId = state.menu.categories[0]?.id ?? null;
+  if (state.catId !== 'popular' && state.catId !== 'search' && !state.menu.categories.some((c) => c.id === state.catId)) state.catId = state.menu.categories[0]?.id ?? null;
   renderCats(); renderItems();
 }
 // Most ordered items, refreshed shortly after each new order
@@ -91,7 +91,7 @@ function connect() {
 
 // ---------- Menu ----------
 function renderCats() {
-  $('#cats').innerHTML = `<button data-cat="popular" class="popular ${state.catId === 'popular' ? 'on' : ''}">★ Popular</button>` + state.menu.categories.map((c) =>
+  $('#cats').innerHTML = `<button data-cat="search" class="search ${state.catId === 'search' ? 'on' : ''}">🔍 Search</button><button data-cat="popular" class="popular ${state.catId === 'popular' ? 'on' : ''}">★ Popular</button>` + state.menu.categories.map((c) =>
     `<button data-cat="${c.id}" class="${c.id === state.catId ? 'on' : ''}" style="--c:${esc(c.colour || '')}">${esc(c.name)}</button>`).join('');
 }
 const POPULAR_SHOWN = 20;
@@ -100,8 +100,53 @@ function popularCat() {
   const items = state.popular.map((p) => byId.get(p.item_id) && { ...byId.get(p.item_id), ordered: p.count }).filter(Boolean).slice(0, POPULAR_SHOWN);
   return { id: 'popular', name: 'Popular', items };
 }
-function currentCat() { return state.catId === 'popular' ? popularCat() : state.menu.categories.find((c) => c.id === state.catId); }
+// ---------- Search ----------
+// Type part of a name ("bac sand" finds Bacon Sandwich). With nothing typed it shows the items picked from search
+// lately, newest first, kept on this till.
+const RECENT_KEY = 'scran.recentSearch';
+const RECENT_MAX = 12;
+const search = { q: '', recent: (() => { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; } })() };
+const allItems = () => state.menu.categories.flatMap((c) => c.items.map((i) => ({ ...i, colour: c.colour, category: c.name })));
+function searchCat() {
+  const words = search.q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) {
+    const byId = new Map(allItems().map((i) => [i.id, i]));
+    return { id: 'search', items: search.recent.map((id) => byId.get(id)).filter(Boolean), recent: true };
+  }
+  const score = (i) => {
+    const name = i.name.toLowerCase(), hay = name + ' ' + i.category.toLowerCase();
+    if (!words.every((w) => hay.includes(w))) return -1;
+    const nameWords = name.split(/\s+/);
+    // Whole name starts with it, then a word in the name starts with each typed word, then anywhere
+    return (name.startsWith(words[0]) ? 4 : 0) + words.filter((w) => nameWords.some((n) => n.startsWith(w))).length * 2 + words.filter((w) => name.includes(w)).length;
+  };
+  const items = allItems().map((i) => [score(i), i]).filter(([n]) => n >= 0).sort((a, b) => b[0] - a[0] || a[1].name.length - b[1].name.length || a[1].name.localeCompare(b[1].name)).map(([, i]) => i);
+  return { id: 'search', items };
+}
+function rememberSearch(item) {
+  search.recent = [item.id, ...search.recent.filter((id) => id !== item.id)].slice(0, RECENT_MAX);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(search.recent)); } catch { /* private mode */ }
+}
+function renderSearch() {
+  if (!$('#itemSearch')) {
+    $('#items').innerHTML = `<div class="search-bar"><input id="itemSearch" type="search" placeholder="Search the menu, e.g. bacon" autocomplete="off" enterkeyhint="search" value="${esc(search.q)}"><button type="button" class="ghost" id="searchClear" aria-label="Clear search">✕</button></div><div class="search-results" id="searchResults"></div>`;
+  }
+  const cat = searchCat();
+  const tile = (i) => `<button class="item ${i.sold_out ? 'out' : ''}" data-item="${i.id}" style="--c:${esc(i.colour || '')}"><span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}<small class="cat-tag">${esc(i.category)}</small></span></button>`;
+  $('#searchResults').innerHTML = cat.recent
+    ? (cat.items.length ? `<p class="meta search-head">Recently searched for${search.recent.length ? ' <button type="button" class="link" id="searchForget">Clear</button>' : ''}</p>${cat.items.map(tile).join('')}` : '<p class="meta search-head">Type to find any item on the menu. Items you pick from a search show here next time.</p>')
+    : (cat.items.length ? cat.items.map(tile).join('') : `<p class="meta search-head">Nothing on the menu matches “${esc(search.q)}”.</p>`);
+}
+$('#items').addEventListener('input', (e) => { if (e.target.id === 'itemSearch') { search.q = e.target.value; renderSearch(); } });
+$('#items').addEventListener('keydown', (e) => {
+  // Enter adds the top result, like tapping it
+  if (e.target.id === 'itemSearch' && e.key === 'Enter') { const first = $('#searchResults [data-item]'); if (first && search.q.trim()) first.click(); }
+});
+
+function currentCat() { return state.catId === 'search' ? searchCat() : state.catId === 'popular' ? popularCat() : state.menu.categories.find((c) => c.id === state.catId); }
 function renderItems() {
+  $('#items').classList.toggle('searching', state.catId === 'search');
+  if (state.catId === 'search') return renderSearch();
   const cat = currentCat();
   const popular = cat?.id === 'popular';
   $('#items').innerHTML = (popular && !cat.items.length ? '<p class="meta popular-empty">Popular fills in by itself as orders come in: the most ordered item goes first.</p>' : '')
@@ -111,9 +156,13 @@ function renderItems() {
 }
 $('#cats').addEventListener('click', (e) => {
   const b = e.target.closest('[data-cat]'); if (!b) return;
-  state.catId = b.dataset.cat === 'popular' ? 'popular' : Number(b.dataset.cat); renderCats(); renderItems();
+  const was = state.catId;
+  state.catId = ['popular', 'search'].includes(b.dataset.cat) ? b.dataset.cat : Number(b.dataset.cat); renderCats(); renderItems();
+  if (state.catId === 'search') { const box = $('#itemSearch'); if (was === 'search') { search.q = ''; box.value = ''; renderSearch(); } box.focus(); }
 });
 $('#items').addEventListener('click', (e) => {
+  if (e.target.id === 'searchClear') { search.q = ''; $('#itemSearch').value = ''; renderSearch(); $('#itemSearch').focus(); return; }
+  if (e.target.id === 'searchForget') { search.recent = []; try { localStorage.removeItem(RECENT_KEY); } catch { /* ignore */ } renderSearch(); return; }
   if (e.target.closest('[data-custom]') && !state.soldOutMode) { $('#customName').value = ''; $('#customPrice').value = ''; renderCustom(); $('#customDialog').showModal(); return; }
   const b = e.target.closest('[data-item]'); if (!b) return;
   const item = currentCat().items.find((i) => i.id === Number(b.dataset.item));
@@ -123,6 +172,11 @@ $('#items').addEventListener('click', (e) => {
     return;
   }
   if (item.sold_out) return;
+  if (state.catId === 'search') {
+    rememberSearch(item);
+    // Ready for the next search, unless an options sheet is about to open
+    if (search.q) { search.q = ''; $('#itemSearch').value = ''; renderSearch(); }
+  }
   // Items with no options, or only optional ones, go straight in; tap the basket line to edit later
   if (item.modifier_groups.length === 0) addToBasket(item, [], 1, '');
   else openMods(item);
