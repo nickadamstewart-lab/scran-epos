@@ -58,7 +58,7 @@
   <!-- Item options -->
   <dialog id="modDialog" class="sheet">
     <form method="dialog" id="modForm">
-      <header><h2 id="modTitle"></h2><span class="price" id="modPrice"></span></header>
+      <header><h2 id="modTitle"></h2><span class="mod-head-right"><button type="button" class="ghost small" id="modEdit" title="Change the questions and choices for this item (passcode needed)">✎ Edit choices</button><span class="price" id="modPrice"></span></span></header>
       <div class="groups" id="modGroups"></div>
       <label class="notes">Note for kitchen <input id="modNote" maxlength="120" placeholder="e.g. well done, allergy"></label>
       <footer>
@@ -67,6 +67,53 @@
         <button type="submit" class="primary" id="modAdd">Add</button>
       </footer>
     </form>
+  </dialog>
+
+  <!-- Passcode for editing choices -->
+  <dialog id="passDialog" class="sheet narrow">
+    <header><h2>Manager passcode</h2></header>
+    <p class="muted">Needed to change an item's choices.</p>
+    <input id="passInput" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="••••••">
+    <p class="error" id="passError" hidden></p>
+    <footer><button type="button" class="ghost" id="passCancel">Cancel</button><button type="button" class="primary" id="passOk">Unlock</button></footer>
+  </dialog>
+
+  <!-- Press and hold a menu item -->
+  <dialog id="itemMenu" class="sheet narrow">
+    <header><h2 id="itemMenuTitle"></h2></header>
+    <div class="item-menu">
+      <button type="button" class="ghost" id="itemMenuEdit">✎ Edit name, price or category</button>
+      <button type="button" class="ghost" id="itemMenuChoices">Edit choices</button>
+      <button type="button" class="ghost" id="itemMenuSold">Mark sold out</button>
+      <button type="button" class="ghost" id="itemMenuAdd">+ Add a new item here</button>
+      <button type="button" class="ghost danger-text" id="itemMenuDelete">Delete from the menu</button>
+    </div>
+    <p class="muted small-note">Everything but sold out needs the manager passcode.</p>
+    <p class="error" id="itemMenuError" hidden></p>
+    <footer><button type="button" class="ghost" id="itemMenuClose">Close</button></footer>
+  </dialog>
+  <dialog id="itemForm" class="sheet">
+    <header><h2 id="itemFormTitle"></h2></header>
+    <label class="notes">Name <input id="itemFormName" maxlength="60"></label>
+    <label class="notes">Price £ <input id="itemFormPrice" inputmode="decimal" maxlength="7" placeholder="0.00"></label>
+    <label class="notes">Category <select id="itemFormCat"></select></label>
+    <p class="error" id="itemFormError" hidden></p>
+    <footer><button type="button" class="ghost" id="itemFormCancel">Cancel</button><button type="button" class="primary" id="itemFormSave">Save</button></footer>
+  </dialog>
+  <dialog id="itemDel" class="sheet narrow">
+    <header><h2>Delete <span id="itemDelName"></span>?</h2></header>
+    <p>It comes off the menu on every till. Past orders and reports still show it.</p>
+    <p class="error" id="itemDelError" hidden></p>
+    <footer><button type="button" class="ghost" id="itemDelCancel">Keep it</button><button type="button" class="primary danger" id="itemDelOk">Delete</button></footer>
+  </dialog>
+
+  <!-- Edit an item's questions and choices -->
+  <dialog id="choiceDialog" class="sheet wide">
+    <header><h2 id="choiceTitle">Edit choices</h2></header>
+    <div id="choiceGroups"></div>
+    <div class="choice-add"><button type="button" class="ghost" id="choiceAddYesNo">+ Yes / No question</button><button type="button" class="ghost" id="choiceAddGroup">+ Question with choices</button></div>
+    <p class="error" id="choiceError" hidden></p>
+    <footer><button type="button" class="ghost" id="choiceCancel">Cancel</button><button type="button" class="primary" id="choiceSave">Save choices</button></footer>
   </dialog>
 
   <!-- Payment -->
