@@ -35,3 +35,24 @@ test('reordering over the API tells every till', async () => {
     assert.equal(r.status, 400);
   } finally { server.close(); }
 });
+
+test('a custom item can be saved into a category and ordered like any other', async () => {
+  const { addMenuItem, createOrder } = await import('../server/db.js');
+  const db = fresh();
+  const drinks = getMenu(db).categories.find((c) => c.name === 'Cold Drinks');
+  const { item, menu } = addMenuItem(db, { category_id: drinks.id, name: '  Dandelion   & Burdock ', price_pence: 165 });
+  assert.equal(item.name, 'Dandelion & Burdock');
+  const cat = menu.categories.find((c) => c.id === drinks.id);
+  assert.equal(cat.items.at(-1).id, item.id); // goes at the end of its category
+  assert.equal(item.station, drinks.items[0].station);
+  assert.equal(item.vat_rate_bp, 2000);
+  assert.throws(() => addMenuItem(db, { category_id: drinks.id, name: 'dandelion & burdock', price_pence: 100 }), /already in Cold Drinks at £1.65/);
+  assert.throws(() => addMenuItem(db, { category_id: 9999, name: 'x', price_pence: 100 }), /Choose a category/);
+  assert.throws(() => addMenuItem(db, { category_id: drinks.id, name: ' ', price_pence: 100 }), /name/);
+  assert.throws(() => addMenuItem(db, { category_id: drinks.id, name: 'y', price_pence: -1 }), /price/);
+  const o = createOrder(db, { customer_name: 'Sam', order_type: 'takeaway', payment_method: 'cash', lines: [{ item_id: item.id, quantity: 2 }] });
+  assert.equal(o.total_pence, 330);
+  // Cold sandwiches are 0% to take away; a new one picks that up from its category
+  const cold = getMenu(db).categories.find((c) => c.name === 'Cold Sandwiches');
+  assert.equal(addMenuItem(db, { category_id: cold.id, name: 'Egg Mayo', price_pence: 350 }).item.takeaway_vat_rate_bp, 0);
+});

@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, setCategoryOrder, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, setCategoryOrder, addMenuItem, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -50,6 +50,13 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   });
 
   // Mark an item sold out (or back in stock) from the till
+  // Custom item saved to the menu from the till: { category_id, name, price_pence }
+  app.post('/api/items', (req, res) => {
+    const { menu, item } = addMenuItem(db, req.body || {});
+    broadcast('menu.updated', menu);
+    res.status(201).json({ item, menu });
+  });
+
   // Drag to reorder on the till: { ids: [category ids, top first] }
   app.put('/api/categories/order', (req, res) => {
     const menu = setCategoryOrder(db, req.body?.ids);

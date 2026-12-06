@@ -266,6 +266,14 @@ const shim = `
     }
     if (url === '/api/settings' && method === 'PATCH') { Object.assign(settings, body); setTimeout(() => emit('settings.updated', settings)); return json(settings); }
     if (url === '/api/menu') return json(MENU);
+    if (url === '/api/items' && method === 'POST') {
+      const cat = MENU.categories.find(c => c.id === body.category_id); const name = String(body.name || '').trim();
+      if (!cat) throw new Error('Choose a category for the item');
+      const dup = cat.items.find(i => i.name.toLowerCase() === name.toLowerCase());
+      if (dup) throw new Error(dup.name + ' is already in ' + cat.name + ' at £' + (dup.price_pence / 100).toFixed(2));
+      const item = { id: Math.max(0, ...MENU.categories.flatMap(c => c.items).map(i => i.id)) + 1, name, price_pence: body.price_pence, station: (cat.items[0] || {}).station || null, sold_out: false, vat_rate_bp: 2000, takeaway_vat_rate_bp: 2000, modifier_groups: [] };
+      cat.items.push(item); items.set(item.id, item); setTimeout(() => emit('menu.updated', MENU)); return json({ item, menu: MENU }, 201);
+    }
     if (url === '/api/categories/order' && method === 'PUT') { const by = new Map(MENU.categories.map(c => [c.id, c])); MENU.categories = body.ids.map(id => by.get(id)); setTimeout(() => emit('menu.updated', MENU)); return json(MENU); }
     if (url === '/api/tables' && method === 'GET') return json(TABLES);
     if (url === '/api/kds/staff') return json(${JSON.stringify(DEFAULT_STAFF)});
