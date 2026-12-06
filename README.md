@@ -216,6 +216,10 @@ When an order is paid, the done screen shows a customer card. It says **First vi
 - Cash with no loyalty member can't be recognised, and the card says so.
 - API: `GET /api/orders/:id/customer`.
 
+## Reordering categories
+
+Press and hold a category on the left for a moment, then drag it up or down and let go. The new order is saved on the server (`PUT /api/categories/order` with `{ ids }`) and every till updates straight away. Search and Popular always stay at the top, and a quick swipe still just scrolls the list.
+
 ## Search
 
 The **🔍 Search** button at the top of the categories finds any item by typing part of its name or category ("bac sand" finds Bacon Sandwich). Enter adds the top result. With nothing typed, it shows the last 12 items picked from a search on this till, newest first, with a Clear link. Recent searches are kept on the till itself (browser storage), not on the server.

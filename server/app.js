@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, setCategoryOrder, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -50,6 +50,13 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   });
 
   // Mark an item sold out (or back in stock) from the till
+  // Drag to reorder on the till: { ids: [category ids, top first] }
+  app.put('/api/categories/order', (req, res) => {
+    const menu = setCategoryOrder(db, req.body?.ids);
+    broadcast('menu.updated', menu);
+    res.json(menu);
+  });
+
   app.patch('/api/items/:id', (req, res) => {
     if (!setItemSoldOut(db, Number(req.params.id), !!req.body.sold_out)) return res.status(404).json({ error: 'Not found' });
     const menu = getMenu(db);

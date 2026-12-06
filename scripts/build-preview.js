@@ -266,6 +266,7 @@ const shim = `
     }
     if (url === '/api/settings' && method === 'PATCH') { Object.assign(settings, body); setTimeout(() => emit('settings.updated', settings)); return json(settings); }
     if (url === '/api/menu') return json(MENU);
+    if (url === '/api/categories/order' && method === 'PUT') { const by = new Map(MENU.categories.map(c => [c.id, c])); MENU.categories = body.ids.map(id => by.get(id)); setTimeout(() => emit('menu.updated', MENU)); return json(MENU); }
     if (url === '/api/tables' && method === 'GET') return json(TABLES);
     if (url === '/api/kds/staff') return json(${JSON.stringify(DEFAULT_STAFF)});
     if (url === '/api/tables' && method === 'PUT') { TABLES = body.map(t => ({ ...t, label: String(t.label).trim() })); setTimeout(() => emit('tables.updated', TABLES)); return json(TABLES); }

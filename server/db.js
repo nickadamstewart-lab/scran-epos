@@ -498,6 +498,17 @@ export function setItemSoldOut(db, id, soldOut) {
   return res.changes > 0;
 }
 
+// The till's category list, top to bottom. ids must be exactly the live categories, in the new order.
+export function setCategoryOrder(db, ids) {
+  const live = db.prepare('SELECT id FROM categories WHERE active = 1').all().map((r) => r.id);
+  const want = (Array.isArray(ids) ? ids : []).map(Number);
+  if (want.length !== live.length || new Set(want).size !== want.length || !want.every((id) => live.includes(id))) {
+    throw new OrderError('The category list has changed. Reload the till and try again.');
+  }
+  tx(db, () => { const up = db.prepare('UPDATE categories SET sort = ? WHERE id = ?'); want.forEach((id, i) => up.run(i, id)); });
+  return getMenu(db);
+}
+
 // ---------- Orders ----------
 
 export class OrderError extends Error {
