@@ -190,7 +190,7 @@ Completed orders are under **Orders → Completed**, for any day.
 
 ## Cash up (end of day)
 
-Open **Orders → Cash up**. One screen takes you through it:
+Open **Admin → Cash up**. One screen takes you through it:
 
 1. **Float.** Shows what last night's cash up left in the drawer. Tap **Count the float** to check it coin by coin in the morning (optional).
 2. **Paid in and out.** Cash taken out for things like milk, or change put in. You can also do this any time from **Admin → Paid in / out** in the top bar. Each entry records the amount, reason, who and when.
