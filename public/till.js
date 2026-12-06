@@ -91,6 +91,7 @@ function connect() {
 
 // ---------- Menu ----------
 function renderCats() {
+  if (catDrag?.active) { catDrag.stale = true; return; } // don't redraw under a finger that's dragging
   $('#cats').innerHTML = `<button data-cat="search" class="search ${state.catId === 'search' ? 'on' : ''}">🔍 Search</button><button data-cat="popular" class="popular ${state.catId === 'popular' ? 'on' : ''}">★ Popular</button>` + state.menu.categories.map((c) =>
     `<button data-cat="${c.id}" class="${c.id === state.catId ? 'on' : ''}" style="--c:${esc(c.colour || '')}">${esc(c.name)}</button>`).join('');
 }
@@ -154,7 +155,63 @@ function renderItems() {
     `<button class="item ${i.sold_out ? 'out' : ''}" data-item="${i.id}" style="--c:${esc(i.colour || cat.colour || '')}">${popular ? `<span class="rank" title="Ordered ${i.ordered} in the last 4 weeks">${n + 1}</span>` : ''}<span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`).join('')
     + (popular ? '' : '<button class="item custom" data-custom><span class="name">+ Custom item</span><span class="p">any price</span></button>');
 }
+// ---------- Reorder categories: press and hold, then drag ----------
+// Holding a category for a moment picks it up; drag it up or down and let go. The order is saved for every till.
+// Search and Popular always stay at the top. A quick swipe still scrolls the list as normal.
+let catDrag = null; // { btn, startY, timer, active, moved, stale }
+let suppressCatClick = false;
+const HOLD_MS = 350;
+$('#cats').addEventListener('pointerdown', (e) => {
+  suppressCatClick = false;
+  const btn = e.target.closest('[data-cat]');
+  if (!btn || !/^\d+$/.test(btn.dataset.cat) || e.button > 0) return;
+  catDrag = { btn, startY: e.clientY, active: false, moved: false, stale: false, pointerId: e.pointerId };
+  catDrag.timer = setTimeout(() => {
+    if (!catDrag) return;
+    catDrag.active = true;
+    btn.classList.add('dragging'); $('#cats').classList.add('reordering');
+    try { btn.setPointerCapture(catDrag.pointerId); } catch { /* already released */ }
+    navigator.vibrate?.(15);
+  }, HOLD_MS);
+});
+// Moves and the release are watched on the whole window: moving the button in the list loses its pointer capture
+window.addEventListener('pointermove', (e) => {
+  if (!catDrag) return;
+  if (!catDrag.active) { if (Math.abs(e.clientY - catDrag.startY) > 8) { clearTimeout(catDrag.timer); catDrag = null; } return; } // a scroll
+  e.preventDefault();
+  const list = $('#cats');
+  const others = [...list.querySelectorAll('[data-cat]')].filter((b) => b !== catDrag.btn && /^\d+$/.test(b.dataset.cat));
+  const before = others.find((b) => { const r = b.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+  if (before) { if (catDrag.btn.nextElementSibling !== before) { list.insertBefore(catDrag.btn, before); catDrag.moved = true; } }
+  else if (list.lastElementChild !== catDrag.btn) { list.appendChild(catDrag.btn); catDrag.moved = true; }
+  // Scroll the list when dragging near its top or bottom edge
+  const r = list.getBoundingClientRect();
+  if (e.clientY < r.top + 40) list.scrollTop -= 12; else if (e.clientY > r.bottom - 40) list.scrollTop += 12;
+});
+// Stop the page scrolling under a finger that's dragging (iPad ignores touch-action once a touch has started)
+window.addEventListener('touchmove', (e) => { if (catDrag?.active) e.preventDefault(); }, { passive: false });
+async function endCatDrag() {
+  if (!catDrag) return;
+  clearTimeout(catDrag.timer);
+  const { active, moved, btn, stale } = catDrag;
+  catDrag = null;
+  if (!active) return;
+  btn.classList.remove('dragging'); $('#cats').classList.remove('reordering');
+  suppressCatClick = true; // letting go isn't a tap (cleared by the next press)
+  if (!moved) { if (stale) renderCats(); return; }
+  const ids = [...$('#cats').querySelectorAll('[data-cat]')].map((b) => b.dataset.cat).filter((c) => /^\d+$/.test(c)).map(Number);
+  const byId = new Map(state.menu.categories.map((c) => [c.id, c]));
+  state.menu = { ...state.menu, categories: ids.map((id) => byId.get(id)).filter(Boolean) };
+  renderCats();
+  try { state.menu = await api('api/categories/order', { method: 'PUT', body: JSON.stringify({ ids }) }); renderCats(); }
+  catch (err) { console.error(err); state.menu = await api('api/menu').catch(() => state.menu); renderCats(); }
+}
+window.addEventListener('pointerup', endCatDrag);
+window.addEventListener('pointercancel', endCatDrag);
+$('#cats').addEventListener('contextmenu', (e) => { if (e.target.closest('[data-cat]')) e.preventDefault(); }); // no long-press menu
+
 $('#cats').addEventListener('click', (e) => {
+  if (suppressCatClick) return;
   const b = e.target.closest('[data-cat]'); if (!b) return;
   const was = state.catId;
   state.catId = ['popular', 'search'].includes(b.dataset.cat) ? b.dataset.cat : Number(b.dataset.cat); renderCats(); renderItems();
