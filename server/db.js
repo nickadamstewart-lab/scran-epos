@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS order_payments (
   amount_pence INTEGER NOT NULL,
   cash_tendered_pence INTEGER,
   card_payment_id TEXT,
-  card_fingerprint TEXT,              -- Square's id for the card (same card = same fingerprint); never the card number
+  card_fingerprint TEXT,              -- provider's id for the card (same card = same fingerprint); never the card number
   card_brand TEXT,
   card_last4 TEXT,
   taken_by TEXT,
@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS order_refunds (
   amount_pence INTEGER NOT NULL,
   reason TEXT NOT NULL,
   refunded_by TEXT,                   -- staff id
-  how TEXT NOT NULL,                  -- square (sent back to the card by Square) | cash (from the till) | card_machine (staff did it on the card machine / Square app)
+  how TEXT NOT NULL,                  -- square | sumup (sent back to the card by the provider) | cash (from the till) | card_machine (staff did it on the card machine / Square app)
   square_refund_id TEXT,
   square_status TEXT,
   line_ids TEXT,                      -- JSON list of order line ids, when refunding items
@@ -756,7 +756,7 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
     db.prepare(`INSERT INTO order_payments (order_id, method, amount_pence, cash_tendered_pence, card_payment_id, card_fingerprint, card_brand, card_last4, taken_by, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, method, amount, method === 'cash' ? (cash_tendered_pence ?? null) : null, card_payment_id ?? null,
-        fp, fp ? (card.brand ?? null) : null, fp ? (card.last4 ?? null) : null, taken_by ?? null, ts);
+        fp, method === 'card' ? (card?.brand ?? null) : null, method === 'card' ? (card?.last4 ?? null) : null, taken_by ?? null, ts);
     if (fp && o.customer_id == null) {
       // A card we've seen on a loyalty member's order before: put this order on their loyalty too
       const owners = db.prepare(`SELECT DISTINCT o.customer_id FROM order_payments p JOIN orders o ON o.id = p.order_id

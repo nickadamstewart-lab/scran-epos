@@ -28,7 +28,34 @@ Card modes (`GET /api/config` → `card_mode`):
   `https://<till address>/square-callback.html` as the Web callback URL under Point of Sale API in the
   Square Developer dashboard. Note: Tap to Pay works on iPhone only, not iPad.
 - `terminal`: Square Terminal, below.
+- `sumup`: a **SumUp Solo** driven by SumUp's Cloud API (below). Takes priority when the SumUp keys are set.
 - `simulate`: fake reader for demos. `manual`: staff use the card machine themselves.
+
+### SumUp Solo
+
+The till sends the amount to the Solo over the internet, the customer taps, inserts or swipes, and
+the order only reaches the kitchen once SumUp confirms the payment (`server/sumup.js`). If the card
+fails, staff can try again, take cash, or press **Use the card machine**: they key the amount into a
+separate card machine and press **Paid on card machine**, and the till records it as a card payment.
+Refunds of payments the Solo took go back to the card through SumUp's Refunds API; ones taken on the
+separate machine are refunded on that machine.
+
+| Variable | |
+|---|---|
+| `SUMUP_API_KEY` | Secret API key (`sup_sk_...`): SumUp dashboard, Developers, API keys |
+| `SUMUP_MERCHANT_CODE` | Your merchant code, shown in the SumUp dashboard |
+| `SUMUP_AFFILIATE_KEY` | SumUp dashboard, Developers, Affiliate keys |
+| `SUMUP_APP_ID` | The app id the affiliate key was made for |
+| `SUMUP_RETURN_URL` | Optional: `https://scran.cafe/till/api/sumup/webhook`, so SumUp posts results straight to the till |
+| `SUMUP_READER_ID` | Optional: normally set by pairing, below |
+
+Pair the Solo once at **scran.cafe/management → Card reader**: on a signed-out Solo choose
+Connections, API, Connect, and type the code it shows. The paired reader is remembered in the database.
+For testing, a SumUp test account's API key works with SumUp's **virtual Solo**, with no hardware.
+
+SumUp gives the card's brand and last 4 digits, but not an id that is the same every visit (unless it
+sends a payment account reference, which we keep only as a hash). Returning customers are recognised
+through Loyalty instead: search them by name or phone on the till before taking payment.
 
 ### Square Terminal
 
@@ -54,6 +81,15 @@ Terminal sign in with "device code" and type the code it prints. It prints the `
 
 Sandbox testing: Square provides test device IDs that approve or decline without hardware
 (see "Terminal API sandbox testing" in Square's docs).
+
+## Customer display
+
+Open **scran.cafe/till/display.html** on any tablet facing the customer. It shows the basket live as staff
+ring it up on the till, then the amount to pay ("tap, insert or swipe your card on the reader"), then
+"Thank you" with their order number, and goes back to a welcome screen. It works with any card reader,
+needs no app, and keeps the tablet's screen on. With two tills, open one till as `/till/?till=2` (it is
+remembered on that device) and its display as `display.html?till=2`. The till sends what to show with
+`POST /api/display`; displays get it as `display.updated` on the live feed.
 
 ## How it fits together
 
@@ -94,10 +130,11 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 | (POST /api/orders) | `taken_by` | Optional staff id from `GET /api/kds/staff`; the till asks who is on the till and remembers it per device |
 | GET/PATCH | `/api/settings` | `{deliveries_enabled}`; PATCH broadcasts `settings.updated` |
 | POST | `/api/orders/:id/square-app` | Result from the Square app hand-off |
-| GET | `/api/config` | `{card_mode: terminal\|simulate\|manual}` |
+| GET | `/api/config` | `{card_mode: terminal\|sumup\|simulate\|manual, card_provider}` |
 | POST | `/api/orders/:id/card` | Send the order total to the card reader |
 | GET | `/api/orders/:id/card` | Poll the reader; on approval the order goes to the kitchen |
 | POST | `/api/orders/:id/card/cancel` | Cancel on the reader |
+| POST | `/api/sumup/webhook` | SumUp posts payment results here; checked with SumUp before anything is marked paid |
 | POST | `/api/orders/:id/cash` | `{cash_tendered_pence}` pay a pending order with cash instead |
 | WS | `/ws` | Pushes `order.created`, `order.updated`, `menu.updated` |
 
