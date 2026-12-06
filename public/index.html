@@ -97,6 +97,10 @@
     <label class="notes">Name <input id="itemFormName" maxlength="60"></label>
     <label class="notes">Price £ <input id="itemFormPrice" inputmode="decimal" maxlength="7" placeholder="0.00"></label>
     <label class="notes">Category <select id="itemFormCat"></select></label>
+    <label class="notes" id="itemFormVarWrap">Types or flavours <span class="muted">(optional, one per line)</span>
+      <textarea id="itemFormVariants" rows="4" placeholder="Original&#10;Ultra White&#10;Mango Loco +0.20"></textarea>
+      <span class="muted small-print">Staff must pick one when they add it, like Fruit Shoot. Add "+0.20" after a type that costs more.</span></label>
+    <p class="muted small-print" id="itemFormVarHint" hidden>To add or change types or flavours, use Edit choices.</p>
     <p class="error" id="itemFormError" hidden></p>
     <footer><button type="button" class="ghost" id="itemFormCancel">Cancel</button><button type="button" class="primary" id="itemFormSave">Save</button></footer>
   </dialog>
@@ -111,7 +115,7 @@
   <dialog id="choiceDialog" class="sheet wide">
     <header><h2 id="choiceTitle">Edit choices</h2></header>
     <div id="choiceGroups"></div>
-    <div class="choice-add"><button type="button" class="ghost" id="choiceAddYesNo">+ Yes / No question</button><button type="button" class="ghost" id="choiceAddGroup">+ Question with choices</button></div>
+    <div class="choice-add"><button type="button" class="ghost" id="choiceAddVariants">+ Types / flavours</button><button type="button" class="ghost" id="choiceAddYesNo">+ Yes / No question</button><button type="button" class="ghost" id="choiceAddGroup">+ Question with choices</button></div>
     <p class="error" id="choiceError" hidden></p>
     <footer><button type="button" class="ghost" id="choiceCancel">Cancel</button><button type="button" class="primary" id="choiceSave">Save choices</button></footer>
   </dialog>

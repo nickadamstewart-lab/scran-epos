@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, setCategoryOrder, addMenuItem, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, setCategoryOrder, setItemOrder, addMenuItem, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -59,6 +59,11 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   });
 
   // Drag to reorder on the till: { ids: [category ids, top first] }
+  app.put('/api/categories/:id/items/order', (req, res) => {
+    const menu = setItemOrder(db, req.params.id, req.body?.ids);
+    broadcast('menu.updated', menu);
+    res.json(menu);
+  });
   app.put('/api/categories/order', (req, res) => {
     const menu = setCategoryOrder(db, req.body?.ids);
     broadcast('menu.updated', menu);

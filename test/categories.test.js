@@ -56,3 +56,23 @@ test('a custom item can be saved into a category and ordered like any other', as
   const cold = getMenu(db).categories.find((c) => c.name === 'Cold Sandwiches');
   assert.equal(addMenuItem(db, { category_id: cold.id, name: 'Egg Mayo', price_pence: 350 }).item.takeaway_vat_rate_bp, 0);
 });
+
+test('items in a category can be put in any order, over the API too', async () => {
+  const { setItemOrder } = await import('../server/db.js');
+  const db = fresh();
+  const cat = getMenu(db).categories.find((c) => c.name === 'Cold Drinks');
+  const ids = cat.items.map((i) => i.id);
+  const moved = [ids.at(-1), ...ids.slice(0, -1)];
+  const menu = setItemOrder(db, cat.id, moved);
+  assert.deepEqual(menu.categories.find((c) => c.id === cat.id).items.map((i) => i.id), moved);
+  assert.throws(() => setItemOrder(db, cat.id, moved.slice(1)), /Reload the till/);
+  assert.throws(() => setItemOrder(db, cat.id, [...moved.slice(1), getMenu(db).categories[0].items[0].id]), /Reload the till/);
+  const events = [];
+  const server = createServer(createApp(db, (type) => events.push(type))).listen(0);
+  try {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/api/categories/${cat.id}/items/order`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) });
+    assert.equal(r.status, 200);
+    assert.deepEqual((await r.json()).categories.find((c) => c.id === cat.id).items.map((i) => i.id), ids);
+    assert.ok(events.includes('menu.updated'));
+  } finally { server.close(); }
+});
