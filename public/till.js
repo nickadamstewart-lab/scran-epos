@@ -1532,3 +1532,30 @@ api('api/config').then((c) => {
 })();
 loadMenu().catch((e) => { $('#items').innerHTML = `<p class="error">Couldn't load the menu: ${esc(e.message)}</p>`; });
 connect();
+
+// ---------- Tap outside a pop-up to close it ----------
+// Tapping the dimmed area round a pop-up (or pressing Esc) does the same as its Cancel / Close / Back button,
+// so nothing typed in it is saved. A card payment that's in progress can't be dismissed this way.
+const DISMISS = {
+  modDialog: 'modCancel', payDialog: 'payCancel', whoDialog: 'whoClose', refundDialog: 'refundCancel', loyaltyDialog: 'loyaltyClose',
+  discDialog: 'discCancel', customDialog: 'customCancel', splitDialog: 'splitClose', voidDialog: 'voidCancel', reportDialog: 'reportClose',
+  cashDialog: 'cashClose', moveDialog: 'moveCancel', zDialog: 'zClose', floorDialog: 'floorClose', doneDialog: 'doneBtn', ordersDialog: 'ordersClose',
+};
+function dismiss(dialog) {
+  const btn = document.getElementById(DISMISS[dialog.id]);
+  if (btn && !btn.hidden && !btn.disabled) btn.click(); else dialog.close();
+}
+const outside = (dialog, e) => {
+  const r = dialog.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+};
+for (const dialog of document.querySelectorAll('dialog')) {
+  if (!(dialog.id in DISMISS)) continue;
+  let downOutside = false; // a drag that starts inside and ends outside (e.g. scrolling) doesn't count
+  dialog.addEventListener('pointerdown', (e) => { downOutside = e.target === dialog && outside(dialog, e); });
+  dialog.addEventListener('click', (e) => {
+    if (downOutside && e.target === dialog && outside(dialog, e)) dismiss(dialog);
+    downOutside = false;
+  });
+  dialog.addEventListener('cancel', (e) => { e.preventDefault(); dismiss(dialog); }); // Esc
+}
