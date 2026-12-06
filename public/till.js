@@ -293,7 +293,7 @@ function renderBasket() {
   $('#total').textContent = gbp(basketTotal());
   document.body.classList.toggle('amend-mode', !!state.amend);
   $('#amendBar').hidden = !state.amend;
-  if (state.amend) $('#amendText').textContent = `Amending order #${state.amend.order.number}${state.amend.order.customer_name ? ' · ' + state.amend.order.customer_name : ''}`;
+  if (state.amend) $('#amendText').textContent = `Amending order #${state.amend.order.number}${state.amend.order.customer_name ? ' · ' + state.amend.order.customer_name : ''}. Tap an item to change it or add a note.`;
   $('#discRow').hidden = !state.discount || !state.basket.length;
   if (state.discount) { $('#discLabel').textContent = `Discount · ${state.discount.label} · ${state.discount.reason}`; $('#discAmt').textContent = '−' + gbp(discountOf(basketSubtotal())); }
   $('#discBtn').disabled = !state.basket.length;
@@ -318,8 +318,8 @@ $('#lines').addEventListener('click', (e) => {
     line.qty += Number(d.dataset.d);
     if (line.qty <= 0) state.basket = state.basket.filter((l) => l !== line);
     renderBasket();
-  } else if (e.target.closest('[data-edit]') && line.item.modifier_groups.length) {
-    openMods(line.item, line);
+  } else if (e.target.closest('[data-edit]')) {
+    openMods(line.item, line); // any item, so a note like "no tomatoes" can be added after it's in the basket
   }
 });
 document.querySelector('.order-type').addEventListener('click', (e) => {
@@ -727,7 +727,7 @@ $('#orderList').addEventListener('click', async (e) => {
   const rc = e.target.closest('[data-receipt]');
   if (rc) { openReceipt(rc.dataset.receipt); return; }
   const am = e.target.closest('[data-amend-order]');
-  if (am) { startAmend(await api(`/api/orders/${am.dataset.amendOrder}`), am); return; }
+  if (am) { startAmend(await api(`api/orders/${am.dataset.amendOrder}`), am); return; }
   const rf = e.target.closest('[data-refund-order]');
   if (rf) { openRefund(await api(`api/orders/${rf.dataset.refundOrder}`)); return; }
   const act = e.target.closest('[data-pay-order],[data-comp-order],[data-void-order]');
@@ -840,7 +840,7 @@ async function saveAmend() {
   if (!body.remove.length && !body.change.length && !body.add.length) { cancelAmend(); return; }
   $('#payBtn').disabled = true;
   try {
-    const saved = await api(`/api/orders/${o.id}/amend`, { method: 'POST', body: JSON.stringify(body) });
+    const saved = await api(`api/orders/${o.id}/amend`, { method: 'POST', body: JSON.stringify(body) });
     cancelAmend();
     if (saved.remaining_pence > 0) openSplit(saved);
     else if (saved.refund_due_pence > 0) openRefund(saved, 'Order amended', saved.refund_due_pence);
