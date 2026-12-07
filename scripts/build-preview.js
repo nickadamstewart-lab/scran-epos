@@ -323,7 +323,14 @@ const shim = `
       rest.forEach(x => setTimeout(() => emit('order.updated', x)));
       return json([o]);
     }
-    if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && method === 'PATCH') { items.get(Number(m[1])).sold_out = !!body.sold_out; return json(MENU); }
+    if ((m = url.match(/^\\/api\\/items\\/(\\d+)$/)) && method === 'PATCH') {
+      const it = items.get(Number(m[1]));
+      if (body.stock) {
+        if (body.stock.mode === 'count') { if (!(Number.isInteger(body.stock.count) && body.stock.count >= 0)) throw new Error('Enter how many there are, e.g. 9'); it.stock_count = body.stock.count; it.sold_out = body.stock.count === 0; }
+        else { it.stock_count = null; it.sold_out = body.stock.mode === 'out'; }
+      } else { it.sold_out = !!body.sold_out; it.stock_count = null; }
+      setTimeout(() => emit('menu.updated', MENU)); return json(MENU);
+    }
     if (url.startsWith('/api/reports/day')) return json(dayReport());
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/amend$/))) return json(amend(orders.find(x => x.id === Number(m[1])), body));
     if (url.startsWith('/api/transactions')) {
@@ -388,6 +395,9 @@ const shim = `
       if (!(body.customer_name || '').trim()) return json({ error: 'Every order needs a customer name' }, 400);
       if (body.order_type === 'delivery' && !settings.deliveries_enabled) return json({ error: 'Deliveries are switched off' }, 400);
       const lines = body.lines.map((l) => priceLine(l));
+      const need = new Map(); for (const l of body.lines) if (l.item_id != null) need.set(l.item_id, (need.get(l.item_id) || 0) + (l.quantity || 1));
+      for (const [id, n] of need) { const it = items.get(id); if (it && it.stock_count != null && n > it.stock_count) return json({ error: it.stock_count ? 'Only ' + it.stock_count + ' ' + it.name + ' left' : it.name + ' is sold out' }, 400); }
+      for (const [id, n] of need) { const it = items.get(id); if (it && it.stock_count != null) { it.stock_count -= n; it.sold_out = it.stock_count <= 0; setTimeout(() => emit('menu.updated', MENU)); } }
       const subtotal = lines.reduce((s, l) => s + l.line_total_pence, 0);
       let disc = { kind: null, value: null, pence: 0, reason: null };
       if (body.payment_method === 'comp') {

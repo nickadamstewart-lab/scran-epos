@@ -1,7 +1,7 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getMenu, importMenu, setCategoryOrder, setItemOrder, addMenuItem, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
+import { getMenu, importMenu, setCategoryOrder, setItemOrder, addMenuItem, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, setItemStock, stockSignature, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
   recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
 
@@ -17,6 +17,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' }, options = {}) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+  // Taking, amending or voiding an order can change stock counts (9 cheesecakes → 8): tell every till when it does
+  app.use('/api/orders', (req, res, next) => {
+    if (req.method === 'GET') return next();
+    const before = stockSignature(db);
+    res.on('finish', () => { if (stockSignature(db) !== before) broadcast('menu.updated', getMenu(db)); });
+    next();
+  });
   app.use(express.static(join(root, 'public')));
   // The management site's logo, kept under /management so it never depends on other routes on scran.cafe
   app.use('/management/brand', express.static(join(root, 'public', 'brand')));
@@ -71,8 +78,12 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   });
 
   app.patch('/api/items/:id', (req, res) => {
-    if (!setItemSoldOut(db, Number(req.params.id), !!req.body.sold_out)) return res.status(404).json({ error: 'Not found' });
-    const menu = getMenu(db);
+    let menu;
+    if (req.body?.stock) menu = setItemStock(db, req.params.id, req.body.stock); // { mode: 'in' | 'out' | 'count', count }
+    else {
+      if (!setItemSoldOut(db, Number(req.params.id), !!req.body.sold_out)) return res.status(404).json({ error: 'Not found' });
+      menu = getMenu(db);
+    }
     broadcast('menu.updated', menu);
     res.json(menu);
   });

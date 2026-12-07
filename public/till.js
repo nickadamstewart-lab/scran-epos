@@ -151,25 +151,27 @@ function renderItems() {
   if (state.catId === 'search') return renderSearch();
   const cat = currentCat();
   const popular = cat?.id === 'popular';
-  const tile = (i, n) => `<button class="item ${i.sold_out ? 'out' : ''} ${!popular && i.subgroup ? 'in-sub' : ''}" data-item="${i.id}" data-sub="${popular ? '' : esc(i.subgroup || '')}" style="--c:${esc(i.colour || cat.colour || '')}">${popular ? `<span class="rank" title="Ordered ${i.ordered} in the last 4 weeks">${n + 1}</span>` : ''}<span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}</span></button>`;
+  const tile = (i, n) => `<button class="item ${i.sold_out ? 'out' : ''} ${!popular && i.subgroup ? 'in-sub' : ''}" data-item="${i.id}" data-sub="${popular ? '' : esc(i.subgroup || '')}" style="--c:${esc(i.colour || cat.colour || '')}">${popular ? `<span class="rank" title="Ordered ${i.ordered} in the last 4 weeks">${n + 1}</span>` : ''}<span class="name">${esc(i.name)}</span><span class="p">${gbp(i.price_pence)}${i.stock_count != null && !i.sold_out ? `<small class="left ${i.stock_count <= 3 ? 'low' : ''}">${i.stock_count} left</small>` : ''}</span></button>`;
   let body;
   if (popular) body = (cat?.items || []).map(tile).join('');
   else {
-    // Subcategories (e.g. Fizzy drinks) come first as folder tiles; tap to open or close one. Then the loose items.
-    const seen = new Set(); body = '';
+    // Loose items first, then each subcategory (e.g. Fizzy drinks) as a title header with its items underneath.
+    // Tap a header to open or close it; they start closed.
+    body = (cat?.items || []).filter((i) => !i.subgroup).map((i) => tile(i)).join('') + CUSTOM_TILE;
+    const seen = new Set();
     for (const i of cat?.items || []) {
       if (!i.subgroup || seen.has(i.subgroup)) continue;
       seen.add(i.subgroup);
       const members = cat.items.filter((x) => x.subgroup === i.subgroup), open = openSubs.has(`${cat.id}:${i.subgroup}`);
       const out = members.filter((x) => x.sold_out).length;
-      body += `<button class="item sub ${open ? 'open' : ''}" data-group="${esc(i.subgroup)}" style="--c:${esc(cat.colour || '')}" aria-expanded="${open}"><span class="name">${esc(i.subgroup)}</span><span class="p">${members.length} item${members.length === 1 ? '' : 's'}${out ? ` · ${out} sold out` : ''} <b class="chev">${open ? '▾' : '▸'}</b></span></button>`;
+      body += `<button type="button" class="sub-head ${open ? 'open' : ''}" data-group="${esc(i.subgroup)}" style="--c:${esc(cat.colour || '')}" aria-expanded="${open}"><b class="chev">${open ? '▾' : '▸'}</b><span class="name">${esc(i.subgroup)}</span><span class="muted">${members.length}${out ? ` · ${out} sold out` : ''}</span></button>`;
       if (open) body += members.map(tile).join('');
     }
-    body += (cat?.items || []).filter((i) => !i.subgroup).map((i) => tile(i)).join('');
   }
   $('#items').innerHTML = (popular && !cat.items.length ? '<p class="meta popular-empty">Popular fills in by itself as orders come in: the most ordered item goes first.</p>' : '')
-    + body + (popular ? '' : '<button class="item custom" data-custom><span class="name">+ Custom item</span><span class="p">any price</span></button>');
+    + body;
 }
+const CUSTOM_TILE = '<button class="item custom" data-custom><span class="name">+ Custom item</span><span class="p">any price</span></button>';
 const openSubs = new Set(); // "categoryId:Fizzy drinks" for each subcategory that's open
 // ---------- Reorder categories: press and hold, then drag ----------
 // Holding a category for a moment picks it up; drag it up or down and let go. The order is saved for every till.
@@ -533,7 +535,7 @@ function openItemMenu(id) {
   const it = menuItem(id); if (!it) return;
   held = { item: it };
   $('#itemMenuTitle').textContent = it.name;
-  $('#itemMenuSold').textContent = it.sold_out ? 'Back in stock' : 'Mark sold out';
+  $('#itemMenuSold').textContent = `Stock: ${it.sold_out ? 'out of stock' : it.stock_count != null ? `${it.stock_count} left` : 'in stock'}`;
   $('#itemMenuChoices').textContent = it.modifier_groups.length ? `Edit choices (${it.modifier_groups.length} questions)` : 'Add choices';
   $('#itemMenuError').hidden = true;
   $('#itemMenu').showModal();
@@ -564,10 +566,31 @@ function openItemForm(title) {
   $('#itemForm').showModal(); $('#itemFormName').focus();
 }
 $('#itemMenuClose').onclick = () => $('#itemMenu').close();
-$('#itemMenuSold').onclick = async () => {
+// Stock: in stock, out of stock, or a count (e.g. 9 cheesecakes) that goes down as they sell. No passcode, like sold out.
+$('#itemMenuSold').onclick = () => {
   const it = held.item; $('#itemMenu').close();
-  try { state.menu = await api(`api/items/${it.id}`, { method: 'PATCH', body: JSON.stringify({ sold_out: !it.sold_out }) }); renderItems(); } catch (err) { console.error(err); }
+  $('#stockTitle').textContent = it.name;
+  $('#stockCount').value = it.stock_count ?? '';
+  $('#stockNow').textContent = it.sold_out ? 'Out of stock now.' : it.stock_count != null ? `${it.stock_count} left now.` : 'In stock now (not counted).';
+  $('#stockError').hidden = true;
+  $('#stockDialog').showModal();
 };
+async function saveStock(stock) {
+  try {
+    state.menu = await api(`api/items/${held.item.id}`, { method: 'PATCH', body: JSON.stringify({ stock }) });
+    renderItems(); $('#stockDialog').close();
+  } catch (err) { $('#stockError').textContent = err.message; $('#stockError').hidden = false; }
+}
+$('#stockIn').onclick = () => saveStock({ mode: 'in' });
+$('#stockOut').onclick = () => saveStock({ mode: 'out' });
+$('#stockSet').onclick = () => {
+  const v = $('#stockCount').value.trim();
+  if (!/^\d{1,4}$/.test(v)) { $('#stockError').textContent = 'Enter how many there are, e.g. 9'; $('#stockError').hidden = false; return; }
+  saveStock({ mode: 'count', count: Number(v) });
+};
+$('#stockCount').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#stockSet').click(); });
+document.querySelectorAll('[data-stock-step]').forEach((b) => { b.onclick = () => { const n = Math.max(0, (Number($('#stockCount').value) || 0) + Number(b.dataset.stockStep)); $('#stockCount').value = n; }; });
+$('#stockCancel').onclick = () => $('#stockDialog').close();
 $('#itemMenuEdit').onclick = () => { $('#itemMenu').close(); withPasscode(() => openItemForm(`Edit ${held.item.name}`)); };
 $('#itemMenuAdd').onclick = () => { const cat = held.item.category_id, sub = held.item.subgroup || ''; $('#itemMenu').close(); withPasscode(() => { held = { item: null, newIn: cat, newSub: sub }; openItemForm('New menu item'); }); };
 $('#itemMenuChoices').onclick = () => {
@@ -610,11 +633,21 @@ $('#itemFormSave').onclick = async () => {
 // ---------- Basket ----------
 let lineSeq = 0;
 function addToBasket(item, mods, qty, notes) {
+  if (item.id != null && item.stock_count != null) {
+    const inBasket = state.basket.filter((l) => l.item.id === item.id).reduce((n, l) => n + l.qty, 0);
+    if (inBasket + qty > item.stock_count) { toast(`Only ${item.stock_count} ${item.name} left`); return; }
+  }
   const sig = `${item.id ?? 'c:' + item.name + ':' + item.price_pence}|${mods.map((m) => m.id).sort().join(',')}|${notes}`;
   const same = state.basket.find((l) => l.sig === sig);
   if (same) same.qty = Math.min(99, same.qty + qty);
   else state.basket.push({ key: String(++lineSeq), sig, item, mods, qty, notes, unit: item.price_pence + mods.reduce((s, m) => s + m.price_pence, 0) });
   renderBasket();
+}
+// A short message at the bottom of the screen, e.g. "Only 2 Cheesecake left"
+let toastTimer;
+function toast(msg) {
+  let el = $('#toast'); if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'toast'; document.body.append(el); }
+  el.textContent = msg; el.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('on'), 2500);
 }
 const liveLines = (o) => o.lines.filter((l) => !l.removed_at); // removed by an amendment
 const basketSubtotal = () => state.basket.reduce((s, l) => s + l.unit * l.qty, 0);
@@ -1919,7 +1952,7 @@ connect();
 const DISMISS = {
   modDialog: 'modCancel', payDialog: 'payCancel', whoDialog: 'whoClose', refundDialog: 'refundCancel', loyaltyDialog: 'loyaltyClose',
   discDialog: 'discCancel', customDialog: 'customCancel', splitDialog: 'splitClose', voidDialog: 'voidCancel', reportDialog: 'reportClose',
-  adminDialog: 'adminClose', cashDialog: 'cashClose', moveDialog: 'moveCancel', passDialog: 'passCancel', choiceDialog: 'choiceCancel', itemMenu: 'itemMenuClose', itemForm: 'itemFormCancel', itemDel: 'itemDelCancel', zDialog: 'zClose', floorDialog: 'floorClose', doneDialog: 'doneBtn', ordersDialog: 'ordersClose',
+  adminDialog: 'adminClose', cashDialog: 'cashClose', moveDialog: 'moveCancel', passDialog: 'passCancel', choiceDialog: 'choiceCancel', itemMenu: 'itemMenuClose', stockDialog: 'stockCancel', itemForm: 'itemFormCancel', itemDel: 'itemDelCancel', zDialog: 'zClose', floorDialog: 'floorClose', doneDialog: 'doneBtn', ordersDialog: 'ordersClose',
 };
 function dismiss(dialog) {
   const btn = document.getElementById(DISMISS[dialog.id]);

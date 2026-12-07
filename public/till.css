@@ -27,7 +27,7 @@ input { font: inherit; color: var(--text); background: var(--panel2); border: 1p
 .cats button { padding: 22px 12px; text-align: left; font-weight: 600; background: var(--panel); border-left: 6px solid var(--c, var(--accent)); }
 .cats button.on { background: var(--panel2); outline: 2px solid var(--c, var(--accent)); }
 
-.items { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); grid-auto-rows: 120px; gap: 12px; padding: 12px; overflow-y: auto; align-content: start; }
+.items { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); grid-auto-rows: auto; gap: 12px; padding: 12px; overflow-y: auto; align-content: start; }
 .item { background: var(--panel); border-top: 6px solid var(--c, var(--accent)); display: flex; flex-direction: column; justify-content: space-between; padding: 14px; text-align: left; }
 .item:active { transform: scale(.97); background: var(--panel2); }
 .item .name { font-weight: 700; font-size: 17px; }
@@ -375,9 +375,19 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .admin-opt b { font-size: 18px; }
 .admin-opt span { color: var(--muted); font-size: 14px; }
 #adminDialog footer { display: flex; justify-content: flex-end; margin-top: 14px; }
-.item.sub { background: color-mix(in srgb, var(--c, var(--accent)) 18%, var(--panel)); border-style: solid; }
-.item.sub .name::before { content: "▤ "; opacity: .7; }
-.item.sub.open { outline: 2px solid var(--c, var(--accent)); }
-.item.sub .chev { font-size: 18px; margin-left: 4px; }
-.item.in-sub { background: color-mix(in srgb, var(--c, var(--accent)) 8%, var(--panel)); }
 #itemFormSub { display: block; width: 100%; box-sizing: border-box; font: inherit; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); margin-top: 6px; }
+
+.items .item { height: 120px; }
+.sub-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-bottom: 2px solid var(--c, var(--accent)); color: var(--text); font: inherit; font-size: 18px; font-weight: 700; padding: 14px 4px 8px; text-align: left; cursor: pointer; }
+.sub-head .chev { width: 18px; color: var(--c, var(--accent)); }
+.sub-head .muted { font-weight: 400; font-size: 14px; margin-left: auto; }
+.item .left { display: block; font-size: 13px; color: var(--muted); margin-top: 2px; }
+.item .left.low { color: var(--warn, #f0b429); font-weight: 600; }
+.stock-modes { display: flex; gap: 10px; margin: 10px 0 4px; }
+.stock-modes button { flex: 1; padding: 14px; font-size: 17px; }
+.stock-count { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.stock-count input { width: 90px; font: inherit; font-size: 20px; text-align: center; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); }
+.stock-count [data-stock-step] { width: 52px; font-size: 22px; }
+#stockDialog footer { display: flex; justify-content: flex-end; margin-top: 14px; }
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #222; color: #fff; border: 1px solid var(--line); padding: 12px 18px; border-radius: 12px; font-size: 16px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 50; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
