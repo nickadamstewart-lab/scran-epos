@@ -263,7 +263,7 @@ Hold an item → **Stock**: In stock, Out of stock, or how many are left (e.g. 9
 
 ## Subcategories
 
-A category can have subcategories, e.g. Cold Drinks → Fizzy drinks, Juices, Energy & sports. Items without one show first; then each subcategory is a title header with its items underneath. Headers start closed: tap one to open it and tap again to close. To put an item in one (or make a new one), hold it → Edit → Subcategory; leave it blank to take it out. A new item added from inside a subcategory goes in it. Dragging moves an item within its own subcategory.
+A category can have subcategories, e.g. Cold Drinks → Fizzy drinks, Juices, Energy & sports. Items without one show first; then each subcategory is a title header with its items underneath. Headers start closed: tap one to open it and tap again to close. To put an item in one (or make a new one), hold it → Edit → Subcategory; leave it blank to take it out. A new item added from inside a subcategory goes in it. Hold and drag an item onto a heading (or among the items under it) to move it into that subcategory; drag it onto a loose item to take it back out.
 
 ## Reordering items
 

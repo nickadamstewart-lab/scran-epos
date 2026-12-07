@@ -618,13 +618,19 @@ export function setCategoryOrder(db, ids) {
 }
 
 // Puts a category's items in the order given (every live item in it, each once)
-export function setItemOrder(db, categoryId, ids) {
+// subgroups (optional): { itemId: 'Fizzy drinks' | null } moves items into or out of a subcategory at the same time
+export function setItemOrder(db, categoryId, ids, subgroups = null) {
   const live = db.prepare('SELECT id FROM items WHERE category_id = ? AND active = 1').all(Number(categoryId)).map((r) => r.id);
   const want = (Array.isArray(ids) ? ids : []).map(Number);
   if (!live.length || want.length !== live.length || new Set(want).size !== want.length || !want.every((id) => live.includes(id))) {
     throw new OrderError('The items have changed. Reload the till and try again.');
   }
-  tx(db, () => { const up = db.prepare('UPDATE items SET sort = ? WHERE id = ?'); want.forEach((id, i) => up.run(i, id)); });
+  const moves = Object.entries(subgroups && typeof subgroups === 'object' ? subgroups : {}).map(([id, g]) => [Number(id), cleanSubgroup(g)]);
+  if (moves.some(([id]) => !live.includes(id))) throw new OrderError('The items have changed. Reload the till and try again.');
+  tx(db, () => {
+    const up = db.prepare('UPDATE items SET sort = ? WHERE id = ?'); want.forEach((id, i) => up.run(i, id));
+    const sub = db.prepare('UPDATE items SET subgroup = ? WHERE id = ?'); for (const [id, g] of moves) sub.run(g, id);
+  });
   return getMenu(db);
 }
 

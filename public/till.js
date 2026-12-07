@@ -493,12 +493,22 @@ window.addEventListener('pointermove', (e) => {
   if (!itemHold.moved && Math.hypot(e.clientX - itemHold.x, e.clientY - itemHold.y) < 12) return; // a wobbly finger isn't a drag
   e.preventDefault();
   const grid = $('#items'), me = itemHold.btn;
-  // Items move among their own subcategory (or among the loose items); Edit moves one to another subcategory
-  const over = [...grid.querySelectorAll('[data-item]')].find((t) => { if (t === me || t.dataset.sub !== me.dataset.sub) return false; const r = t.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
-  if (over) {
+  // Drop on a tile to go next to it (joining its subcategory, or the loose items), or on a heading to go into that subcategory
+  const hit = (t) => { const r = t.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
+  const over = [...grid.querySelectorAll('[data-item], [data-custom], .sub-head')].find((t) => t !== me && hit(t));
+  grid.querySelectorAll('.sub-head.drop').forEach((h) => h.classList.remove('drop'));
+  if (over?.classList.contains('sub-head')) {
+    over.classList.add('drop');
+    if (over.nextElementSibling !== me) { grid.insertBefore(me, over.nextElementSibling); itemHold.moved = true; }
+    me.dataset.sub = over.dataset.group;
+  } else if (over?.dataset.custom !== undefined) {
+    if (me.nextElementSibling !== over) { grid.insertBefore(me, over); itemHold.moved = true; }
+    me.dataset.sub = '';
+  } else if (over) {
     const r = over.getBoundingClientRect(), after = e.clientX > r.left + r.width / 2;
     const ref = after ? over.nextElementSibling : over;
     if (ref !== me && me.nextElementSibling !== ref) { grid.insertBefore(me, ref); itemHold.moved = true; }
+    if (me.dataset.sub !== over.dataset.sub) { me.dataset.sub = over.dataset.sub; itemHold.moved = true; }
   }
   const r = grid.getBoundingClientRect();
   if (e.clientY < r.top + 40) grid.scrollTop -= 12; else if (e.clientY > r.bottom - 40) grid.scrollTop += 12;
@@ -510,15 +520,21 @@ async function endItemHold() {
   const { active, moved, btn, id } = itemHold; itemHold = null;
   if (!active) return;
   btn.classList.remove('dragging'); $('#items').classList.remove('reordering');
+  $('#items').querySelectorAll('.sub-head.drop').forEach((h) => h.classList.remove('drop'));
   if (!moved) { renderItems(); return openItemMenu(id); }
   const catId = Number(state.catId);
-  // Only the dragged item's own group (its subcategory, or the loose items) changes order; everything else keeps its place
+  // The dragged item takes its place among its (maybe new) group's items on screen; everything else keeps its place
   const sub = btn.dataset.sub || '';
-  const shown = [...$('#items').querySelectorAll('[data-item]')].filter((b) => (b.dataset.sub || '') === sub).map((b) => Number(b.dataset.item));
   const cat = state.menu.categories.find((c) => c.id === catId); const byId = new Map(cat.items.map((i) => [i.id, i]));
-  let k = 0; const ids = cat.items.map((i) => ((i.subgroup || '') === sub ? shown[k++] : i.id));
+  const was = byId.get(id), changedSub = (was.subgroup || '') !== sub;
+  const peers = [...$('#items').querySelectorAll('[data-item]')].filter((b) => (b.dataset.sub || '') === sub).map((b) => Number(b.dataset.item));
+  const at = peers.indexOf(id), before = peers[at - 1], after = peers[at + 1];
+  const ids = cat.items.map((i) => i.id).filter((i) => i !== id);
+  const pos = before != null && ids.includes(before) ? ids.indexOf(before) + 1 : after != null && ids.includes(after) ? ids.indexOf(after) : ids.length;
+  ids.splice(pos, 0, id);
+  if (changedSub) { byId.set(id, { ...was, subgroup: sub || null }); if (sub) openSubs.add(`${catId}:${sub}`); }
   cat.items = ids.map((i) => byId.get(i)).filter(Boolean);
-  try { state.menu = await api(`api/categories/${catId}/items/order`, { method: 'PUT', body: JSON.stringify({ ids }) }); }
+  try { state.menu = await api(`api/categories/${catId}/items/order`, { method: 'PUT', body: JSON.stringify({ ids, ...(changedSub ? { subgroups: { [id]: sub || null } } : {}) }) }); }
   catch (err) { console.error(err); state.menu = await api('api/menu').catch(() => state.menu); }
   renderItems();
 }
