@@ -84,7 +84,7 @@
     <div class="item-menu">
       <button type="button" class="ghost" id="itemMenuEdit">✎ Edit name, price or category</button>
       <button type="button" class="ghost" id="itemMenuChoices">Edit choices</button>
-      <button type="button" class="ghost" id="itemMenuSold">Mark sold out</button>
+      <button type="button" class="ghost" id="itemMenuSold">Stock</button>
       <button type="button" class="ghost" id="itemMenuAdd">+ Add a new item here</button>
       <button type="button" class="ghost danger-text" id="itemMenuDelete">Delete from the menu</button>
     </div>
@@ -273,6 +273,16 @@
     <div id="reportBody"></div>
   </dialog>
 
+  <!-- Stock for one item: in stock, out of stock, or how many are left -->
+  <dialog id="stockDialog" class="sheet">
+    <header><h2>Stock · <span id="stockTitle"></span></h2></header>
+    <p class="muted" id="stockNow"></p>
+    <div class="stock-modes"><button type="button" class="ghost" id="stockIn">In stock</button><button type="button" class="ghost danger-text" id="stockOut">Out of stock</button></div>
+    <label class="notes">Or how many are left (counts down as they sell, sold out at 0)</label>
+    <div class="stock-count"><button type="button" class="ghost" data-stock-step="-1" aria-label="One less">−</button><input id="stockCount" inputmode="numeric" maxlength="4" placeholder="e.g. 9"><button type="button" class="ghost" data-stock-step="1" aria-label="One more">+</button><button type="button" class="primary" id="stockSet">Set count</button></div>
+    <p class="error" id="stockError" hidden></p>
+    <footer><button type="button" class="ghost" id="stockCancel">Cancel</button></footer>
+  </dialog>
   <!-- Admin: the cash and end-of-day jobs, kept off the main screen -->
   <dialog id="adminDialog" class="sheet">
     <header><h2>Admin</h2></header>

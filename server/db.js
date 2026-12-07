@@ -394,6 +394,11 @@ const MIGRATIONS = [
       );
       CREATE INDEX IF NOT EXISTS idx_adjustments_customer ON loyalty_adjustments(customer_id);`);
   } },
+  // 9: stock counts, e.g. 9 cheesecakes. NULL = not counted (just in stock or sold out, as before). A count goes down
+  // as orders are taken, back up when they're voided or amended down, and the item is sold out at 0.
+  { up(db) {
+    if (!db.prepare('PRAGMA table_info(items)').all().some((c) => c.name === 'stock_count')) db.exec('ALTER TABLE items ADD COLUMN stock_count INTEGER');
+  } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -471,7 +476,7 @@ export function getMenu(db) {
       id: c.id, name: c.name, colour: c.colour,
       items: items.filter((i) => i.category_id === c.id).map((i) => ({
         id: i.id, name: i.name, description: i.description, subgroup: i.subgroup || null,
-        price_pence: i.price_pence, station: i.station, sold_out: !!i.sold_out, vat_rate_bp: i.vat_rate_bp, takeaway_vat_rate_bp: i.takeaway_vat_rate_bp,
+        price_pence: i.price_pence, station: i.station, sold_out: !!i.sold_out, stock_count: i.stock_count ?? null, vat_rate_bp: i.vat_rate_bp, takeaway_vat_rate_bp: i.takeaway_vat_rate_bp,
         modifier_groups: (itemGroups.get(i.id) || []).map((gid) => groupMap.get(gid)).filter(Boolean),
       })),
     })),
@@ -535,8 +540,50 @@ function vatBp(percent, what) {
 }
 
 export function setItemSoldOut(db, id, soldOut) {
-  const res = db.prepare('UPDATE items SET sold_out = ? WHERE id = ? AND active = 1').run(soldOut ? 1 : 0, id);
+  const res = db.prepare('UPDATE items SET sold_out = ?, stock_count = NULL WHERE id = ? AND active = 1').run(soldOut ? 1 : 0, id);
   return res.changes > 0;
+}
+
+// Stock for one item: 'in' (in stock, not counted), 'out' (sold out) or 'count' with a number (sold out at 0)
+export function setItemStock(db, id, { mode, count } = {}) {
+  const item = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1').get(Number(id));
+  if (!item) throw Object.assign(new OrderError('That item is no longer on the menu'), { status: 404 });
+  if (mode === 'in') db.prepare('UPDATE items SET sold_out = 0, stock_count = NULL WHERE id = ?').run(item.id);
+  else if (mode === 'out') db.prepare('UPDATE items SET sold_out = 1, stock_count = NULL WHERE id = ?').run(item.id);
+  else if (mode === 'count') {
+    const n = Number(count);
+    if (!Number.isInteger(n) || n < 0 || n > 9999) throw new OrderError('Enter how many there are, e.g. 9');
+    db.prepare('UPDATE items SET sold_out = ?, stock_count = ? WHERE id = ?').run(n === 0 ? 1 : 0, n, item.id);
+  } else throw new OrderError('Choose in stock, out of stock or a number');
+  return getMenu(db);
+}
+
+// needs: Map(item_id → how many more this change uses; negative gives some back). Throws if a counted item would go below 0.
+function checkStock(db, needs) {
+  const get = db.prepare('SELECT name, stock_count FROM items WHERE id = ?');
+  for (const [itemId, n] of needs) {
+    if (n <= 0) continue;
+    const it = get.get(itemId);
+    if (it && it.stock_count != null && n > it.stock_count) {
+      throw new OrderError(it.stock_count === 0 ? `${it.name} is sold out` : `Only ${it.stock_count} ${it.name} left`);
+    }
+  }
+}
+function applyStock(db, needs) {
+  const up = db.prepare(`UPDATE items SET stock_count = MAX(stock_count - ?, 0), sold_out = CASE WHEN stock_count - ? <= 0 THEN 1 ELSE 0 END
+    WHERE id = ? AND stock_count IS NOT NULL`);
+  for (const [itemId, n] of needs) if (n) up.run(n, n, itemId);
+}
+const addNeed = (needs, itemId, n) => { if (itemId != null && n) needs.set(itemId, (needs.get(itemId) || 0) + n); return needs; };
+// What a cancelled order gives back
+function returnStock(db, o) {
+  const needs = new Map();
+  for (const l of o.lines) if (!l.removed_at) addNeed(needs, l.item_id, -l.quantity);
+  applyStock(db, needs);
+}
+// A fingerprint of every counted item, so the server can tell tills when an order changed the counts
+export function stockSignature(db) {
+  return db.prepare('SELECT group_concat(id || \':\' || stock_count || \':\' || sold_out) AS s FROM items WHERE stock_count IS NOT NULL').get().s || '';
 }
 
 // A custom item from the till, saved into a category so it can be picked next time. It goes to the end of the
@@ -673,6 +720,8 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
   }
 
   const priced = input.lines.map((line) => priceLine(db, line));
+  const stockNeeds = new Map(); for (const l of priced) addNeed(stockNeeds, l.item.id, l.qty);
+  checkStock(db, stockNeeds);
 
   const subtotal = priced.reduce((s, l) => s + l.total, 0);
   // UK menu prices are VAT-inclusive, so discounts come straight off the total
@@ -703,6 +752,7 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
     );
     const orderId = Number(lastInsertRowid);
     for (const l of priced) insertLine(db, orderId, l, input.order_type);
+    applyStock(db, stockNeeds);
     db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitPayment ? 'pending_payment' : 'new', ts);
     // Paid in full at the till: record it in the payments ledger too
     if (!awaitPayment && ['cash', 'card'].includes(input.payment_method) && total > 0) {
@@ -762,8 +812,10 @@ export function listOrders(db, { status, day } = {}) {
 export function setOrderStatus(db, id, status, now = new Date()) {
   if (!ORDER_STATUSES.includes(status)) throw new OrderError(`Unknown status ${status}`);
   const ts = now.toISOString();
+  const before = status === 'cancelled' ? getOrder(db, id) : null;
   const res = db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(status, ts, id);
   if (res.changes === 0) return null;
+  if (before && before.status !== 'cancelled') returnStock(db, before);
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, status, ts);
   return getOrder(db, id);
 }
@@ -865,8 +917,14 @@ export function amendOrder(db, id, input = {}, now = new Date()) {
   const remaining = live.size - removeIds.length + adds.length;
   if (remaining < 1) throw new OrderError('An order needs at least one item. Void it instead.');
   if (!removeIds.length && !updates.length && !adds.length && (newNotes === undefined || newNotes === (o.notes || null))) throw new OrderError('Nothing has changed');
+  const stockNeeds = new Map();
+  for (const lid of removeIds) addNeed(stockNeeds, live.get(lid).item_id, -live.get(lid).quantity);
+  for (const { line, next } of updates) addNeed(stockNeeds, line.item_id, next.qty - line.quantity);
+  for (const l of adds) addNeed(stockNeeds, l.item.id, l.qty);
+  checkStock(db, stockNeeds);
 
   return tx(db, () => {
+    applyStock(db, stockNeeds);
     for (const lid of removeIds) {
       const line = live.get(lid);
       db.prepare('UPDATE order_lines SET removed_at = ? WHERE id = ?').run(ts, lid);
@@ -970,8 +1028,11 @@ export function voidOrder(db, id, { reason, by } = {}, now = new Date()) {
   if (o.status === 'cancelled') throw new OrderError('Order is already void');
   if (!String(reason ?? '').trim()) throw new OrderError('Say why the bill is voided');
   const ts = now.toISOString();
-  db.prepare(`UPDATE orders SET status = 'cancelled', void_reason = ?, voided_by = ?, voided_at = ?, updated_at = ? WHERE id = ?`)
-    .run(String(reason).trim().slice(0, 80), by ?? null, ts, ts, id);
+  tx(db, () => {
+    db.prepare(`UPDATE orders SET status = 'cancelled', void_reason = ?, voided_by = ?, voided_at = ?, updated_at = ? WHERE id = ?`)
+      .run(String(reason).trim().slice(0, 80), by ?? null, ts, ts, id);
+    returnStock(db, o);
+  });
   db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'cancelled', ts);
   const after = getOrder(db, id);
   return { ...after, refund_due_pence: after.refundable_pence, refund_by_method: after.payments.reduce((m, p) => (p.refundable_pence ? { ...m, [p.method]: (m[p.method] || 0) + p.refundable_pence } : m), {}) };

@@ -257,9 +257,13 @@ Edit choices (also the pencil on the choices sheet) lets you add, rename or remo
 
 The passcode is stored only as a scrypt hash in `server/menu-edit.js`, because this repo is public. Set `MENU_PASSCODE` on the server to use a different one. Five wrong guesses in a minute lock it for a minute.
 
+## Stock
+
+Hold an item → **Stock**: In stock, Out of stock, or how many are left (e.g. 9 cheesecakes). A count shows on the tile ("9 left"), goes down as orders are taken, comes back if an order is voided or amended down, and the item is sold out at 0. The till won't let you add more than are left. Sold out mode still works and clears any count.
+
 ## Subcategories
 
-A category can have subcategories, e.g. Cold Drinks → Fizzy drinks, Juices, Energy & sports. They show first as folder tiles, closed; tap one to open it and tap again to close. Items without one show after them as normal. To put an item in one (or make a new one), hold it → Edit → Subcategory; leave it blank to take it out. A new item added from inside a subcategory goes in it. Dragging moves an item within its own subcategory.
+A category can have subcategories, e.g. Cold Drinks → Fizzy drinks, Juices, Energy & sports. Items without one show first; then each subcategory is a title header with its items underneath. Headers start closed: tap one to open it and tap again to close. To put an item in one (or make a new one), hold it → Edit → Subcategory; leave it blank to take it out. A new item added from inside a subcategory goes in it. Dragging moves an item within its own subcategory.
 
 ## Reordering items
 
