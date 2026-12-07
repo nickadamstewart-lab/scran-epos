@@ -67,7 +67,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
 
   // Drag to reorder on the till: { ids: [category ids, top first] }
   app.put('/api/categories/:id/items/order', (req, res) => {
-    const menu = setItemOrder(db, req.params.id, req.body?.ids);
+    const menu = setItemOrder(db, req.params.id, req.body?.ids, req.body?.subgroups);
     broadcast('menu.updated', menu);
     res.json(menu);
   });

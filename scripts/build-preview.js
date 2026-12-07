@@ -307,7 +307,9 @@ const shim = `
     if ((m = url.match(/^\\/api\\/categories\\/(\\d+)\\/items\\/order$/)) && method === 'PUT') {
       const cat = MENU.categories.find(c => c.id === Number(m[1])); const by = new Map(cat.items.map(i => [i.id, i]));
       if (body.ids.length !== cat.items.length || !body.ids.every(id => by.has(id))) throw new Error('The items have changed. Reload the till and try again.');
-      cat.items = body.ids.map(id => by.get(id)); setTimeout(() => emit('menu.updated', MENU)); return json(MENU);
+      cat.items = body.ids.map(id => by.get(id));
+      for (const [id, g] of Object.entries(body.subgroups || {})) by.get(Number(id)).subgroup = String(g || '').trim() || null;
+      setTimeout(() => emit('menu.updated', MENU)); return json(MENU);
     }
     if (url === '/api/categories/order' && method === 'PUT') { const by = new Map(MENU.categories.map(c => [c.id, c])); MENU.categories = body.ids.map(id => by.get(id)); setTimeout(() => emit('menu.updated', MENU)); return json(MENU); }
     if (url === '/api/tables' && method === 'GET') return json(TABLES);

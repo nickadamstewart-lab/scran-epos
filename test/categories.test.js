@@ -111,3 +111,17 @@ test('migration 7 groups the cold drinks on a menu that is already loaded', asyn
   assert.equal(cold.items.find((i) => i.name === 'Glass Of Tap Water').subgroup, null);
   db.close();
 });
+
+test('dragging an item onto a subcategory moves it in, or back out to the loose items', async () => {
+  const { setItemOrder } = await import('../server/db.js');
+  const db = fresh();
+  const cold = () => getMenu(db).categories.find((c) => c.name === 'Cold Drinks');
+  const water = cold().items.find((i) => i.name === 'Bottled Water');
+  const ids = cold().items.map((i) => i.id);
+  setItemOrder(db, cold().id, ids, { [water.id]: 'Fizzy drinks' });
+  assert.equal(cold().items.find((i) => i.id === water.id).subgroup, 'Fizzy drinks');
+  setItemOrder(db, cold().id, ids, { [water.id]: null });
+  assert.equal(cold().items.find((i) => i.id === water.id).subgroup, null);
+  const other = getMenu(db).categories.find((c) => c.name === 'Hot Drinks').items[0].id;
+  assert.throws(() => setItemOrder(db, cold().id, ids, { [other]: 'Fizzy drinks' }), /Reload the till/);
+});
