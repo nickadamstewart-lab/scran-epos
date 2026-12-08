@@ -1,7 +1,7 @@
 // Preview only (pasted inside the fake API in build-preview.js): the customer side of the till.
 // Customer display with the QR code, the customer's phone tracker, the cafe order board, and a pretend
 // kitchen that picks up each paid order, ticks its items off and marks it ready, like the KDS would.
-Object.assign(settings, { chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: true });
+Object.assign(settings, { chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false });
 const STAFF = [{ id: 'brendan', name: 'Brendan' }, { id: 'eden', name: 'Eden' }, { id: 'casey', name: 'Casey' }];
 const displays = new Map();
 const trackPrefs = new Map(); // order id → { no_text }
