@@ -1429,7 +1429,10 @@ export function dayReport(db, day = londonDay()) {
 // ---------- Settings ----------
 
 // business_name, business_address and vat_number are printed on VAT receipts
-const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '' };
+// chef_names_on_*: say who is making an order on the customer's phone tracker / the cafe order screen.
+// ready_texts: text loyalty members when their takeaway or collection order is ready (needs an SMS provider).
+const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '',
+  chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false };
 
 export function getSettings(db) {
   const out = { ...SETTING_DEFAULTS };

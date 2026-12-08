@@ -86,7 +86,7 @@ function displayOrder(view, order, extra = {}) {
   display(view, {
     lines: liveLines(order).map((l) => displayLine(l.name, l.quantity, l.line_total_pence, (l.modifiers || []).map((m) => m.name), l.notes)),
     subtotal_pence: order.subtotal_pence ?? null, discount_pence: order.discount_pence || null, reward_pence: order.loyalty_reward_pence || null,
-    total_pence: order.total_pence, order_number: order.number, customer_name: order.customer_name || '', ...extra,
+    total_pence: order.total_pence, order_id: order.id, order_number: order.number, customer_name: order.customer_name || '', ...extra,
   });
 }
 
@@ -958,7 +958,8 @@ async function showCustomer(order) {
   el.hidden = false;
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
-$('#doneDialog').addEventListener('close', () => { disp.sticky = false; displayBasket(); });
+// The customer display keeps the order number and QR code up after Next order, until the next order is rung up
+$('#doneDialog').addEventListener('close', () => displayBasket());
 
 // ---------- Card reader ----------
 // The order is saved as pending_payment, the total is sent to the Square Terminal, and we poll

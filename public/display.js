@@ -7,6 +7,21 @@
   const till = new URLSearchParams(location.search).get('till') || 'main';
   let shownKeys = new Set();
   let idleTimer = null;
+  let publicUrl = null; // PUBLIC_URL on the server, when phones reach the till at a different address
+  fetch('api/config').then((r) => r.json()).then((c) => { publicUrl = c.public_url || null; }).catch(() => {});
+
+  // The tracker link for the customer's phone, as a QR code
+  async function showQr(token) {
+    $('#track').hidden = !token;
+    $('#qr').innerHTML = '';
+    if (!token) return;
+    const base = (publicUrl || location.href.replace(/[?#].*$/, '').replace(/[^/]*$/, '')).replace(/\/?$/, '/');
+    const url = `${base}track.html?o=${encodeURIComponent(token)}`;
+    try {
+      const svg = await (await fetch(`api/qr.svg?text=${encodeURIComponent(url)}`)).text();
+      if (svg.startsWith('<svg')) $('#qr').innerHTML = svg; else $('#track').hidden = true;
+    } catch { $('#track').hidden = true; }
+  }
 
   function render(d) {
     if (!d || d.till !== till) return;
@@ -16,7 +31,9 @@
     if (view === 'paid') {
       $('#num').textContent = d.order_number ?? '';
       $('#thanks').textContent = d.customer_name ? `Thank you, ${d.customer_name.split(' ')[0]}!` : 'Thank you!';
-      idleTimer = setTimeout(() => render({ till, view: 'idle' }), 15000); // back to the welcome screen
+      showQr(d.track_token);
+      // Back to the welcome screen; longer when there's a QR code to scan (the next order takes over anyway)
+      idleTimer = setTimeout(() => render({ till, view: 'idle' }), d.track_token ? 60000 : 15000);
       return;
     }
     if (view === 'idle') { shownKeys = new Set(); return; }

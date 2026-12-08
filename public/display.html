@@ -35,10 +35,18 @@
     </section>
 
     <section class="paid">
-      <div class="tick">✓</div>
-      <h1 id="thanks">Thank you!</h1>
-      <p>Your order number is</p>
-      <div class="num" id="num"></div>
+      <div class="thanks-col">
+        <div class="tick">✓</div>
+        <h1 id="thanks">Thank you!</h1>
+        <p>Your order number is</p>
+        <div class="num" id="num"></div>
+      </div>
+      <!-- Scan to follow the order on your phone (track.html): join loyalty first, then live updates from the kitchen -->
+      <div class="track" id="track" hidden>
+        <div class="qr" id="qr"></div>
+        <p class="track-head">Scan to follow your order</p>
+        <p class="track-sub">See when it’s being made and when it’s ready, and collect sausages 🌭</p>
+      </div>
     </section>
   </main>
   <div id="conn" class="conn" title="Connection to the till"></div>

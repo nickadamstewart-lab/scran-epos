@@ -1,7 +1,7 @@
 // Kitchen display (KDS) support: per-item "done" ticks and prep-time stats.
 // Kept separate from db.js/app.js so the till and the KDS can change independently.
 import { mountDemo } from './demo.js';
-import { getOrder, listOrders, setOrderStatus, londonDay, OrderError } from './db.js';
+import { getOrder, listOrders, setOrderStatus, londonDay, getSettings, OrderError } from './db.js';
 
 // Orders the kitchen cares about. pending_payment, collected and cancelled never show.
 export const KDS_STATUSES = ['new', 'preparing', 'ready'];
@@ -214,6 +214,11 @@ export function doneOrders(db, day = londonDay()) {
  * state: received (not started) | preparing (someone's on it) | ready (ready to collect)
  */
 export function boardOrders(db) {
+  // Who's making it, only when the chef_names_on_board setting is on (staff may not want to be named)
+  const names = getSettings(db).chef_names_on_board ? new Map(getStaff(db).map((p) => [p.id, p.name.trim().split(/\s+/)[0]])) : null;
+  const order = getScreens(db).screens.map((s) => s.id);
+  const chefs = (o) => [...new Set(Object.entries(o.claims || {}).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]))
+    .map(([, id]) => names.get(id)).filter(Boolean))];
   return kdsOrders(db).filter((o) => o.order_type !== 'delivery').map((o) => ({
     id: o.id,
     number: o.number,
@@ -221,6 +226,7 @@ export function boardOrders(db) {
     order_type: o.order_type,
     state: o.status === 'ready' ? 'ready' : o.status === 'preparing' || Object.keys(o.claims || {}).length ? 'preparing' : 'received',
     since: o.updated_at,
+    ...(names ? { chefs: chefs(o) } : {}),
   }));
 }
 

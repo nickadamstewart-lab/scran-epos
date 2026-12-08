@@ -40,6 +40,14 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .screen.failed .paybox p { color: var(--bad); }
 @keyframes pulse { 50% { border-color: #ff6b5e; } }
 
+.paid { flex-direction: row; flex-wrap: wrap; gap: clamp(24px, 6vmin, 80px); }
+.thanks-col { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.track { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 46vmin; }
+.track .qr { background: #fff; border-radius: 18px; padding: 2vmin; width: 40vmin; height: 40vmin; }
+.track .qr svg { width: 100%; height: 100%; display: block; }
+.track-head { color: var(--text) !important; font-weight: 800; font-size: clamp(20px, 4vmin, 38px) !important; }
+.track-sub { font-size: clamp(14px, 2.6vmin, 24px) !important; }
+@media (orientation: portrait) { .paid { flex-direction: column; } .paid .num { font-size: clamp(64px, 16vmin, 180px); } }
 .paid .tick { width: 22vmin; height: 22vmin; border-radius: 50%; background: var(--ok); color: #0b2a15; font-size: 14vmin; font-weight: 900; display: grid; place-items: center; }
 .paid h1 { margin: 0; font-size: clamp(30px, 7vmin, 64px); }
 .paid p { margin: 0; color: var(--muted); font-size: clamp(18px, 3.4vmin, 30px); }

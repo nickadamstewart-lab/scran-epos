@@ -10,12 +10,24 @@ import { mountManagement } from './management.js';
 import { mountCash } from './cashup.js';
 import { mountMenuEdit } from './menu-edit.js';
 import { receiptHtml } from './receipt.js';
+import { mountTracker, trackToken } from './tracker.js';
+import { createSms } from './sms.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 // broadcast(type, payload) pushes events to every connected screen (till now, kitchen display later)
 export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' }, options = {}) {
   const app = express();
+  // An order going ready may text its loyalty member (server/tracker.js), whichever screen marked it ready
+  const sms = options.sms || createSms();
+  let tracker = null;
+  const send = broadcast;
+  broadcast = (type, data) => {
+    send(type, data);
+    if ((type === 'order.updated' || type === 'order.created') && data?.status === 'ready') {
+      tracker?.notifyReady(data).catch((e) => console.error('Order-ready text', e));
+    }
+  };
   app.use(express.json({ limit: '1mb' }));
   // Taking, amending or voiding an order can change stock counts (9 cheesecakes → 8): tell every till when it does
   app.use('/api/orders', (req, res, next) => {
@@ -35,6 +47,9 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
     card_mode: reader.mode,
     test_mode: process.env.TEST_MODE === '1',
     loyalty: LOYALTY,
+    // Where customers' phones reach the tracker (the QR code); else the customer display's own address
+    public_url: process.env.PUBLIC_URL || null,
+    sms_provider: sms.provider,
     ...(reader.mode === 'square_app' ? { square_application_id: reader.applicationId } : {}),
     ...getSettings(db),
   }));
@@ -71,8 +86,14 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
       total_pence: pence(b.total_pence), amount_pence: pence(b.amount_pence),
       order_number: Number.isInteger(b.order_number) ? b.order_number : null,
       customer_name: text(b.customer_name, 40), message: text(b.message, 120),
+      // After payment the display shows a QR code for the customer's phone to follow the order
+      track_token: null,
       at: new Date().toISOString(),
     };
+    if (d.view === 'paid' && Number.isInteger(b.order_id)) {
+      const o = getOrder(db, b.order_id);
+      if (o && o.status !== 'cancelled' && o.number === d.order_number) d.track_token = trackToken(db, o.id);
+    }
     displays.set(d.till, d);
     broadcast('display.updated', d);
     res.json(d);
@@ -339,6 +360,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
 
   // Kitchen display: per-item ticks and prep stats (server/kds.js)
   mountKds(app, db, broadcast);
+  // Customer's phone tracker, QR codes and order-ready texts (server/tracker.js)
+  tracker = mountTracker(app, db, broadcast, sms);
 
   // Management site: sales reports behind a manager sign-in (server/management.js)
   mountCash(app, db, broadcast);

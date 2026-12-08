@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#151515">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="brand/scran-mark.png">
+  <link rel="apple-touch-icon" href="brand/app-icon-180.png">
+  <title>Your Scran order</title>
+  <link rel="stylesheet" href="track.css">
+</head>
+<body>
+  <!-- The customer's phone, from the QR code on the customer display: join loyalty, then follow the order live -->
+  <header class="bar"><img class="mark" src="brand/scran-mark.png" alt=""><img class="word" src="brand/scran-wordmark.png" alt="Scran"></header>
+
+  <main id="loading" class="card center"><p class="muted">Finding your order…</p></main>
+  <main id="missing" class="card center" hidden>
+    <h1>We can’t find that order</h1>
+    <p class="muted">Ask at the counter and we’ll tell you how it’s getting on.</p>
+  </main>
+
+  <!-- Step 1: loyalty first -->
+  <main id="join" hidden>
+    <section class="card hello">
+      <p class="kicker">Order <b id="jNum"></b></p>
+      <h1 id="jHello">Thanks for your order!</h1>
+    </section>
+    <section class="card">
+      <h2>🌭 Join Scran Sausages</h2>
+      <p class="lead">Get a sausage for every £10 you spend. <b>5 sausages = £5 off.</b></p>
+      <p class="earn" id="jEarn" hidden></p>
+      <form id="joinForm" novalidate>
+        <label>First name<input id="jName" autocomplete="given-name" maxlength="40" required></label>
+        <label>Mobile number<input id="jPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="07700 900123" required></label>
+        <label>Email <span class="muted">(optional)</span><input id="jEmail" type="email" inputmode="email" autocomplete="email"></label>
+        <label class="check"><input type="checkbox" id="jMarketing"> Send me Scran news and offers by email</label>
+        <p class="small muted" id="jText" hidden>We’ll text you when this order is ready to collect.</p>
+        <p class="error" id="jError" hidden></p>
+        <button class="primary" id="jBtn">Join and follow my order</button>
+      </form>
+      <button class="link" id="skip">Not now, just show my order</button>
+      <p class="small muted">We only use your number for your sausages and to text you when your order’s ready.</p>
+    </section>
+  </main>
+
+  <!-- Step 2: the order, live -->
+  <main id="track" hidden>
+    <section class="card status" id="statusCard">
+      <p class="kicker">Order <b id="tNum"></b><span id="tName"></span></p>
+      <h1 id="headline"></h1>
+      <p class="sub" id="subline"></p>
+    </section>
+    <section class="card">
+      <ol class="steps" id="steps"></ol>
+    </section>
+    <section class="card member" id="member" hidden></section>
+    <section class="card" id="textCard" hidden>
+      <label class="check"><input type="checkbox" id="textOn"> Text me when it’s ready</label>
+    </section>
+    <section class="card">
+      <details>
+        <summary>What you ordered</summary>
+        <ul class="lines" id="lines"></ul>
+      </details>
+    </section>
+    <p class="small muted center live"><span class="dot" id="dot"></span> <span id="liveText">Updates by itself</span></p>
+  </main>
+  <script src="track.js"></script>
+</body>
+</html>
