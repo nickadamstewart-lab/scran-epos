@@ -379,3 +379,25 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.completed/);
   assert.equal(bridge.calls.size, 0);
 });
+
+test('the till hangs up a few seconds after the voice says goodbye, unless the caller carries on', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
+    hangupDelayMs: 0, byeHangupDelayMs: 5, log: { error() {}, log() {} },
+    fetchImpl: async (url) => { posts.push(url); return { ok: true, text: async () => '' }; } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_b', sip_headers: [] } }, 'wh_b');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const said = (delta) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.output_transcript.delta', delta })));
+  const heard = (delta) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.input_transcript.delta', delta })));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  said('Lovely, that will be ready in 10 to 15 minutes. Thanks, bye'); heard('oh wait');
+  await wait(20);
+  assert.ok(!posts.some((u) => /hangup$/.test(u)), 'the caller spoke again, so no hang-up');
+  said('No problem. Ta-ra then!');
+  await wait(20);
+  assert.equal(posts.filter((u) => /live_b\/hangup$/.test(u)).length, 1);
+  const log = db.prepare('SELECT step FROM phone_line_log ORDER BY id').all().map((r) => r.step);
+  assert.ok(log.includes('The till hung up after the goodbye'));
+});
