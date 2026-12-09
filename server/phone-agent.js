@@ -698,6 +698,11 @@ export function phoneDashboard(db, now = new Date()) {
     calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions
       FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all(),
     transfers_today: db.prepare('SELECT COUNT(*) AS n FROM phone_transfers WHERE at >= ?').get(`${today}T00:00:00`).n,
+    line_log: (() => { try { return db.prepare('SELECT * FROM phone_line_log ORDER BY id DESC LIMIT 8').all(); } catch { return []; } })(),
+    // Which server settings are present (never their values)
+    line: { api_key: !!process.env.OPENAI_API_KEY, webhook_secret: !!process.env.OPENAI_WEBHOOK_SECRET,
+      voice: process.env.OPENAI_VOICE ? (/^[a-z]+$/.test(process.env.OPENAI_VOICE.trim()) ? process.env.OPENAI_VOICE.trim() : 'custom voice') : 'marin (default)',
+      model: process.env.OPENAI_LIVE_MODEL || 'gpt-live-1' },
   };
 }
 

@@ -5,7 +5,7 @@ import { createHmac } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { openDb, importMenu, getMenu, updateSettings, getSettings } from '../server/db.js';
 import { initPhone } from '../server/phone.js';
-import { initPhoneAgent, runPhoneFunction, PHONE_FUNCTION_NAMES, hoursOn } from '../server/phone-agent.js';
+import { initPhoneAgent, runPhoneFunction, PHONE_FUNCTION_NAMES, hoursOn, phoneDashboard } from '../server/phone-agent.js';
 import { createPhoneBridge, verifyWebhook, callerFrom, sessionConfig, PHONE_FUNCTIONS } from '../server/phone-bridge.js';
 import { createApp } from '../server/app.js';
 
@@ -308,4 +308,30 @@ test('settings: topic maps merge, unknown topics and bad special hours are refus
   assert.throws(() => updateSettings(db, { ai_capabilities: { bookings: 'yes' } }), /Bad value/);
   updateSettings(db, { phone_backend_prompt: 'x'.repeat(5000) });
   assert.equal(getSettings(db).phone_backend_prompt.length, 5000);
+});
+
+test('the Phone screen shows how far each call got and why it stopped', async () => {
+  const db = fresh();
+  const incoming = (id) => signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: id, sip_headers: [{ name: 'From', value: 'sip:+447700900123@x' }] } }, id);
+  const quiet = { error() {}, log() {} };
+  const refuse = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"Unknown voice"}}' });
+  const ok = async () => ({ ok: true, text: async () => '' });
+  const steps = () => db.prepare('SELECT ok, step, detail FROM phone_line_log ORDER BY id').all();
+
+  // Wrong signing secret
+  const wrong = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk', OPENAI_WEBHOOK_SECRET: 'whsec_' + Buffer.from('other').toString('base64') }, fetchImpl: ok, WebSocket: FakeWs, log: quiet });
+  const a = incoming('wh_a'); assert.equal(await wrong.handleWebhook(a.raw, a.headers), 401);
+  assert.match(steps().at(-1).step, /signature did not match/); assert.match(steps().at(-1).detail, /signing secret/);
+  // Answer the phone switched off
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl: refuse, WebSocket: FakeWs, log: quiet });
+  const b = incoming('wh_b'); await bridge.handleWebhook(b.raw, b.headers);
+  assert.equal(steps().at(-1).detail, '"Answer the phone" is off on the till');
+  // OpenAI refuses to answer: its reason is shown
+  updateSettings(db, { phone_agent_enabled: true });
+  const c = incoming('wh_c'); await bridge.handleWebhook(c.raw, c.headers);
+  assert.deepEqual(steps().slice(-2).map((x) => x.step), ['Call from +447700900123 reached the till', 'OpenAI would not answer the call']);
+  assert.match(steps().at(-1).detail, /Unknown voice/);
+  const dash = phoneDashboard(db);
+  assert.equal(dash.line_log[0].step, 'OpenAI would not answer the call');
+  assert.equal(typeof dash.line.api_key, 'boolean');
 });

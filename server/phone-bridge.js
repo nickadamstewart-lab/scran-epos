@@ -106,6 +106,17 @@ export function createPhoneBridge(db, {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
   const calls = new Map(); // session id → { ws, pending }
+  // What happened to each call attempt, for the till's Phone screen (no keys, no caller audio; just the step and why)
+  db.exec(`CREATE TABLE IF NOT EXISTS phone_line_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, ok INTEGER NOT NULL, step TEXT NOT NULL, detail TEXT)`);
+  const note = (ok, step, detail = null) => {
+    try {
+      db.prepare('INSERT INTO phone_line_log (at, ok, step, detail) VALUES (?, ?, ?, ?)').run(now().toISOString(), ok ? 1 : 0, step, detail ? String(detail).slice(0, 400) : null);
+      db.prepare('DELETE FROM phone_line_log WHERE id <= (SELECT MAX(id) - 100 FROM phone_line_log)').run();
+      broadcast('phone.call', { line: true });
+    } catch (e) { log.error('Phone line log', e.message); }
+    const out = (ok ? log.log : log.error) || (() => {});
+    out.call(log, `Phone line: ${step}${detail ? ` (${String(detail).slice(0, 400)})` : ''}`);
+  };
   const seen = new Set(); // webhook ids already handled (OpenAI retries)
 
   const post = async (path, body) => {
@@ -126,6 +137,10 @@ export function createPhoneBridge(db, {
     };
     ws.on('message', (data) => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
+      if (msg.type === 'error' || msg.type === 'transport.failed' || msg.event?.type === 'error') {
+        const err = msg.error || msg.event?.error || {};
+        note(false, msg.type === 'transport.failed' ? 'The call dropped' : 'OpenAI reported a problem during the call', [err.code, err.message].filter(Boolean).join(': ') || JSON.stringify(msg).slice(0, 300));
+      }
       if (msg.type === 'session.closed') {
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
         ws.close(); calls.delete(sessionId); return;
@@ -143,13 +158,21 @@ export function createPhoneBridge(db, {
         send({ type: 'response.create' });
       }
     });
-    ws.on('error', (e) => log.error('Phone call connection', e.message));
+    ws.on('open', () => note(true, 'Connected to the call; the till is answering its questions'));
+    ws.on('error', (e) => note(false, "Couldn't connect to the call to answer its questions", e.message));
     return call;
   }
 
   /** Handle one webhook delivery. Returns the HTTP status to answer with. */
   async function handleWebhook(rawBody, headers) {
-    if (!verifyWebhook(rawBody, headers, env.OPENAI_WEBHOOK_SECRET)) return 401;
+    if (!env.OPENAI_WEBHOOK_SECRET) { note(false, 'A call came in but OPENAI_WEBHOOK_SECRET is not set on the server'); return 401; }
+    if (!verifyWebhook(rawBody, headers, env.OPENAI_WEBHOOK_SECRET)) {
+      const ts = Number(headers['webhook-timestamp']);
+      note(false, 'A call came in but its signature did not match',
+        !headers['webhook-signature'] ? 'no signature on the request' : Math.abs(Date.now() / 1000 - ts) > 300 ? "the request's clock is more than 5 minutes out"
+          : 'check OPENAI_WEBHOOK_SECRET is the signing secret of this exact webhook in OpenAI');
+      return 401;
+    }
     if (seen.has(headers['webhook-id'])) return 200;
     seen.add(headers['webhook-id']); if (seen.size > 1000) seen.delete(seen.values().next().value);
     let event; try { event = JSON.parse(rawBody.toString('utf8')); } catch { return 400; }
@@ -157,18 +180,21 @@ export function createPhoneBridge(db, {
     const sessionId = event.data.session_id;
     const s = getSettings(db);
     if (!s.phone_agent_enabled || !env.OPENAI_API_KEY) {
+      note(false, 'A call came in and was turned away', !s.phone_agent_enabled ? '"Answer the phone" is off on the till' : 'OPENAI_API_KEY is not set on the server');
       // Busy tone: the phone provider can fail over to the cafe's own phone
       await post(`/live/sessions/${sessionId}/reject`, { status_code: 486 }).catch((e) => log.error('Phone reject failed', e.message));
       return 200;
     }
     const caller = callerFrom(event.data.sip_headers);
     startCall(db, sessionId, caller, now());
+    note(true, `Call from ${caller || 'a withheld number'} reached the till`);
     try {
       await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env) });
+      note(true, 'OpenAI answered the call');
       attach(sessionId, caller);
       broadcast('phone.call', { started: true });
     } catch (e) {
-      log.error('Phone accept failed', e.message);
+      note(false, 'OpenAI would not answer the call', e.message);
       db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = 'not_answered' WHERE call_id = ?").run(now().toISOString(), sessionId);
     }
     return 200;

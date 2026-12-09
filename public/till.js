@@ -373,6 +373,9 @@ function renderPhoneDesk() {
         ${sw('deliveries_enabled', 'Deliveries', p.deliveries_enabled)}
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(f.customer_phone || '')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
+      <h3 class="phone-h">Phone line</h3>
+      ${d.line ? `<p class="muted">Server: OpenAI key ${d.line.api_key ? '✓' : '<b>missing</b>'} · webhook secret ${d.line.webhook_secret ? '✓' : '<b>missing</b>'} · ${esc(d.line.voice)} · ${esc(d.line.model)}</p>` : ''}
+      ${(d.line_log || []).slice(0, 6).map((l) => `<div class="phone-row${l.ok ? '' : ' urgent'}"><div><b>${niceTime(l.at)}</b> ${esc(l.step)}${l.detail ? `<small>${esc(l.detail)}</small>` : ''}</div></div>`).join('') || '<p class="muted">No calls have reached the till yet. If you have rung, the call is not getting from OpenAI to the till: check the webhook URL in OpenAI.</p>'}
       <h3 class="phone-h">Ring back</h3>
       ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(c.customer_phone)}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
       <h3 class="phone-h">Booked in today</h3>
