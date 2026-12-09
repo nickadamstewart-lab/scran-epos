@@ -29,6 +29,9 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
       tracker?.notifyReady(data).catch((e) => console.error('Order-ready text', e));
     }
   };
+  // The paired SumUp Solo is remembered in the database (set from the management site)
+  const savedReader = () => { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'sumup_reader_id'").get()?.value ?? 'null'); } catch { return null; } };
+  if (reader.mode === 'sumup' && !reader.readerId) reader.readerId = savedReader();
   app.use(express.json({ limit: '1mb' }));
   // Taking, amending or voiding an order can change stock counts (9 cheesecakes → 8): tell every till when it does
   app.use('/api/orders', (req, res, next) => {
@@ -46,6 +49,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   // Tells the till how card payments work on this install: terminal | simulate | manual
   app.get('/api/config', (_req, res) => res.json({
     card_mode: reader.mode,
+    card_provider: reader.provider || (reader.mode === 'manual' ? null : 'Square'),
     test_mode: process.env.TEST_MODE === '1',
     loyalty: LOYALTY,
     // Where customers' phones reach the tracker (the QR code); else the customer display's own address
@@ -215,23 +219,44 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
     res.json({ checkout, order: getOrder(db, o.id) });
   });
 
+  // Card approved: record it (once) and send the order to the kitchen
+  async function settleCard(o, checkout) {
+    if (checkout.amount_pence != null && checkout.amount_pence > o.total_pence) throw new Error('Card amount is more than the order total');
+    const seen = o.payments.some((p) => p.card_payment_id === checkout.payment_id);
+    // Which card paid (brand, last 4 and, where the provider gives one, an id that is the same every visit)
+    const card = seen ? null : await reader.cardOf?.(checkout.payment_id).catch(() => null);
+    const r = markCardPaid(db, o.id, checkout.payment_id, new Date(), checkout.amount_pence ?? null, card);
+    if (r.changed) broadcast('order.created', r.order);
+    else if (o.status !== 'pending_payment' && !seen) broadcast('order.updated', r.order);
+    return r.order;
+  }
+
   // Till polls this while the customer pays. When approved, the order goes to the kitchen.
   app.get('/api/orders/:id/card', async (req, res) => {
     const o = pendingOrder(Number(req.params.id));
     if (!o.card_checkout_id) throw new OrderError('No card payment started');
     const checkout = await reader.get(o.card_checkout_id);
-    let order = o;
-    if (checkout.status === 'completed') {
-      if (checkout.amount_pence != null && checkout.amount_pence > o.total_pence) throw new Error('Card amount is more than the order total');
-      // Which card paid (Square's card fingerprint), so we can recognise returning customers
-      const card = o.payments.some((p) => p.card_payment_id === checkout.payment_id) ? null
-        : await reader.cardOf?.(checkout.payment_id).catch(() => null);
-      const r = markCardPaid(db, o.id, checkout.payment_id, new Date(), checkout.amount_pence ?? null, card);
-      order = r.order;
-      if (r.changed) broadcast('order.created', order);
-      else if (o.status !== 'pending_payment' && !o.payments.some((p) => p.card_payment_id === checkout.payment_id)) broadcast('order.updated', order);
+    const order = checkout.status === 'completed' ? await settleCard(o, checkout) : o;
+    const { transaction, ...shown } = checkout;
+    res.json({ checkout: shown, order });
+  });
+
+  // SumUp posts the result here (SUMUP_RETURN_URL), so a paid order reaches the kitchen even if the till
+  // screen was closed. The post itself isn't trusted: we ask SumUp for the transaction before marking anything paid.
+  app.post('/api/sumup/webhook', async (req, res) => {
+    const p = req.body?.payload || {};
+    const id = String(p.client_transaction_id || '');
+    res.json({ ok: true });
+    if (reader.mode !== 'sumup' || !id) return;
+    try {
+      reader.noteResult?.(id, p.status);
+      const row = db.prepare('SELECT id FROM orders WHERE card_checkout_id = ?').get(id);
+      if (!row) return;
+      const checkout = await reader.get(id);
+      if (checkout.status === 'completed') await settleCard(getOrder(db, row.id), checkout);
+    } catch (err) {
+      console.error('SumUp result:', err.message);
     }
-    res.json({ checkout, order });
   });
 
   app.post('/api/orders/:id/card/cancel', async (req, res) => {
@@ -312,17 +337,19 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
     const done = [];
     for (const step of plan) {
       const p = step.payment;
-      const viaSquare = p.method === 'card' && reader.refund && p.card_payment_id && !/^(card-|square-app$)/.test(p.card_payment_id);
-      if (!viaSquare) { done.push({ ...step, how: p.method === 'cash' ? 'cash' : 'card_machine' }); continue; }
+      // Card payments the till took itself go back to the card through the provider. Ones keyed into a
+      // separate card machine (card-..., manual) are refunded on that machine.
+      const viaProvider = p.method === 'card' && reader.refund && p.card_payment_id && !/^(card-|square-app$)/.test(p.card_payment_id);
+      if (!viaProvider) { done.push({ ...step, how: p.method === 'cash' ? 'cash' : 'card_machine' }); continue; }
       try {
         const r = await reader.refund(p.card_payment_id, step.amount_pence, body.reason);
-        done.push({ ...step, how: 'square', square_refund_id: r.id, square_status: r.status });
+        done.push({ ...step, how: reader.mode === 'sumup' ? 'sumup' : 'square', square_refund_id: r.id, square_status: r.status });
       } catch (err) {
         // Keep any refunds that already went through, and say what failed
         if (done.length) {
           const saved = recordRefunds(db, order.id, done, body);
           broadcast('order.updated', saved);
-          throw new OrderError(`Refunded ${(done.reduce((t, d) => t + d.amount_pence, 0) / 100).toFixed(2)}, then Square failed: ${err.message}`);
+          throw new OrderError(`Refunded ${(done.reduce((t, d) => t + d.amount_pence, 0) / 100).toFixed(2)}, then ${reader.provider || 'Square'} failed: ${err.message}`);
         }
         throw err;
       }
@@ -369,6 +396,20 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   mountMenuEdit(app, db, broadcast);
   mountManagement(app, db, options.management);
   mountPhone(app, db, { broadcast, ...options.phone });
+
+  // Card reader set-up, behind the manager sign-in (mountManagement checks it for everything under /management/api)
+  app.get('/management/api/card-reader', async (_req, res) => {
+    if (reader.mode !== 'sumup') return res.json({ mode: reader.mode, provider: reader.provider || null, pairing: false });
+    let status = null; let problem = null;
+    try { status = await reader.status(); } catch (err) { problem = err.message; }
+    res.json({ mode: 'sumup', provider: 'SumUp', pairing: true, reader_id: reader.readerId, status, problem });
+  });
+  app.post('/management/api/card-reader/pair', async (req, res) => {
+    if (reader.mode !== 'sumup') throw new OrderError('Card reader pairing is only for SumUp. Set the SumUp keys on the server first.');
+    const r = await reader.pair(req.body?.pairing_code, 'Scran till');
+    db.prepare("INSERT INTO settings (key, value) VALUES ('sumup_reader_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(r.id));
+    res.json({ reader_id: r.id, status: r.status ?? null, model: r.device?.model ?? null });
+  });
 
   app.use((err, _req, res, _next) => {
     if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });

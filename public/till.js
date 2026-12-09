@@ -16,7 +16,8 @@ const state = {
   pastOrders: null,
   tx: null,
   soldOutMode: false,
-  cardMode: 'manual', // terminal | simulate | manual, from /api/config
+  cardMode: 'manual', // terminal | sumup | simulate | square_app | manual, from /api/config
+  cardProvider: null, // 'SumUp' or 'Square' when the till drives a reader
   deliveriesEnabled: true,
   phoneOrders: false,
   kitchenDelay: 0,
@@ -841,7 +842,7 @@ $('#payBtn').onclick = () => {
   $('#payError').hidden = true;
   $('#compOther').value = ''; compReason = null; renderChips('#compReasons', REASONS.comp, null);
   state.member = null; state.useReward = false; renderMember();
-  $('#cardHint').textContent = { terminal: 'sent to the card reader', simulate: 'test reader', manual: 'on the card machine', square_app: 'in the Square app' }[state.cardMode];
+  $('#cardHint').textContent = { terminal: 'sent to the card reader', sumup: 'sent to the SumUp reader', simulate: 'test reader', manual: 'on the card machine', square_app: 'in the Square app' }[state.cardMode];
   renderPay();
   $('#payDialog').showModal();
 };
@@ -874,7 +875,7 @@ function renderPay() {
     : payMethod === 'comp' && !compWhy ? 'Reason needed' : cashShort ? 'Enter cash given' : needsName ? 'Customer name needed'
     : payMethod === 'comp' ? 'Comp order'
     : payMethod === 'split' ? 'Start split bill'
-    : (payMethod === 'card' && state.cardMode !== 'manual' ? (state.cardMode === 'terminal' ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
+    : (payMethod === 'card' && state.cardMode !== 'manual' ? (['terminal', 'sumup'].includes(state.cardMode) ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
   $('#payTotal').textContent = payMethod === 'comp' ? gbp(0) : gbp(total);
 }
 ['#custName', '#custPhone', '#custAddress'].forEach((id) => $(id).addEventListener('input', renderPay));
@@ -957,7 +958,8 @@ async function showCustomer(order) {
     if (!['cash', 'card'].includes(i.paid_by)) return;
     el.className = 'cust-card unknown';
     el.innerHTML = i.paid_by === 'cash' ? 'Paid cash, so we can’t tell if they’ve been before. Use Loyalty search to start their history.'
-      : 'Card taken on a standalone machine, so we can’t recognise the card.';
+      : state.cardMode === 'manual' || state.cardMode === 'square_app' ? 'Card taken on a standalone machine, so we can’t recognise the card.'
+      : 'Paid by card. Add them to Loyalty (search by name or phone) so the till knows them next time.';
     el.hidden = false; return;
   }
   const card = i.card ? `${BRAND[i.card.brand] || esc(i.card.brand || 'Card')} •••• ${esc(i.card.last4 || '')}` : '';
@@ -984,7 +986,7 @@ $('#doneBtn').onclick = () => $('#doneDialog').close();
 $('#doneDialog').addEventListener('close', () => displayBasket());
 
 // ---------- Card reader ----------
-// The order is saved as pending_payment, the total is sent to the Square Terminal, and we poll
+// The order is saved as pending_payment, the total is sent to the card reader (SumUp Solo or Square Terminal), and we poll
 // until the customer has paid. Only then does the order go to the kitchen.
 const card = { order: null, amount: 0 }; // amount = this payment (a split bill pays in parts)
 // After a part payment: back to the split screen, or done when nothing is left
@@ -1044,7 +1046,7 @@ async function pollCard() {
     catch (err) { cardFailed(err.message); return; }
     if (r.checkout.status === 'completed') { $('#cardDialog').close(); card.order = null; afterPayment(r.order); return; }
     if (r.checkout.status === 'cancelled') {
-      const why = { BUYER_CANCELED: 'Customer cancelled on the reader', SELLER_CANCELED: 'Card payment cancelled', TIMED_OUT: 'Reader timed out' }[r.checkout.reason] || 'Card was not taken';
+      const why = { BUYER_CANCELED: 'Customer cancelled on the reader', SELLER_CANCELED: 'Card payment cancelled', TIMED_OUT: 'Reader timed out', DECLINED: 'Card declined or not taken' }[r.checkout.reason] || 'Card was not taken';
       cardFailed(why); return;
     }
   }
@@ -1052,7 +1054,7 @@ async function pollCard() {
 function cardFailed(message) {
   if (card.order) displayOrder('failed', card.order, { amount_pence: card.amount, message: 'Card not taken. Our team will help you.' });
   const partPaid = card.order && (card.order.paid_pence > 0 || card.order.payment_method === 'split');
-  cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['cash', 'Take cash instead'], partPaid ? ['back', 'Back to the bill'] : ['void', 'Cancel order']] });
+  cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['manual', 'Use the card machine'], ['cash', 'Take cash instead'], partPaid ? ['back', 'Back to the bill'] : ['void', 'Cancel order']] });
 }
 $('#cardActions').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-card]'); if (!b || !card.order) return;
@@ -1070,6 +1072,14 @@ $('#cardActions').addEventListener('click', async (e) => {
       $('#cardCash').hidden = false;
       cardView('Take cash', { spinning: false, actions: [['void', 'Cancel order'], ['cashdone', 'Confirm cash', 'primary']] });
       renderCardCash();
+    } else if (b.dataset.card === 'manual') {
+      // Fallback: staff key the amount into a separate card machine, then confirm here
+      displayOrder('pay', o, { amount_pence: card.amount, message: 'Please pay on the card machine' });
+      cardView(`Key ${gbp(card.amount)} into the card machine. When it says approved, press Paid on card machine.`, { spinning: false,
+        actions: [['retry', 'Try the reader again'], ['manualdone', 'Paid on card machine', 'primary']] });
+    } else if (b.dataset.card === 'manualdone') {
+      const order = await api(`api/orders/${o.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'card', amount_pence: card.amount, taken_by: state.takenBy || undefined }) });
+      card.order = null; $('#cardDialog').close(); afterPayment(order);
     } else if (b.dataset.card === 'cashdone') {
       const given = cardCashPence();
       const order = await api(`api/orders/${o.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: card.amount, cash_tendered_pence: given, taken_by: state.takenBy || undefined }) });
@@ -1136,7 +1146,7 @@ function renderTransactions() {
     <li class="tx-row ${t.type}">
       <span class="tx-time">${hhmm(t.at)}</span>
       <span class="tx-what"><b>${t.type === 'refund' ? 'Refund' : 'Payment'}</b> · #${t.order_number}${t.order_day !== (state.ordersDay || todayLondon()) ? ` <small>(${esc(t.order_day)})</small>` : ''}${t.customer_name ? ' · ' + esc(t.customer_name) : ''}
-        <small>${t.method === 'card' ? cardName(t.card_brand, t.card_last4) : 'Cash'}${staffById(t.by) ? ' · ' + esc(staffById(t.by).name) : ''}${t.reason ? ' · ' + esc(t.reason) : ''}${t.how === 'card_machine' ? ' · done on card machine' : t.how === 'square' ? ' · back to card via Square' : ''}</small></span>
+        <small>${t.method === 'card' ? cardName(t.card_brand, t.card_last4) : 'Cash'}${staffById(t.by) ? ' · ' + esc(staffById(t.by).name) : ''}${t.reason ? ' · ' + esc(t.reason) : ''}${t.how === 'card_machine' ? ' · done on card machine' : t.how === 'square' ? ' · back to card via Square' : t.how === 'sumup' ? ' · back to card via SumUp' : ''}</small></span>
       <span class="tx-amt">${t.amount_pence < 0 ? '−' + gbp(-t.amount_pence) : gbp(t.amount_pence)}</span>
       ${t.type === 'payment' ? `<button data-refund-order="${t.order_id}">Refund</button>` : '<span></span>'}
     </li>`).join('') : '<li class="meta">No payments or refunds on this day.</li>';
@@ -1446,7 +1456,7 @@ function openReason(mode, order) {
   $('#voidDialog').querySelector('h2').firstChild.textContent = mode === 'comp' ? 'Comp order ' : 'Void order ';
   $('#voidDialog').querySelector('.notes').textContent = mode === 'comp' ? 'Why is it comped?' : 'Why is it voided?';
   if (mode === 'void' && order.paid_pence) {
-    $('#voidRefund').textContent = `Refund ${gbp(order.paid_pence)} to the customer: ${order.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}. Card refunds are done on the card machine or in Square.`;
+    $('#voidRefund').textContent = `Refund ${gbp(order.paid_pence)} to the customer: ${order.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}. Card money goes back from the refund screen that opens next.`;
     $('#voidRefund').hidden = false;
   }
   renderReason(); $('#voidDialog').showModal();
@@ -1502,7 +1512,8 @@ function refundPlan(amount) {
   for (const p of pool) { const take = Math.min(left, p.refundable_pence); if (take > 0) { plan.push([p, take]); left -= take; } }
   return plan;
 }
-const viaSquare = () => ['terminal', 'simulate', 'square_app'].includes(state.cardMode);
+const viaProvider = () => ['terminal', 'sumup', 'simulate', 'square_app'].includes(state.cardMode);
+const providerName = () => state.cardProvider || 'Square';
 function renderRefund() {
   const o = rf.order; const { want, amount, max } = refundPart();
   $('#refundNum').textContent = `#${o.number}`;
@@ -1520,7 +1531,7 @@ function renderRefund() {
   const plan = refundPlan(amount);
   $('#refundPlan').innerHTML = !amount ? '' : 'Goes back: ' + plan.map(([p, a]) => p.method === 'cash'
     ? `<b>${gbp(a)} cash</b> from the till`
-    : `<b>${gbp(a)}</b> to ${cardName(p.card_brand, p.card_last4)} ${viaSquare() ? 'through Square' : 'on the card machine (do it there too)'}`).join(' and ')
+    : `<b>${gbp(a)}</b> to ${cardName(p.card_brand, p.card_last4)} ${viaProvider() && !/^card-/.test(p.card_payment_id || '') ? 'through ' + providerName() : 'on the card machine (do it there too)'}`).join(' and ')
     + (want > max ? ` <span class="error">· only ${gbp(max)} can come from there</span>` : '');
   $('#refundConfirm').disabled = rf.busy || !amount || !why;
   $('#refundConfirm').textContent = rf.busy ? 'Refunding…' : !amount ? 'Choose what to refund' : !why ? 'Reason needed' : `Refund ${gbp(amount)}`;
@@ -1547,8 +1558,8 @@ $('#refundConfirm').onclick = async () => {
     const fresh = o.refunds.filter((r) => !before.has(r.id));
     const pay = (r) => o.payments.find((p) => p.id === r.payment_id);
     $('#refundDone').innerHTML = '<b>Refund recorded.</b><ul>' + fresh.map((r) => `<li>${r.how === 'cash' ? `Give <b>${gbp(r.amount_pence)} cash</b> back from the till.`
-      : r.how === 'square' ? `<b>${gbp(r.amount_pence)}</b> sent back to ${cardName(pay(r)?.card_brand, pay(r)?.card_last4)} by Square${r.square_status === 'pending' ? ' (shows on their statement in a few days)' : ''}.`
-      : `Now refund <b>${gbp(r.amount_pence)}</b> on the card machine or in the Square app.`}</li>`).join('') + '</ul>';
+      : ['square', 'sumup'].includes(r.how) ? `<b>${gbp(r.amount_pence)}</b> sent back to ${cardName(pay(r)?.card_brand, pay(r)?.card_last4)} by ${r.how === 'sumup' ? 'SumUp' : 'Square'}${r.square_status === 'pending' ? ' (shows on their statement in a few days)' : ''}.`
+      : `Now refund <b>${gbp(r.amount_pence)}</b> on the card machine${state.cardMode === 'square_app' ? ' or in the Square app' : ''}.`}</li>`).join('') + '</ul>';
     $('#refundDone').hidden = false; $('#refundConfirm').hidden = true; $('#refundCancel').textContent = 'Done';
     rf.order = o; rf.busy = false;
     if (!isToday() && state.pastOrders) state.pastOrders = state.pastOrders.map((x) => (x.id === o.id ? o : x));
@@ -2012,7 +2023,7 @@ api('api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(
 api('api/tables').then((t) => { state.tables = t; }).catch(() => {});
 api('api/config').then((c) => {
   if (c.loyalty) state.loyalty = c.loyalty;
-  state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; readPhoneSettings(c); renderBasket();
+  state.cardMode = c.card_mode; state.cardProvider = c.card_provider || null; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; readPhoneSettings(c); renderBasket();
 }).catch(() => {});
 
 // Back from the Square app: show the order number, or the retry/cash/cancel options
