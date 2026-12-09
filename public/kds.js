@@ -11,6 +11,7 @@ const saved = store.get();
 const urlScreen = new URLSearchParams(location.search).get('screen');
 const state = {
   orders: new Map(),          // id -> order (lines carry .done)
+  finishing: new Map(),       // id -> { lineId, at, timer }: last item ticked, ready goes out after a few seconds unless undone
   config: { screens: [], default: null, assign: {} }, // which categories each KDS screen shows (server)
   categories: [],             // menu category names, in menu order
   catOfItem: new Map(),       // item id -> category name, for orders pushed straight from the till
@@ -268,7 +269,7 @@ const since = (o) => Date.parse(o.paid_at || o.created_at);
 function ticketsFor(st = state.screen) {
   return [...state.orders.values()]
     .filter((o) => o.status === 'new' || o.status === 'preparing')
-    .filter((o) => { const v = visibleLines(o, st); return v.length && (st === 'all' || v.some((l) => !l.done)); })
+    .filter((o) => { const v = visibleLines(o, st); return v.length && (st === 'all' || state.finishing.has(o.id) || v.some((l) => !l.done)); })
     .sort(byGroup);
 }
 
@@ -336,11 +337,12 @@ function ticketHtml(o) {
     o.table_ref && `Table ${esc(o.table_ref)}`,
     groupOf(o).length && `<span class="link">🔗 ${o.table_ref ? 'Same table as' : 'Linked with'} ${groupOf(o).map((x) => esc(x.customer_name || `order ${x.number}`)).join(', ')}</span>`,
     o.delivery_address && `📍 ${esc(o.delivery_address)}`,
-    o.customer_phone && `☎ ${esc(o.customer_phone)}`,
+    o.customer_phone && `☎ ${esc(ukPhone(o.customer_phone))}`,
     o.due_at && `Due ${esc(new Date(o.due_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }))}`,
   ].filter(Boolean);
   const allMine = state.screen === 'all';
   const worker = allMine ? null : workerOf(o);
+  const fin = state.finishing.get(o.id);
   return `<article class="ticket ${groupOf(o).length ? 'linked' : ''} ${lateness(e.mins)} ${state.fresh.has(o.id) ? 'fresh' : ''} ${worker ? 'claimed' : ''}" data-o="${o.id}"${worker ? ` style="--c:${esc(worker.colour)}"` : ''}>
     <div class="t-head">
       <span class="t-num">${o.number}</span>
@@ -356,7 +358,7 @@ function ticketHtml(o) {
     ${amendHtml(o)}
     ${info.length ? `<div class="t-info">${info.map((i) => `<div>${i}</div>`).join('')}</div>` : ''}
     ${o.notes ? `<div class="t-note">${esc(o.notes)}</div>` : ''}
-    <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done ? 'done' : ''} ${isNewLine(o, l) ? 'is-new' : ''}" data-l="${l.id}">
+    <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done || fin?.lineId === l.id ? 'done' : ''} ${isNewLine(o, l) ? 'is-new' : ''}" data-l="${l.id}">
       <span class="q">${l.quantity}×</span>
       <div><span class="n">${esc(l.name)}</span>
         ${l.modifiers?.length ? `<div class="m">${l.modifiers.map((m) => `<div>${esc(m.name)}</div>`).join('')}</div>` : ''}
@@ -369,7 +371,8 @@ function ticketHtml(o) {
       const st = ls.every((l) => l.done) ? '<b class="ok">ready ✓</b>' : w && (o.claims?.[sc.id] || ls.some((l) => l.done)) ? `<b style="color:${esc(w.colour)}">${esc(w.name)} on it</b>` : 'not started';
       return `${n} for ${esc(sc.name)} · ${st}`;
     }).join(', ')}</div>` : ''}
-    <div class="t-foot"><button class="bump" data-bump="${o.id}">${allMine ? 'Bump · order ready' : 'Ready ✓'}</button></div>
+    ${fin ? `<div class="t-foot"><div class="finishing"><span class="fin-bar" style="animation-duration:${READY_GRACE_MS}ms;animation-delay:-${Date.now() - fin.at}ms"></span>
+      <span class="fin-txt">✓ Ready</span><button class="fin-undo" data-undo="${o.id}">Undo</button></div></div>` : ''}
   </article>`;
 }
 
@@ -436,22 +439,45 @@ $('#board').addEventListener('click', async (e) => {
     }
     const c = e.target.closest('[data-claim]');
     if (c) { state.pickerFor = null; await claim(o, c.dataset.claim || null); return; }
+    if (e.target.closest('[data-undo]')) { cancelFinishing(o.id); render(); return; }
     const lineEl = e.target.closest('.t-line');
-    if (lineEl) {
-      const l = o.lines.find((x) => x.id === Number(lineEl.dataset.l));
+    if (lineEl && !lineEl.classList.contains('removed')) {
+      const l = o.lines.find((x) => x.id === Number(lineEl.dataset.l)); if (!l) return;
+      // Tapping the item that's counting down is the same as Undo
+      if (state.finishing.get(o.id)?.lineId === l.id) { cancelFinishing(o.id); render(); return; }
+      cancelFinishing(o.id);
+      // Ticking the last item marks this screen's part ready. That tells front of house, the customer board and
+      // can text the customer, so it waits a few seconds first in case it was a mis-tap.
+      if (!l.done && visibleLines(o).every((x) => x.id === l.id || x.done)) { startFinishing(o, l.id); return; }
       await setDone(o, [l.id], !l.done);
       return;
     }
-    if (e.target.closest('.bump')) {
-      const ids = visibleLines(o).filter((l) => !l.done).map((l) => l.id);
-      const all = state.screen === 'all' ? o.lines.filter((l) => !l.done).map((l) => l.id) : ids;
-      if (!all.length) return;
-      await setDone(o, all, true);
-      state.recall.push({ id: o.id, lineIds: all }); state.recall = state.recall.slice(-10);
-      $('#recallBtn').disabled = false;
-    }
   } catch (err) { toast(err.message); loadOrders().catch(() => {}); }
 });
+
+// ---------- Last item ticked: ready after a short grace period ----------
+const READY_GRACE_MS = 4000;
+function startFinishing(o, lineId) {
+  const timer = setTimeout(() => finishNow(o.id), READY_GRACE_MS);
+  state.finishing.set(o.id, { lineId, at: Date.now(), timer });
+  render();
+}
+function cancelFinishing(id) {
+  const f = state.finishing.get(id); if (!f) return;
+  clearTimeout(f.timer); state.finishing.delete(id);
+}
+async function finishNow(id) {
+  const f = state.finishing.get(id); if (!f) return;
+  state.finishing.delete(id);
+  const o = state.orders.get(id);
+  if (!o || !o.lines.some((l) => l.id === f.lineId && !l.removed_at)) { render(); return; } // cancelled or amended away meanwhile
+  try {
+    await setDone(o, [f.lineId], true);
+    state.recall.push({ id, lineIds: [f.lineId] }); state.recall = state.recall.slice(-10);
+    $('#recallBtn').disabled = false;
+  } catch (err) { toast(err.message); loadOrders().catch(() => {}); }
+  render();
+}
 
 $('#recallBtn').onclick = async () => {
   const r = state.recall.pop(); if (!r) return;
@@ -479,6 +505,14 @@ $('#stations').addEventListener('click', (e) => {
   selectScreen(b.dataset.st); render();
 });
 
+// UK numbers on screen start with 0, not +44: "+447700900123" → "07700 900123". Stored numbers are left as they are.
+function ukPhone(p) {
+  if (!p) return p || '';
+  const t = String(p).replace(/[\s()-]/g, '');
+  const local = /^(\+44|0044)\d{9,10}$/.test(t) ? '0' + t.replace(/^(\+44|0044)/, '').replace(/^0/, '') : t;
+  return /^0\d{10}$/.test(local) ? `${local.slice(0, 5)} ${local.slice(5)}` : String(p);
+}
+
 // ---------- Deliveries on/off (shared with the till) ----------
 let shop = null; let pillConfirm = false;
 async function loadSettings() { try { renderDelivery(await api('api/settings')); } catch { /* older server */ } }
@@ -487,7 +521,7 @@ function renderDelivery(settings) {
   if (!shop || !('deliveries_enabled' in shop)) { b.hidden = true; return; }
   b.hidden = false;
   b.classList.toggle('off', !shop.deliveries_enabled); b.classList.toggle('confirm', pillConfirm);
-  b.innerHTML = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `🛵 <span class="lbl">Deliveries </span>${shop.deliveries_enabled ? 'on' : 'off'}`;
+  b.innerHTML = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `<span class="lbl">Deliveries </span>${shop.deliveries_enabled ? 'on' : 'off'}`;
 }
 $('#deliveryPill').onclick = async () => {
   if (!pillConfirm) { pillConfirm = true; renderDelivery(shop); setTimeout(() => { pillConfirm = false; renderDelivery(shop); }, 3000); return; }
