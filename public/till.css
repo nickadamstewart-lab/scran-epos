@@ -434,6 +434,8 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .call-card.live { border-color: #ff4d4d; }
 .call-head { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .call-sum { display: block; padding: 0 12px 8px; color: var(--muted); font-size: 13px; }
+.call-send { display: block; width: 100%; margin: 8px 0 4px; padding: 12px; font-size: 16px; font-weight: 700; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); }
+.call-send:disabled { opacity: .7; }
 .call-len { margin-left: 6px; font-size: 13px; color: var(--muted, #777); font-variant-numeric: tabular-nums; }
 .call-len::before { content: "⏱ "; }
 .call-pill { flex: none; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; }

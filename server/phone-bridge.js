@@ -309,7 +309,33 @@ export function createPhoneBridge(db, {
     return 200;
   }
 
-  return { handleWebhook, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
+  /**
+   * Staff watching a live transcript take the call: the line is put straight through to the Scran phone.
+   * The AI stops: no goodbye hang-up, and the transfer is logged like any other.
+   */
+  async function sendToStaff(sessionId) {
+    const call = calls.get(sessionId);
+    if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
+    const s = getSettings(db);
+    if (!s.staff_phone_number) throw Object.assign(new Error('Set the Scran phone number in Phone settings first.'), { status: 400 });
+    if (call.handedOver) return { ok: true, already: true };
+    call.handedOver = true; call.ending = true;
+    clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
+    db.prepare('INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES (?, ?, ?, ?, ?)')
+      .run(sessionId, 'staff_takeover', 'Sent to the Scran phone from the till', 'initiated', now().toISOString());
+    try {
+      await post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(s.staff_phone_number)}` });
+      note(true, `Staff sent the call to the Scran phone (${s.staff_phone_number})`);
+    } catch (e) {
+      call.handedOver = false; call.ending = false;
+      note(false, "The call couldn't be put through to the Scran phone", e.message);
+      throw Object.assign(new Error("Couldn't put the call through. Try again, or ring the caller back."), { status: 502 });
+    }
+    broadcast('phone.call', { transferred: true });
+    return { ok: true };
+  }
+
+  return { handleWebhook, sendToStaff, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
 }
 
 export function mountPhoneBridge(app, db, opts = {}) {
@@ -317,6 +343,10 @@ export function mountPhoneBridge(app, db, opts = {}) {
   // Signed by OpenAI (not the phone key); needs the raw body, which app.js keeps for this path
   app.post('/api/phone/openai/webhook', async (req, res, next) => {
     try { res.status(await bridge.handleWebhook(req.rawBody || Buffer.from(''), req.headers)).end(); } catch (e) { next(e); }
+  });
+  // Till Phone screen (staff side, behind the till's sign-in): put a live call through to the Scran phone
+  app.post('/api/phone-admin/calls/:id/send-to-staff', async (req, res) => {
+    try { res.json(await bridge.sendToStaff(req.params.id)); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
   });
   return bridge;
 }
