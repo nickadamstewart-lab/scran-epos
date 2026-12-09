@@ -552,8 +552,21 @@ $('#settingsBtn').onclick = () => {
   demo = null; $('#demoRow').hidden = true;
   api('api/demo').then((d) => { demo = d; $('#demoRow').hidden = !d.available; $('#demoOn').checked = !!d.enabled; if (d.every_seconds) $('#demoLbl').textContent = `Test mode: send a pretend order every ${d.every_seconds} seconds`; }).catch(() => {});
   renderAssign();
+  renderCustomerSettings();
   $('#settings').showModal();
 };
+// What customers see (shared, saved on the server straight away)
+async function renderCustomerSettings() {
+  try {
+    const [settings, config] = await Promise.all([api('api/settings'), api('api/config')]);
+    document.querySelectorAll('[data-setting]').forEach((b) => { b.checked = !!settings[b.dataset.setting]; });
+    $('#smsNote').textContent = config.sms_provider === 'none' ? '(no text provider set up yet, so texts are only logged, not sent)' : '';
+  } catch { /* older server */ }
+}
+document.querySelectorAll('[data-setting]').forEach((b) => b.addEventListener('change', async () => {
+  try { await api('api/settings', { method: 'PATCH', body: JSON.stringify({ [b.dataset.setting]: b.checked }) }); }
+  catch (err) { b.checked = !b.checked; toast(err.message); }
+}));
 let demo = null; // { available, enabled, every_seconds } from /api/demo
 // Which categories go to which screen. Shared by every KDS unit, saved on the server.
 let draft = {};

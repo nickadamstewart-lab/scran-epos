@@ -1439,7 +1439,10 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   // Delivery area as outward codes or sectors, comma separated ('S65, S60 3'); '' = not set, staff check the address
   delivery_postcodes: '', delivery_charge_pence: 0, delivery_min_spend_pence: 0,
   // Number the phone agent hands callers to when they ask for a person, e.g. '01709 123456'
-  staff_phone_number: '' };
+  staff_phone_number: '',
+  // chef_names_on_*: say who is making an order on the customer's phone tracker / the cafe order screen.
+  // ready_texts: text loyalty members when their takeaway or collection order is ready (needs an SMS provider).
+  chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false };
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
 function checkOpeningHours(v) {

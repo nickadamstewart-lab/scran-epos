@@ -18,9 +18,10 @@ async function load() {
 }
 
 function tile(o, isNew) {
-  const st = o.state === 'ready' ? 'Ready to collect' : o.state === 'preparing' ? 'Being made' : 'Order received';
+  const by = o.chefs?.length ? ` by ${o.chefs.join(' & ')}` : ''; // only when chef names are switched on
+  const st = o.state === 'ready' ? 'Ready to collect' : o.state === 'preparing' ? `Being made${by}` : 'Order received';
   return `<div class="tile ${o.state} ${isNew ? 'new' : ''}"><span class="num">${o.number}</span>
-    ${o.name ? `<span class="name">${esc(o.name)}</span>` : ''}<span class="st">${st}</span></div>`;
+    ${o.name ? `<span class="name">${esc(o.name)}</span>` : ''}<span class="st">${esc(st)}</span></div>`;
 }
 function render(newIds = new Set()) {
   const prep = orders.filter((o) => o.state !== 'ready').sort((a, b) => (a.state === 'preparing' ? 0 : 1) - (b.state === 'preparing' ? 0 : 1) || a.number - b.number);
@@ -37,7 +38,7 @@ function connect() {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, "")}ws`);
   ws.onopen = () => { $('#conn').classList.add('on'); refresh(); };
   ws.onclose = () => { $('#conn').classList.remove('on'); setTimeout(connect, 2000); };
-  ws.onmessage = (e) => { const { type } = JSON.parse(e.data); if (/^order\.|^kds\.(lines|screens)/.test(type)) refresh(); };
+  ws.onmessage = (e) => { const { type } = JSON.parse(e.data); if (/^order\.|^kds\.(lines|screens|staff)|^settings\./.test(type)) refresh(); };
 }
 
 let audio;

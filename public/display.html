@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#151515">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Scran · Your order</title>
+  <link rel="icon" href="brand/scran-mark.png">
+  <link rel="apple-touch-icon" href="brand/app-icon-180.png">
+  <link rel="stylesheet" href="display.css">
+</head>
+<body>
+  <!-- Customer-facing screen. Open on a tablet facing the customer: /till/display.html (or ?till=2 for a second till). -->
+  <main id="screen" class="screen idle" aria-live="polite">
+    <section class="welcome">
+      <img class="mark" src="brand/scran-mark.png" alt="">
+      <img class="word" src="brand/scran-wordmark.png" alt="Scran">
+      <p>Welcome! Your order will appear here.</p>
+    </section>
+
+    <section class="order">
+      <header><h1 id="title">Your order</h1><span id="who"></span></header>
+      <ul id="lines" class="lines"></ul>
+      <div class="sums">
+        <div id="discRow" class="row" hidden><span>Discount</span><span id="disc"></span></div>
+        <div id="rewardRow" class="row" hidden><span>Loyalty reward</span><span id="reward"></span></div>
+        <div class="row total"><span>Total</span><span id="total">£0.00</span></div>
+      </div>
+      <div id="payBox" class="paybox" hidden>
+        <div class="amount" id="amount"></div>
+        <p id="payMsg"></p>
+      </div>
+    </section>
+
+    <section class="paid">
+      <div class="thanks-col">
+        <div class="tick">✓</div>
+        <h1 id="thanks">Thank you!</h1>
+        <p>Your order number is</p>
+        <div class="num" id="num"></div>
+      </div>
+      <!-- Scan to follow the order on your phone (track.html): join loyalty first, then live updates from the kitchen -->
+      <div class="track" id="track" hidden>
+        <div class="qr" id="qr"></div>
+        <p class="track-head">Scan to follow your order</p>
+        <p class="track-sub">See when it’s being made and when it’s ready, and collect sausages 🌭</p>
+      </div>
+    </section>
+  </main>
+  <div id="conn" class="conn" title="Connection to the till"></div>
+  <button data-fullscreen class="fs"></button>
+  <script src="display.js"></script>
+  <script src="testmode.js"></script>
+  <script src="fullscreen.js"></script>
+</body>
+</html>

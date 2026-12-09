@@ -88,6 +88,45 @@ whether deliveries are on. Set `PHONE_API_KEY` in `.env` and give the agent the 
 - Opening hours: `PATCH /api/settings` with `{ "opening_hours": { "mon": "08:00-15:00", ..., "sun": "" } }`.
   Until they're set the agent is told hours aren't set and the cafe counts as open.
 
+## Customer display
+
+Open **scran.cafe/till/display.html** on any tablet facing the customer. It shows the basket live as staff
+ring it up on the till, then the amount to pay, then "Thank you" with their order number and a QR code to
+follow the order on their phone. It stays up after **Next order** until the next order is rung up (or a minute
+passes), then goes back to a welcome screen. It works with any card reader, needs no app, and keeps the
+tablet's screen on. With two tills, open one till as `/till/?till=2` (it is remembered on that device) and its
+display as `display.html?till=2`. The till sends what to show with `POST /api/display`; displays get it as
+`display.updated` on the live feed.
+
+## Follow your order (phone, cafe board, texts)
+
+- **QR code**: after payment the customer display shows a QR code for `track.html?o=<token>`. The token is the
+  order id plus a signature made with a secret kept in the database, so nobody can guess other orders' links.
+  The QR uses the display's own address; set `PUBLIC_URL` (e.g. `https://scran.cafe/till/`) if phones reach the
+  till at a different one.
+- **Phone**: first offers to join Scran Sausages (name, mobile, optional email and marketing tick), with
+  **Not now, just show my order** underneath. Joining puts this order on the new member, so it earns its sausages.
+  A number that's already a member gets the order added without showing whose number it is. Members skip
+  straight to the order. Then it shows, live from the kitchen display:
+  1. Order placed
+  2. Being worked on by Brendan (when someone picks up the ticket on the KDS)
+  3. Cooking, "2 of 3 done" (as items are ticked off)
+  4. Ready to collect (or "we're bringing it over" for eat in)
+  It shows the customer's first name and their own items only. It refreshes every few seconds.
+- **Cafe board** (`/board.html`): first name or ticket number only, never items or surnames.
+- **Chef names** are settings, under ⚙ on any KDS unit → What customers see: on customers' phones (on by default)
+  and on the cafe board (off by default).
+- **Order-ready texts**: with **Text loyalty members when their takeaway or collection order is ready** switched on
+  (off by default), a member's order sends one text when it goes ready: "Scran: Alex, your order 42 is ready to
+  collect. Enjoy!" Eat in and delivery orders aren't texted, and the customer can untick it on their phone.
+  **Nothing is actually sent until an SMS provider is set up**: until then each text is only logged in the
+  `sms_log` table (`GET /api/sms`). For Twilio set `SMS_PROVIDER=twilio`, `TWILIO_ACCOUNT_SID`,
+  `TWILIO_AUTH_TOKEN` and `TWILIO_FROM` in `.env`. Texts cost money per message.
+
+API: `GET /api/track/:token`, `POST /api/track/:token/join`, `PATCH /api/track/:token` `{text_when_ready}`,
+`GET /api/qr.svg?text=`, `GET /api/sms`. Settings `chef_names_on_tracker`, `chef_names_on_board`, `ready_texts`
+(`PATCH /api/settings`). Code in `server/tracker.js` and `server/sms.js`.
+
 ## How it fits together
 
 - `server/db.js`: SQLite (built into Node) schema and all business rules. Prices are stored in pence.
