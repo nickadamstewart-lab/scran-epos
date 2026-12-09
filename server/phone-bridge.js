@@ -1,0 +1,183 @@
+// Answers Scran's phone with OpenAI GPT-Live and runs the receptionist's functions on the till.
+//
+//   Caller → Twilio number → SIP trunk → OpenAI (sip:<project id>@sip.api.openai.com;transport=tls)
+//   OpenAI → POST /api/phone/openai/webhook (live.transport.incoming, signed with OPENAI_WEBHOOK_SECRET)
+//   till → POST /v1/live/sessions/<id>/accept with the voice, prompts and the 20 functions
+//   till ⇄ wss://api.openai.com/v1/live/sessions/<id>/attach: function calls arrive as response.event
+//         envelopes; the till runs each one (server/phone-agent.js) and sends the output back.
+//   transfer_to_staff → POST /refer to the staff number; end_call → POST /hangup after the goodbye.
+//
+// Needs OPENAI_API_KEY and OPENAI_WEBHOOK_SECRET. Optional: OPENAI_LIVE_MODEL (default gpt-live-1),
+// OPENAI_VOICE (your custom voice id, default marin), OPENAI_BACKEND_MODEL (the delegated model; the
+// session default if unset), OPENAI_API_BASE. Prompts and the greeting are till settings, editable on the Phone screen.
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import WebSocketLib from 'ws';
+import { getSettings } from './db.js';
+import { runPhoneFunction, startCall } from './phone-agent.js';
+
+export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
+
+/** Standard Webhooks signature check: HMAC-SHA256 of "<id>.<timestamp>.<body>" with the whsec_ secret. */
+export function verifyWebhook(rawBody, headers, secret, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!secret) return false;
+  const id = headers['webhook-id']; const ts = headers['webhook-timestamp']; const sigs = headers['webhook-signature'];
+  if (!id || !ts || !sigs) return false;
+  if (Math.abs(nowSec - Number(ts)) > 300) return false; // replayed or badly delayed
+  const key = Buffer.from(String(secret).replace(/^whsec_/, ''), 'base64');
+  const expected = createHmac('sha256', key).update(`${id}.${ts}.${rawBody.toString('utf8')}`).digest();
+  return String(sigs).split(' ').some((part) => {
+    const [ver, sig] = part.split(',');
+    if (ver !== 'v1' || !sig) return false;
+    const got = Buffer.from(sig, 'base64');
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  });
+}
+
+/** +447700900123 from a SIP From header such as "sip:+447700900123@sip.twilio.com" or "<sip:07700...@...>" */
+export function callerFrom(sipHeaders = []) {
+  const from = sipHeaders.find((h) => String(h.name).toLowerCase() === 'from')?.value || '';
+  const m = from.match(/sip:(\+?\d{6,15})@/);
+  return m ? m[1] : null;
+}
+
+const toE164 = (n) => { const d = String(n).replace(/[^\d+]/g, ''); return d.startsWith('+') ? d : d.startsWith('0') ? `+44${d.slice(1)}` : `+${d}`; };
+
+export const DEFAULT_GREETING = 'Hello, Scran?';
+export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
+Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
+Answer every call with exactly: "{greeting}"
+Before taking an order or a booking, let the caller know this is an automated service. Never pretend to be a person.
+Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.`;
+
+export const DEFAULT_BACKEND_PROMPT = `You are the backend intelligence for Scran's phone line, an independent café in Herringthorpe, Rotherham, South Yorkshire, England.
+The till (EPOS) is the only source of truth. Use the functions for everything; never invent menu items, prices, availability, times, opening hours, booking slots or café information.
+
+ORDERS
+Call get_store_status at the start of an order and before confirming it. If phone orders are off, offer a callback or staff.
+Use get_menu for products and choices, and calculate_order every time the basket changes. If calculate_order lists errors, deal with them one question at a time.
+Read the whole order back with the total, then call create_order only after a clear yes, with customer_confirmed true and confirmed_total_pence equal to the total the customer agreed.
+If create_order says price_changed, tell the customer the new total and get a fresh yes. Never say an order is placed unless create_order returns success true.
+Phone orders are paid on collection, or to the driver on delivery. Never take card details.
+If sandbox is true in a result, tell the caller it was only a test and nothing was placed or booked.
+
+BOOKINGS
+Use check_table_availability, then book_table with a slot_id it returned, after reading the details back and getting a clear yes.
+To look up, change or cancel a booking, call get_table_booking first and use the verification_reference it returns.
+Customers don't need to book for the Scran Slam, but we get very busy, so recommend reserving a table.
+
+EVERYTHING ELSE
+Use get_cafe_information and get_scran_slam_information for questions. If they find no answer, offer staff or a callback.
+Allergy questions, complaints, refunds and anything you can't handle: transfer_to_staff; if staff aren't available, request_callback.
+If someone describes a serious allergic reaction happening now, tell them to call 999 immediately.
+When the caller is finished, say a short goodbye and call end_call.
+
+STYLE
+Natural British English and South Yorkshire vocabulary. Breadcake, not bread roll or bun. Takeaway, not takeout. Pounds and pence.
+Short replies, one question at a time, let the caller lead.`;
+
+/** The session the till asks OpenAI to run for one call. */
+export function sessionConfig(settings, env = process.env) {
+  const greeting = settings.phone_greeting || DEFAULT_GREETING;
+  const responses = {
+    instructions: settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT,
+    tools: PHONE_FUNCTIONS.map((f) => ({ type: 'function', name: f.name, description: f.description, parameters: f.parameters, strict: true })),
+    tool_choice: 'auto',
+    parallel_tool_calls: false,
+  };
+  if (env.OPENAI_BACKEND_MODEL) responses.model = env.OPENAI_BACKEND_MODEL;
+  return {
+    type: 'live',
+    model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
+    instructions: (settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting),
+    audio: { output: { voice: env.OPENAI_VOICE || 'marin' } },
+    delegation: { type: 'responses', responses },
+  };
+}
+
+export function createPhoneBridge(db, {
+  env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
+  hangupDelayMs = 6000, transferDelayMs = 4000, log = console,
+} = {}) {
+  const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
+  const calls = new Map(); // session id → { ws, pending }
+  const seen = new Set(); // webhook ids already handled (OpenAI retries)
+
+  const post = async (path, body) => {
+    const res = await fetchImpl(`${base}${path}`, { method: 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!res.ok) throw new Error(`OpenAI ${path} said ${res.status}: ${await res.text().catch(() => '')}`);
+  };
+
+  function attach(sessionId, caller) {
+    const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
+    const call = { ws, pending: [], ending: false, n: 0 };
+    calls.set(sessionId, call);
+    const send = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ event_id: `till_${sessionId}_${++call.n}`, ...msg }));
+    const ctx = {
+      callId: sessionId, callerPhone: caller, broadcast,
+      transfer: (number) => setTimeout(() => post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(number)}` })
+        .catch((e) => log.error('Phone transfer failed', e.message)), transferDelayMs),
+      hangup: () => { call.ending = true; setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).catch((e) => log.error('Phone hangup failed', e.message)), hangupDelayMs); },
+    };
+    ws.on('message', (data) => {
+      let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
+      if (msg.type === 'session.closed') {
+        db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
+        ws.close(); calls.delete(sessionId); return;
+      }
+      if (msg.type !== 'response.event' || !msg.event) return;
+      const ev = msg.event;
+      if (ev.type === 'response.output_item.done' && ev.item?.type === 'function_call') call.pending.push(ev.item);
+      if (ev.type === 'response.done' && call.pending.length) {
+        const items = call.pending.splice(0);
+        for (const item of items) {
+          let args = {}; try { args = JSON.parse(item.arguments || '{}'); } catch { /* bad JSON: the function says what's missing */ }
+          const result = runPhoneFunction(db, item.name, args, { ...ctx, now: now() });
+          send({ type: 'response.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(result) } });
+        }
+        send({ type: 'response.create' });
+      }
+    });
+    ws.on('error', (e) => log.error('Phone call connection', e.message));
+    return call;
+  }
+
+  /** Handle one webhook delivery. Returns the HTTP status to answer with. */
+  async function handleWebhook(rawBody, headers) {
+    if (!verifyWebhook(rawBody, headers, env.OPENAI_WEBHOOK_SECRET)) return 401;
+    if (seen.has(headers['webhook-id'])) return 200;
+    seen.add(headers['webhook-id']); if (seen.size > 1000) seen.delete(seen.values().next().value);
+    let event; try { event = JSON.parse(rawBody.toString('utf8')); } catch { return 400; }
+    if (event.type !== 'live.transport.incoming' || !event.data?.session_id) return 200;
+    const sessionId = event.data.session_id;
+    const s = getSettings(db);
+    if (!s.phone_agent_enabled || !env.OPENAI_API_KEY) {
+      // Busy tone: the phone provider can fail over to the cafe's own phone
+      await post(`/live/sessions/${sessionId}/reject`, { status_code: 486 }).catch((e) => log.error('Phone reject failed', e.message));
+      return 200;
+    }
+    const caller = callerFrom(event.data.sip_headers);
+    startCall(db, sessionId, caller, now());
+    try {
+      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env) });
+      attach(sessionId, caller);
+      broadcast('phone.call', { started: true });
+    } catch (e) {
+      log.error('Phone accept failed', e.message);
+      db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = 'not_answered' WHERE call_id = ?").run(now().toISOString(), sessionId);
+    }
+    return 200;
+  }
+
+  return { handleWebhook, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
+}
+
+export function mountPhoneBridge(app, db, opts = {}) {
+  const bridge = createPhoneBridge(db, opts);
+  // Signed by OpenAI (not the phone key); needs the raw body, which app.js keeps for this path
+  app.post('/api/phone/openai/webhook', async (req, res, next) => {
+    try { res.status(await bridge.handleWebhook(req.rawBody || Buffer.from(''), req.headers)).end(); } catch (e) { next(e); }
+  });
+  return bridge;
+}

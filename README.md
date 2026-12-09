@@ -82,38 +82,48 @@ Terminal sign in with "device code" and type the code it prints. It prints the `
 Sandbox testing: Square provides test device IDs that approve or decline without hardware
 (see "Terminal API sandbox testing" in Square's docs).
 
-## Phone ordering
+## AI phone receptionist
 
-An AI phone agent can ask the till what it may tell callers, so it never makes up opening times, waits or
-whether deliveries are on. Set `PHONE_API_KEY` in `.env` and give the agent the same key; it sends
-`Authorization: Bearer <key>`. With no key, `/api/phone/*` answers 503.
+Scran's phone is answered by OpenAI GPT-Live. The till is the source of truth: the agent takes collection and
+delivery orders, books tables, answers café and Scran Slam questions, puts callers through to staff, takes
+callbacks and feedback, and only ever says what the till tells it.
 
-- `GET` or `POST /api/phone/store-status` (the agent's `get_store_status` function): open now, phone orders
-  on, collection and delivery on, today's average prep time (last 10 finished orders), orders still in the
-  kitchen, and the wait to quote.
-- Wait for collection = the larger of `phone_min_wait_minutes` (10) and average prep + orders in the kitchen
-  × `phone_minutes_per_queued_order` (2), plus `kitchen_delay_minutes`, rounded up to 5. Delivery adds
-  `delivery_extra_minutes` (15).
-- The other functions, all `POST` with a JSON body (or `GET` with a query), all under `/api/phone/`:
+```
+Caller → Twilio number → SIP trunk → OpenAI (sip:<project id>@sip.api.openai.com;transport=tls)
+OpenAI → POST /api/phone/openai/webhook   (live.transport.incoming, signed)
+till   → accepts the call with the voice, greeting, prompts and the 20 functions
+till  ⇄ wss …/live/sessions/<id>/attach    (function calls in, results out)
+```
 
-  | Function | Path | What it does |
-  |---|---|---|
-  | `get_menu` | `menu` | Live menu with item and choice ids, prices, sold out; `search` narrows it |
-  | `check_delivery_address` | `check-delivery-address` | Postcode format, inside `delivery_postcodes`, charge, minimum spend |
-  | `calculate_order` | `calculate-order` | Prices the order, lists choices still to ask, sold out items, delivery limits |
-  | `get_estimated_wait_time` | `wait-time` | Wait for this order (plus a minute per item over four) and the clock time |
-  | `get_available_time_slots` | `time-slots` | Says orders for later aren't taken yet |
-  | `create_order` | `create-order` | Places an unpaid collection or delivery order (`taken_by: phone`, notes start "PHONE ORDER"); `request_id` stops duplicates |
-  | `get_order_status` | `order-status` | Today's order by number, only if the phone number matches |
-  | `send_payment_link` | `payment-link` | Says card payment by phone isn't set up yet |
-  | `transfer_to_staff` | `transfer-to-staff` | Returns `staff_phone_number` and pops a message on the till |
-
-  The definitions to paste into the agent are in `docs/phone-agent-functions.json`.
-- Settings for delivery: `delivery_postcodes` (`"S65, S60 3"`, empty = staff check), `delivery_charge_pence`
-  (written on the ticket, as the till has no delivery charge line yet), `delivery_min_spend_pence`.
-- On the till: **Phone: On/Off** (off by default) and **Delay** (tap to add 5, 10, 15, 20 or 30 minutes).
-- Opening hours: `PATCH /api/settings` with `{ "opening_hours": { "mon": "08:00-15:00", ..., "sun": "" } }`.
-  Until they're set the agent is told hours aren't set and the cafe counts as open.
+- **Code**: `server/phone-bridge.js` (answers calls, runs function calls, transfers, hangs up),
+  `server/phone-agent.js` (the 20 functions), `server/phone.js` (store status, wait times, delivery area),
+  `server/phone-admin.js` (the till's Phone screen). The function definitions the agent uses are
+  `docs/phone-agent-functions.json`, exactly as they were set up in the OpenAI playground.
+- **Setup** (`.env`): `OPENAI_API_KEY`, `OPENAI_WEBHOOK_SECRET` (from the webhook you add in OpenAI's settings for
+  `live.transport.incoming`, pointing at `<till address>/api/phone/openai/webhook`), `OPENAI_VOICE` (your custom voice
+  id), optionally `OPENAI_LIVE_MODEL` (default `gpt-live-1`) and `OPENAI_BACKEND_MODEL`. In Twilio, point an Elastic
+  SIP trunk's origination at `sip:<OpenAI project id>@sip.api.openai.com;transport=tls` and give it the number.
+- **On the till**, tap **Phone**: switches for answering the phone, **test mode** (on by default: nothing real is
+  ordered or booked), phone orders and deliveries; who to ring back; today's bookings; recent calls; urgent
+  feedback. **Bookings** to see any day, mark arrived / no show / cancel and add one. **Settings** for what the
+  line can do, the staff number, greeting, opening hours and special days, booking capacity and delivery.
+  **Answers** for what it may say about the café and the Scran Slam (empty = it offers staff instead of guessing).
+  **Prompts** to replace the built-in voice and backend prompts. **Delay** on the top bar adds minutes to quoted waits.
+- **Orders** come in unpaid with source `ai_telephone`, notes starting "PHONE ORDER, not paid yet", and go to the
+  kitchen like any order. `create_order` re-prices against the live menu, needs `customer_confirmed` and the exact
+  agreed total, and one basket on one call can only ever make one order.
+- **Wait** for collection = the larger of `phone_min_wait_minutes` (10) and average prep of today's last 10 orders +
+  orders in the kitchen × `phone_minutes_per_queued_order` (2), plus the kitchen delay, plus a minute per item over
+  four, rounded up to 5. Delivery adds `delivery_extra_minutes` (15).
+- **Bookings**: `booking_seats` (20) can be booked at once; a booking holds its seats for
+  `booking_duration_minutes` (90); times every `booking_slot_minutes` (30) from opening until
+  `booking_last_minutes` (60) before close; parties up to `booking_max_party` (10); up to `booking_days_ahead` (60).
+  Looking up, changing or cancelling needs the name plus the phone number or booking reference.
+- **Order status** needs the name and the phone number (the caller id counts) to match.
+- **Not built yet**, and the agent says so: orders for a later time, and card payment links by text.
+- Testing without a phone: `POST /api/phone/fn/<function name>` with the arguments as JSON and
+  `Authorization: Bearer <PHONE_API_KEY>` (optional `X-Call-Id`, `X-Caller-Phone`). The older single-purpose routes
+  (`/api/phone/store-status`, `menu`, `calculate-order`, …) still work.
 
 ## Customer display
 

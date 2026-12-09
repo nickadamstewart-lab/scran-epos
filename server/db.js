@@ -399,6 +399,10 @@ const MIGRATIONS = [
   { up(db) {
     if (!db.prepare('PRAGMA table_info(items)').all().some((c) => c.name === 'stock_count')) db.exec('ALTER TABLE items ADD COLUMN stock_count INTEGER');
   } },
+  // 10: where an order came from: NULL = the till, 'ai_telephone' = the AI phone agent (for reports)
+  { up(db) {
+    if (!db.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'source')) db.exec('ALTER TABLE orders ADD COLUMN source TEXT');
+  } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -1442,8 +1446,54 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   staff_phone_number: '',
   // chef_names_on_*: say who is making an order on the customer's phone tracker / the cafe order screen.
   // ready_texts: text loyalty members when their takeaway or collection order is ready (needs an SMS provider).
-  chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false };
+  chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false,
+  // ----- AI phone receptionist (server/phone-agent.js) -----
+  // phone_agent_enabled: answer calls at all. phone_sandbox: test mode, nothing real is created.
+  // ai_capabilities: switch each part off on its own (phone ordering itself is phone_orders_enabled).
+  phone_agent_enabled: false, phone_sandbox: true,
+  ai_capabilities: { bookings: true, transfers: true, callbacks: true, feedback: true, cafe_info: true, slam_info: true, payment_links: false },
+  // special_hours: { '2026-12-25': '', '2026-12-24': '09:00-12:00' } overrides opening_hours on a date ('' = closed)
+  special_hours: {},
+  // Answers the phone agent may give, by topic. Empty = it doesn't know and offers staff.
+  cafe_info: {
+    location: '', parking: '', accessibility: '', facilities: '',
+    table_reservations: 'Yes, you can book a table. I can check what we have free now.',
+    walk_ins: "Walk-ins are welcome, but we do get very busy so we'd advise booking a table.",
+    dogs: '', children: '', dietary_options: '', gift_cards: '', events: '', general: '',
+  },
+  slam_info: {
+    booking_requirements: "No, you don't need to book for the Scran Slam, but we do get very busy, so we'd advise reserving a table.",
+    price: '', challenge_contents: '', challenge_rules: '', time_limit: '', prizes: '', eligibility: '', age_restrictions: '',
+    leaderboard: '', current_record: '', filming: '', championship: '', availability: '', general: '',
+  },
+  // Table bookings: seats that can be booked at once, biggest party, how long a booking holds its seats,
+  // slot spacing, no bookings in the last N minutes before close, how far ahead.
+  booking_seats: 20, booking_max_party: 10, booking_duration_minutes: 90, booking_slot_minutes: 30,
+  booking_last_minutes: 60, booking_days_ahead: 60,
+  // What the phone agent says first, and its two prompts ('' = the built-in ones in server/phone-bridge.js)
+  phone_greeting: 'Hello, Scran?', phone_voice_prompt: '', phone_backend_prompt: '' };
+const PHONE_OBJECTS = { ai_capabilities: 'boolean', cafe_info: 'string', slam_info: 'string' };
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+// One topic map (cafe_info, slam_info, ai_capabilities) patched key by key; unknown keys are refused
+function mergeTopics(k, current, patch) {
+  const out = { ...current };
+  for (const [key, val] of Object.entries(patch)) {
+    if (!(key in SETTING_DEFAULTS[k])) throw new OrderError(`Unknown ${k} topic ${key}`);
+    if (typeof val !== PHONE_OBJECTS[k]) throw new OrderError(`Bad value for ${k}.${key}`);
+    out[key] = typeof val === 'string' ? val.trim().slice(0, 1000) : val;
+  }
+  return out;
+}
+
+function checkSpecialHours(v) {
+  const out = {};
+  for (const [date, span] of Object.entries(v)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new OrderError(`Special hours dates look like 2026-12-25, not ${date}`);
+    out[date] = checkOpeningHours({ mon: span }).mon;
+  }
+  return out;
+}
 
 function checkOpeningHours(v) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OrderError('Bad value for opening_hours');
@@ -1461,7 +1511,8 @@ function checkOpeningHours(v) {
 export function getSettings(db) {
   const out = { ...SETTING_DEFAULTS };
   for (const r of db.prepare('SELECT key, value FROM settings').all()) {
-    if (r.key in out) out[r.key] = JSON.parse(r.value);
+    if (r.key in PHONE_OBJECTS) out[r.key] = { ...SETTING_DEFAULTS[r.key], ...JSON.parse(r.value) };
+    else if (r.key in out) out[r.key] = JSON.parse(r.value);
   }
   return out;
 }
@@ -1471,8 +1522,13 @@ export function updateSettings(db, patch) {
     if (!(k in SETTING_DEFAULTS)) throw new OrderError(`Unknown setting ${k}`);
     if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
     if (typeof v === 'number' && k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 100000)) throw new OrderError(`${k} must be a whole number of pence`);
-    if (typeof v === 'number' && !k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
-    const value = k === 'opening_hours' ? checkOpeningHours(v) : typeof v === 'string' ? v.trim().slice(0, 300) : v;
+    if (typeof v === 'number' && k.endsWith('_minutes') && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
+    if (typeof v === 'number' && !(Number.isInteger(v) && v >= 0 && v <= 1000)) throw new OrderError(`${k} must be a whole number`);
+    if (typeof v === 'object' && (v === null || Array.isArray(v))) throw new OrderError(`Bad value for ${k}`);
+    const value = k === 'opening_hours' ? checkOpeningHours(v)
+      : k === 'special_hours' ? checkSpecialHours(v)
+      : k in PHONE_OBJECTS ? mergeTopics(k, getSettings(db)[k], v)
+      : typeof v === 'string' ? v.trim().slice(0, k.endsWith('_prompt') ? 20000 : 300) : v;
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(value));
   }
   return getSettings(db);

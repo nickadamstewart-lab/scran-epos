@@ -10,6 +10,7 @@ import { mountManagement } from './management.js';
 import { mountCash } from './cashup.js';
 import { mountMenuEdit } from './menu-edit.js';
 import { mountPhone } from './phone.js';
+import { mountPhoneBridge } from './phone-bridge.js';
 import { receiptHtml } from './receipt.js';
 import { mountTracker, trackToken } from './tracker.js';
 import { createSms } from './sms.js';
@@ -32,7 +33,8 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   // The paired SumUp Solo is remembered in the database (set from the management site)
   const savedReader = () => { try { return JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'sumup_reader_id'").get()?.value ?? 'null'); } catch { return null; } };
   if (reader.mode === 'sumup' && !reader.readerId) reader.readerId = savedReader();
-  app.use(express.json({ limit: '1mb' }));
+  // The phone line's webhook is signed over its exact bytes, so keep them (server/phone-bridge.js)
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { if (req.url.startsWith('/api/phone/openai/')) req.rawBody = Buffer.from(buf); } }));
   // Taking, amending or voiding an order can change stock counts (9 cheesecakes → 8): tell every till when it does
   app.use('/api/orders', (req, res, next) => {
     if (req.method === 'GET') return next();
@@ -395,6 +397,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   mountCash(app, db, broadcast);
   mountMenuEdit(app, db, broadcast);
   mountManagement(app, db, options.management);
+  mountPhoneBridge(app, db, { broadcast, ...options.phoneBridge });
   mountPhone(app, db, { broadcast, ...options.phone });
 
   // Card reader set-up, behind the manager sign-in (mountManagement checks it for everything under /management/api)

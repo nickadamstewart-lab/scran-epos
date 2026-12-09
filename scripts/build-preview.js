@@ -1,7 +1,7 @@
 // Builds a single self-contained HTML file that runs the till in a browser with no server,
 // using an in-browser fake API. For demos only; real orders go through the server.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { openDb, importMenu, getMenu, getTables } from '../server/db.js';
+import { openDb, importMenu, getMenu, getTables, getSettings } from '../server/db.js';
 import { DEFAULT_STAFF } from '../server/kds.js';
 import QRCode from 'qrcode';
 
@@ -39,7 +39,27 @@ const shim = `
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   // Fake card reader: approves 4 seconds after the amount is sent, unless cancelled first
   const checkouts = new Map();
-  const settings = { deliveries_enabled: true, phone_orders_enabled: false, kitchen_delay_minutes: 0 };
+  // Every till setting with its default, plus sample opening hours so the Phone screen has something to show
+  const settings = { ...${JSON.stringify(getSettings(db))}, phone_agent_enabled: true, phone_orders_enabled: true,
+    opening_hours: { mon: '08:00-15:00', tue: '08:00-15:00', wed: '08:00-15:00', thu: '08:00-15:00', fri: '08:00-15:00', sat: '08:00-14:00', sun: '' } };
+  // Phone desk: pretend bookings, a callback and a call so the screen isn't empty
+  const pToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+  const pBookings = [
+    { id: 1, ref: 'SCR-7KQ2', date: pToday, time: '11:30', party_size: 4, purpose: 'scran_slam', customer_name: 'Dave', customer_phone: '07700 900321', requirements: null, notes: null, status: 'confirmed', source: 'ai_telephone' },
+    { id: 2, ref: 'SCR-M3XP', date: pToday, time: '12:30', party_size: 2, purpose: 'general_visit', customer_name: 'Jo', customer_phone: '07700 900654', requirements: 'Highchair', notes: null, status: 'confirmed', source: 'till' },
+  ];
+  const pCallbacks = [{ id: 1, customer_name: 'Sam', customer_phone: '07700 900987', reason: 'large_order', summary: 'Wants 20 breakfast sandwiches for an office on Friday', preferred_time: 'after 2pm', status: 'open', created_at: new Date().toISOString() }];
+  const pFeedback = [];
+  const pCalls = [{ call_id: 'c1', caller: '+447700900321', started_at: new Date(Date.now() - 1800000).toISOString(), ended_at: new Date(Date.now() - 1700000).toISOString(), outcome: 'reservation_created', summary: 'Booked a table for 4 for the Scran Slam', sandbox: 0 }];
+  const phoneAdmin = (url, method, body) => {
+    if (url === '/api/phone-admin') return { bookings: pBookings.filter(b => b.status !== 'cancelled'), callbacks: pCallbacks, feedback: pFeedback, calls: pCalls, transfers_today: 0 };
+    if (url.startsWith('/api/phone-admin/bookings?')) { const d = new URL('http://x' + url).searchParams.get('date'); return { date: d, bookings: pBookings.filter(b => b.date === d).sort((a, b) => a.time.localeCompare(b.time)) }; }
+    if (url === '/api/phone-admin/bookings' && method === 'POST') { const b = { id: pBookings.length + 1, ref: 'SCR-' + Math.random().toString(36).slice(2, 6).toUpperCase(), status: 'confirmed', source: 'till', purpose: 'general_visit', notes: null, ...body }; pBookings.push(b); return b; }
+    const parts = url.split('/'); // ['', 'api', 'phone-admin', kind, id, action]
+    if (parts[3] === 'bookings' && parts[4]) { const b = pBookings.find(x => x.id === Number(parts[4])); b.status = body.status; return b; }
+    if (parts[3] === 'callbacks' && parts[5] === 'done') { pCallbacks.find(x => x.id === Number(parts[4])).status = 'done'; return { ok: true }; }
+    if (parts[3] === 'feedback' && parts[5] === 'done') { pFeedback.find(x => x.id === Number(parts[4])).status = 'done'; return { ok: true }; }
+  };
   let TABLES = ${JSON.stringify(tables)};
   const group = (o, to) => {
     const g = to.group_id ?? to.id; to.group_id = g;
@@ -286,7 +306,12 @@ const shim = `
       customers.push({ id: customers.length + 1, name, phone, email, marketing_ok: !!body.marketing_ok });
       return json(member(customers.length), 201);
     }
-    if (url === '/api/settings' && method === 'PATCH') { Object.assign(settings, body); setTimeout(() => emit('settings.updated', settings)); return json(settings); }
+    if (url === '/api/settings' && method === 'PATCH') {
+      for (const [k, v] of Object.entries(body)) settings[k] = ['ai_capabilities', 'cafe_info', 'slam_info'].includes(k) ? { ...settings[k], ...v } : v;
+      setTimeout(() => emit('settings.updated', settings)); return json(settings);
+    }
+    if (url === '/api/settings') return json(settings);
+    if (url.startsWith('/api/phone-admin')) { const out = phoneAdmin(url, method, body); if (out !== undefined) return json(out); }
     if (url === '/api/menu') return json(MENU);
     if (url === '/api/items' && method === 'POST') {
       const cat = MENU.categories.find(c => c.id === body.category_id); const name = String(body.name || '').trim();

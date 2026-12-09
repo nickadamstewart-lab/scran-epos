@@ -1,0 +1,307 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { openDb, importMenu, getMenu, updateSettings, getSettings } from '../server/db.js';
+import { initPhone } from '../server/phone.js';
+import { initPhoneAgent, runPhoneFunction, PHONE_FUNCTION_NAMES, hoursOn } from '../server/phone-agent.js';
+import { createPhoneBridge, verifyWebhook, callerFrom, sessionConfig, PHONE_FUNCTIONS } from '../server/phone-bridge.js';
+import { createApp } from '../server/app.js';
+
+const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
+const HOURS = { mon: '08:00-15:00', tue: '08:00-15:00', wed: '08:00-15:00', thu: '08:00-15:00', fri: '08:00-15:00', sat: '08:00-14:00', sun: '' };
+// Wednesday 9 Dec 2026, 11:00 in London
+const NOW = new Date('2026-12-09T11:00:00Z');
+
+function fresh({ live = true } = {}) {
+  const db = openDb(':memory:'); importMenu(db, seed); initPhone(db); initPhoneAgent(db);
+  updateSettings(db, { phone_orders_enabled: true, phone_sandbox: !live, opening_hours: HOURS });
+  return db;
+}
+const events = [];
+const ctx = (extra = {}) => ({ callId: 'call_1', callerPhone: '+447700900123', now: NOW, broadcast: (t, d) => events.push([t, d]), ...extra });
+const run = (db, name, args, extra) => runPhoneFunction(db, name, args, ctx(extra));
+const bacon = (db) => getMenu(db).categories.flatMap((c) => c.items).find((i) => i.name === 'Bacon Sandwich');
+const baconItem = (db, qty = 2) => {
+  const b = bacon(db);
+  const id = (g, m) => String(b.modifier_groups.find((x) => x.name === g).modifiers.find((x) => x.name === m).id);
+  return { product_id: String(b.id), variation_id: null, quantity: qty, special_instructions: null,
+    modifiers: [{ modifier_id: id('What type of bread would you like?', 'Regular Breadcake'), quantity: 1 }, { modifier_id: id('Would you like Lurpack butter?', 'Butter'), quantity: 1 }] };
+};
+const order = (db, basket, extra = {}) => ({ basket_reference: basket.basket_reference, customer_name: 'John', customer_phone: null, order_type: 'collection',
+  delivery_address: null, scheduled_slot_id: null, payment_method: 'card_on_collection', confirmed_total_pence: basket.total_pence, order_notes: null, customer_confirmed: true, ...extra });
+
+test('every one of the 20 functions the agent was given has a handler', () => {
+  assert.equal(PHONE_FUNCTIONS.length, 20);
+  assert.deepEqual(PHONE_FUNCTIONS.map((f) => f.name).sort(), [...PHONE_FUNCTION_NAMES].sort());
+  const db = fresh();
+  assert.equal(run(db, 'make_tea', {}).error, 'unknown_function');
+});
+
+test('menu uses string ids and shows choices', () => {
+  const m = run(fresh(), 'get_menu', {});
+  const b = m.categories.flatMap((c) => c.products).find((p) => p.name === 'Bacon Sandwich');
+  assert.equal(typeof b.product_id, 'string');
+  assert.equal(b.modifier_groups[0].required, true);
+  assert.equal(b.price_pence, 395);
+});
+
+test('calculate order: asks for missing choices, then gives a basket reference', () => {
+  const db = fresh();
+  const bare = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ product_id: String(bacon(db).id), variation_id: null, quantity: 1, modifiers: [], special_instructions: null }] });
+  assert.equal(bare.valid, false); assert.equal(bare.basket_reference, null);
+  assert.equal(bare.errors[0].code, 'choice_required'); assert.ok(bare.errors[0].options.length > 1);
+  const ok = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
+  assert.equal(ok.valid, true); assert.equal(ok.total_pence, 790); assert.match(ok.basket_reference, /^basket_/);
+  assert.equal(ok.items[0].line_total_pence, 790);
+});
+
+test('create order: needs confirmation and the agreed total, never doubles up, and goes to the kitchen', () => {
+  const db = fresh(); events.length = 0;
+  const basket = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
+  assert.equal(run(db, 'create_order', order(db, basket, { customer_confirmed: false })).error, 'not_confirmed');
+  const wrong = run(db, 'create_order', order(db, basket, { confirmed_total_pence: 500 }));
+  assert.equal(wrong.error, 'price_changed'); assert.equal(wrong.total_pence, 790);
+  const r = run(db, 'create_order', order(db, basket));
+  assert.equal(r.success, true); assert.equal(r.order_number, '1'); assert.equal(r.payment_status, 'unpaid'); assert.equal(r.duplicate_order, false);
+  assert.equal(run(db, 'create_order', order(db, basket)).duplicate_order, true);
+  const rows = db.prepare('SELECT * FROM orders').all();
+  assert.equal(rows.length, 1); assert.equal(rows[0].source, 'ai_telephone'); assert.equal(rows[0].customer_phone, '+447700900123');
+  assert.match(rows[0].notes, /PHONE ORDER, not paid yet \(card on collection\)/);
+  assert.equal(events.filter(([t]) => t === 'order.created').length, 1);
+  assert.equal(db.prepare('SELECT order_id FROM phone_calls WHERE call_id = ?').get('call_1').order_id, rows[0].id);
+});
+
+test('create order re-prices: a sold out item stops it', () => {
+  const db = fresh();
+  const basket = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
+  db.prepare('UPDATE items SET sold_out = 1 WHERE id = ?').run(bacon(db).id);
+  const r = run(db, 'create_order', order(db, basket));
+  assert.equal(r.error, 'basket_invalid'); assert.equal(r.errors[0].code, 'sold_out');
+});
+
+test('test mode places nothing', () => {
+  const db = fresh({ live: false });
+  const basket = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
+  const r = run(db, 'create_order', order(db, basket));
+  assert.equal(r.sandbox, true); assert.equal(r.kitchen_order_created, false);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 0);
+});
+
+test('phone orders off and switched-off capabilities are refused politely', () => {
+  const db = fresh();
+  updateSettings(db, { phone_orders_enabled: false, ai_capabilities: { bookings: false } });
+  assert.equal(run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] }).error, 'ordering_unavailable');
+  assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: null, party_size: 2, booking_purpose: 'general_visit', special_requirements: null }).error, 'capability_disabled');
+  assert.equal(run(db, 'send_payment_link', { order_id: 'ord_1', customer_phone: '07700900123', customer_consent: true }).error, 'capability_disabled');
+  assert.equal(getSettings(db).ai_capabilities.transfers, true, 'other switches untouched');
+});
+
+test('order status needs the name and the phone number to match', () => {
+  const db = fresh();
+  const basket = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
+  run(db, 'create_order', order(db, basket, { customer_phone: '07700 900123' }));
+  assert.equal(run(db, 'get_order_status', { order_number: '1', customer_name: 'Someone', customer_phone: '07700900123' }).found, false);
+  assert.equal(run(db, 'get_order_status', { order_number: '1', customer_name: 'John', customer_phone: '07700900999' }, { callerPhone: null }).found, false);
+  const r = run(db, 'get_order_status', { order_number: null, customer_name: 'john', customer_phone: null }); // caller id matches
+  assert.equal(r.verified, true); assert.equal(r.order_status, 'new'); assert.equal(r.payment_status, 'unpaid');
+});
+
+test('bookings: availability, booking, seat limits and nearest times', () => {
+  const db = fresh();
+  updateSettings(db, { booking_seats: 8 });
+  const a = run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: '12:00', party_size: 6, booking_purpose: 'scran_slam', special_requirements: null });
+  assert.equal(a.requested_time_available, true);
+  const slot = a.available_slots.find((s) => s.time === '12:00').slot_id;
+  const b = run(db, 'book_table', { slot_id: slot, customer_name: 'Sue', customer_phone: '07700 900111', party_size: 6, booking_purpose: 'scran_slam', special_requirements: 'highchair', booking_notes: null, customer_confirmed: true });
+  assert.equal(b.success, true); assert.match(b.booking_reference, /^SCR-/);
+  // 6 of 8 seats used 12:00-13:30, so 4 people can't come at 12:30 but can at 13:30
+  const c = run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: '12:30', party_size: 4, booking_purpose: 'general_visit', special_requirements: null });
+  assert.equal(c.requested_time_available, false);
+  assert.ok(c.available_slots.some((s) => s.time === '13:30'));
+  assert.ok(!c.available_slots.some((s) => s.time === '12:00' || s.time === '13:00'));
+  // Someone else grabbing the 12:00 slot for 4 is refused
+  const grab = run(db, 'book_table', { slot_id: 'slot_2026-12-10_1200_4', customer_name: 'Al', customer_phone: '07700900222', party_size: 4, booking_purpose: 'general_visit', special_requirements: null, booking_notes: null, customer_confirmed: true });
+  assert.equal(grab.error, 'slot_unavailable');
+  // Closed on Sunday, too big a party, a date in the past
+  assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-13', requested_time: null, party_size: 2, booking_purpose: 'general_visit', special_requirements: null }).available, false);
+  assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: null, party_size: 40, booking_purpose: 'general_visit', special_requirements: null }).error, 'party_too_large');
+  assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-01', requested_time: null, party_size: 2, booking_purpose: 'general_visit', special_requirements: null }).error, 'date_in_past');
+  // Today: no times in the past
+  const today = run(db, 'check_table_availability', { requested_date: '2026-12-09', requested_time: null, party_size: 2, booking_purpose: 'general_visit', special_requirements: null });
+  assert.ok(today.available_slots.every((s) => s.time >= '11:15'));
+});
+
+test('bookings: look up, change and cancel need verification', () => {
+  const db = fresh();
+  const slot = run(db, 'check_table_availability', { requested_date: '2026-12-11', requested_time: '10:00', party_size: 2, booking_purpose: 'general_visit', special_requirements: null }).available_slots[0].slot_id;
+  const b = run(db, 'book_table', { slot_id: slot, customer_name: 'Sue Smith', customer_phone: '07700 900111', party_size: 2, booking_purpose: 'general_visit', special_requirements: null, booking_notes: null, customer_confirmed: true });
+  assert.equal(run(db, 'get_table_booking', { booking_reference: b.booking_reference, customer_name: 'Bob', customer_phone: null, booking_date: null }).found, false);
+  assert.equal(run(db, 'amend_table_booking', { booking_id: b.booking_id, verification_reference: 'ver_guess', new_slot_id: null, new_party_size: 3, new_special_requirements: null, amendment_notes: null, customer_confirmed: true }).error, 'not_verified');
+  const f = run(db, 'get_table_booking', { booking_reference: null, customer_name: 'sue', customer_phone: '07700900111', booking_date: '2026-12-11' });
+  assert.equal(f.verified, true); assert.match(f.verification_reference, /^ver_/);
+  const am = run(db, 'amend_table_booking', { booking_id: f.booking_id, verification_reference: f.verification_reference, new_slot_id: null, new_party_size: 3, new_special_requirements: 'window seat', amendment_notes: 'one more', customer_confirmed: true });
+  assert.equal(am.party_size, 3); assert.equal(am.special_requirements, 'window seat');
+  const c = run(db, 'cancel_table_booking', { booking_id: f.booking_id, verification_reference: f.verification_reference, cancellation_reason: 'poorly', customer_confirmed: true });
+  assert.equal(c.status, 'cancelled');
+  assert.equal(db.prepare('SELECT status FROM bookings').get().status, 'cancelled');
+});
+
+test('cafe and Scran Slam answers come from the till, and gaps send callers to staff', () => {
+  const db = fresh();
+  updateSettings(db, { cafe_info: { parking: 'Free parking on the road outside.' }, special_hours: { '2026-12-24': '08:00-12:00', '2026-12-25': '' } });
+  assert.equal(run(db, 'get_cafe_information', { topic: 'parking', question: 'parking?', requested_date: null }).answer, 'Free parking on the road outside.');
+  assert.equal(run(db, 'get_cafe_information', { topic: 'dogs', question: 'dogs?', requested_date: null }).requires_staff_assistance, true);
+  const xmas = run(db, 'get_cafe_information', { topic: 'opening_hours', question: 'christmas?', requested_date: '2026-12-25' });
+  assert.equal(xmas.temporary_closure, true); assert.equal(xmas.opening_time, null);
+  assert.equal(run(db, 'get_cafe_information', { topic: 'opening_hours', question: 'eve?', requested_date: '2026-12-24' }).closing_time, '12:00');
+  assert.equal(hoursOn(getSettings(db), '2026-12-14'), '08:00-15:00');
+  const slam = run(db, 'get_scran_slam_information', { challenge_type: 'scran_slam', topic: 'booking_requirements', question: 'do I need to book?' });
+  assert.match(slam.answer, /don't need to book/); assert.equal(slam.offer_table_booking, true);
+  assert.equal(run(db, 'get_scran_slam_information', { challenge_type: 'scran_slam', topic: 'current_record', question: 'record?' }).found, false);
+});
+
+test('transfer, callback, feedback and end of call', () => {
+  const db = fresh(); events.length = 0;
+  const no = run(db, 'transfer_to_staff', { reason: 'allergy_enquiry', summary: 'nuts', basket_reference: null, order_id: null, customer_name: null });
+  assert.equal(no.staff_available, false); assert.equal(no.callback_available, true);
+  updateSettings(db, { staff_phone_number: '01709 123456' });
+  let rang = null;
+  const yes = run(db, 'transfer_to_staff', { reason: 'allergy_enquiry', summary: 'nuts', basket_reference: null, order_id: null, customer_name: 'Sue' }, { transfer: (n) => { rang = n; } });
+  assert.equal(yes.transfer_status, 'initiated'); assert.equal(rang, '01709 123456');
+  assert.ok(events.some(([t]) => t === 'phone.transfer'));
+
+  const cbArgs = { customer_name: 'Sue', customer_phone: '07700900111', reason: 'large_order', summary: 'office breakfast', preferred_callback_time: null, order_id: null, booking_id: null, customer_consent: true };
+  assert.equal(run(db, 'request_callback', { ...cbArgs, customer_consent: false }).error, 'consent_required');
+  const cb = run(db, 'request_callback', cbArgs);
+  assert.equal(cb.success, true);
+  assert.equal(run(db, 'request_callback', cbArgs).duplicate, true);
+
+  const fb = run(db, 'submit_customer_feedback', { feedback_type: 'allergy_incident', customer_name: null, customer_phone: null, order_id: null, feedback_summary: 'reaction after eating', requested_resolution: null, priority: 'low', callback_requested: false });
+  assert.equal(fb.priority, 'urgent'); assert.equal(fb.escalated, true); assert.match(fb.advice, /999/);
+  assert.ok(events.some(([t]) => t === 'phone.alert'));
+
+  let hung = false;
+  run(db, 'end_call', { call_outcome: 'callback_requested', summary: 'will ring back', order_id: null, booking_id: null, callback_id: cb.callback_id }, { hangup: () => { hung = true; } });
+  assert.equal(hung, true);
+  const call = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('call_1');
+  assert.equal(call.outcome, 'callback_requested'); assert.ok(call.ended_at);
+  assert.ok(db.prepare('SELECT COUNT(*) AS n FROM phone_actions WHERE call_id = ?').get('call_1').n >= 5);
+});
+
+// ---------- The call bridge ----------
+
+const SECRET = 'whsec_' + Buffer.from('test-secret-123').toString('base64');
+function signed(body, id = 'wh_1', ts = Math.floor(Date.now() / 1000)) {
+  const raw = Buffer.from(JSON.stringify(body));
+  const sig = createHmac('sha256', Buffer.from('test-secret-123')).update(`${id}.${ts}.${raw}`).digest('base64');
+  return { raw, headers: { 'webhook-id': id, 'webhook-timestamp': String(ts), 'webhook-signature': `v1,${sig}` } };
+}
+
+test('webhook signatures are checked', () => {
+  const { raw, headers } = signed({ hi: 1 });
+  assert.equal(verifyWebhook(raw, headers, SECRET), true);
+  assert.equal(verifyWebhook(Buffer.from('{"hi":2}'), headers, SECRET), false);
+  assert.equal(verifyWebhook(raw, { ...headers, 'webhook-timestamp': String(Math.floor(Date.now() / 1000) - 3600) }, SECRET), false);
+  assert.equal(verifyWebhook(raw, headers, ''), false);
+  assert.equal(callerFrom([{ name: 'From', value: '"Sue" <sip:+447700900123@sip.twilio.com>;tag=1' }]), '+447700900123');
+});
+
+test('session config carries the greeting, prompts and all 20 functions', () => {
+  const cfg = sessionConfig({ ...getSettings(fresh()), phone_greeting: 'Hello, Scran?' }, { OPENAI_VOICE: 'voice_abc' });
+  assert.match(cfg.instructions, /"Hello, Scran\?"/);
+  assert.equal(cfg.audio.output.voice, 'voice_abc');
+  assert.equal(cfg.delegation.type, 'responses');
+  assert.equal(cfg.delegation.responses.tools.length, 20);
+  assert.equal(cfg.delegation.responses.tools[0].type, 'function');
+  assert.equal(cfg.delegation.responses.model, undefined, 'no backend model unless set');
+});
+
+class FakeWs extends EventEmitter {
+  constructor(url, opts) { super(); this.url = url; this.opts = opts; this.sent = []; this.readyState = 1; FakeWs.last = this; }
+  send(s) { this.sent.push(JSON.parse(s)); }
+  close() { this.readyState = 3; }
+}
+
+test('a call: accepted, a function runs, its output goes back, then the call hangs up', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, hangupDelayMs: 0, log: { error() {} } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_123', sip_headers: [{ name: 'From', value: 'sip:+447700900123@x' }] } });
+  assert.equal(await bridge.handleWebhook(raw, headers), 200);
+  assert.equal(await bridge.handleWebhook(raw, headers), 200, 'a retried delivery is ignored');
+  assert.equal(posts.length, 1);
+  assert.match(posts[0][0], /\/live\/sessions\/live_123\/accept$/);
+  assert.equal(posts[0][1].session.delegation.responses.tools.length, 20);
+  const ws = FakeWs.last;
+  assert.match(ws.url, /^wss:\/\/api\.openai\.com\/v1\/live\/sessions\/live_123\/attach$/);
+  assert.equal(ws.opts.headers.Authorization, 'Bearer sk-test');
+
+  const ev = (event) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', delegation_id: 'd1', event })));
+  ev({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fc_1', name: 'get_scran_slam_information', arguments: JSON.stringify({ challenge_type: 'scran_slam', topic: 'booking_requirements', question: 'book?' }) } });
+  assert.equal(ws.sent.length, 0, 'waits for the response to finish');
+  ev({ type: 'response.done' });
+  assert.equal(ws.sent[0].type, 'response.item.create');
+  assert.equal(ws.sent[0].item.call_id, 'fc_1');
+  assert.match(JSON.parse(ws.sent[0].item.output).answer, /don't need to book/);
+  assert.equal(ws.sent[1].type, 'response.create');
+
+  ev({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fc_2', name: 'end_call', arguments: JSON.stringify({ call_outcome: 'enquiry_resolved', summary: 'slam question', order_id: null, booking_id: null, callback_id: null }) } });
+  ev({ type: 'response.done' });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.match(posts.at(-1)[0], /\/live\/sessions\/live_123\/hangup$/);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed' })));
+  const call = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('live_123');
+  assert.equal(call.caller, '+447700900123'); assert.equal(call.outcome, 'enquiry_resolved');
+});
+
+test('calls are refused when the phone agent is off, and unsigned webhooks get 401', async () => {
+  const db = fresh();
+  const posts = [];
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, log: { error() {} },
+    fetchImpl: async (url, opts) => { posts.push([url, JSON.parse(opts.body)]); return { ok: true, text: async () => '' }; } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_9', sip_headers: [] } }, 'wh_9');
+  assert.equal(await bridge.handleWebhook(raw, { ...headers, 'webhook-signature': 'v1,bad' }), 401);
+  assert.equal(await bridge.handleWebhook(raw, headers), 200);
+  assert.match(posts[0][0], /live_9\/reject$/); assert.equal(posts[0][1].status_code, 486);
+});
+
+test('over HTTP: the webhook route and the function route', async () => {
+  const db = openDb(':memory:'); importMenu(db, seed);
+  const app = createApp(db, undefined, undefined, { phone: { apiKey: 'k', now: () => NOW }, phoneBridge: { env: { OPENAI_WEBHOOK_SECRET: SECRET }, log: { error() {} } } });
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const { raw, headers } = signed({ type: 'something.else' }, 'wh_h');
+    const w = await fetch(`${base}/api/phone/openai/webhook`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: raw });
+    assert.equal(w.status, 200, 'signature checked over the exact bytes, without the phone key');
+    const bad = await fetch(`${base}/api/phone/openai/webhook`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{"type":"x"}' });
+    assert.equal(bad.status, 401);
+    const fn = await fetch(`${base}/api/phone/fn/get_scran_slam_information`, { method: 'POST', headers: { authorization: 'Bearer k', 'content-type': 'application/json', 'x-call-id': 'http_1' },
+      body: JSON.stringify({ challenge_type: 'scran_slam', topic: 'booking_requirements', question: 'book?' }) }).then((r) => r.json());
+    assert.equal(fn.found, true);
+    assert.equal((await fetch(`${base}/api/phone/fn/get_menu`, { method: 'POST' })).status, 401);
+    const admin = await fetch(`${base}/api/phone-admin`).then((r) => r.json());
+    assert.equal(admin.calls[0].call_id, 'http_1');
+    const made = await fetch(`${base}/api/phone-admin/bookings`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ date: '2026-12-10', time: '12:00', party_size: 3, customer_name: 'Walk-in Wendy' }) }).then((r) => r.json());
+    assert.equal(made.source, 'till');
+    const upd = await fetch(`${base}/api/phone-admin/bookings/${made.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'arrived' }) }).then((r) => r.json());
+    assert.equal(upd.status, 'arrived');
+  } finally { server.close(); }
+});
+
+test('settings: topic maps merge, unknown topics and bad special hours are refused, prompts can be long', () => {
+  const db = fresh();
+  updateSettings(db, { cafe_info: { dogs: 'Dogs welcome inside.' } });
+  const s = getSettings(db);
+  assert.equal(s.cafe_info.dogs, 'Dogs welcome inside.');
+  assert.match(s.cafe_info.walk_ins, /very busy/, 'other answers kept');
+  assert.throws(() => updateSettings(db, { cafe_info: { horses: 'no' } }), /Unknown cafe_info topic/);
+  assert.throws(() => updateSettings(db, { special_hours: { xmas: '' } }), /2026-12-25/);
+  assert.throws(() => updateSettings(db, { ai_capabilities: { bookings: 'yes' } }), /Bad value/);
+  updateSettings(db, { phone_backend_prompt: 'x'.repeat(5000) });
+  assert.equal(getSettings(db).phone_backend_prompt.length, 5000);
+});
