@@ -118,7 +118,7 @@ const GOODBYE = /\b(good)?bye( now| then| for now)?\b|\bta[- ]?ra\b|\bsee (you|y
 
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
-  hangupDelayMs = 6000, byeHangupDelayMs = 4000, transferDelayMs = 4000, log = console,
+  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, log = console,
 } = {}) {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
@@ -127,7 +127,7 @@ export function createPhoneBridge(db, {
   db.exec(`CREATE TABLE IF NOT EXISTS phone_line_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, ok INTEGER NOT NULL, step TEXT NOT NULL, detail TEXT)`);
   const note = (ok, step, detail = null) => {
     try {
-      db.prepare('INSERT INTO phone_line_log (at, ok, step, detail) VALUES (?, ?, ?, ?)').run(now().toISOString(), ok ? 1 : 0, step, detail ? String(detail).slice(0, 400) : null);
+      db.prepare('INSERT INTO phone_line_log (at, ok, step, detail) VALUES (?, ?, ?, ?)').run(now().toISOString(), ok ? 1 : 0, step, detail ? String(detail).slice(0, 1500) : null);
       db.prepare('DELETE FROM phone_line_log WHERE id <= (SELECT MAX(id) - 100 FROM phone_line_log)').run();
       broadcast('phone.call', { line: true });
     } catch (e) { log.error('Phone line log', e.message); }
@@ -143,7 +143,7 @@ export function createPhoneBridge(db, {
 
   function attach(sessionId, caller) {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
-    const call = { ws, pending: [], ending: false, n: 0, said: '' };
+    const call = { ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
     calls.set(sessionId, call);
     const send = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ event_id: `till_${sessionId}_${++call.n}`, ...msg }));
     const ctx = {
@@ -160,8 +160,11 @@ export function createPhoneBridge(db, {
     // Which kinds of event OpenAI sent during the call (names only, never what was said), so a silent call shows
     // whether the caller was heard, whether the backend was asked, and whether it answered
     const seenTypes = new Map();
-    const summary = () => [...seenTypes].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ') || 'none';
-    call.summarise = () => { if (!call.summarised) { call.summarised = true; note(true, 'What happened during the call', summary()); } };
+    const summary = () => `${trail.length ? `Backend: ${trail.join(' · ')}. ` : ''}Events: ${[...seenTypes].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ') || 'none'}`;
+    call.summarise = () => { if (!call.summarised) { call.summarised = true; note(true, `What happened during the call from ${caller || 'a withheld number'}`, summary()); } };
+    // Each backend item in order, e.g. "function_call get_store_status → sent", so a stall shows exactly where it stopped
+    const trail = [];
+    const step = (s) => { if (trail.length < 40) trail.push(s); };
     ws.on('message', (data) => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
       const t = msg.type === 'response.event' && msg.event?.type ? `backend:${msg.event.type}` : msg.type;
@@ -175,6 +178,7 @@ export function createPhoneBridge(db, {
         }
       }
       if (msg.type === 'session.input_transcript.delta' && call.byeTimer) { clearTimeout(call.byeTimer); call.byeTimer = null; call.said = ''; }
+      if (msg.type === 'error' || msg.event?.type === 'error') step(`error ${(msg.error || msg.event?.error || {}).code || ''}`.trim());
       if (msg.type === 'error' || /\.failed$/.test(msg.type || '') || msg.event?.type === 'error') {
         const err = msg.error || msg.event?.error || {};
         note(false, msg.type === 'transport.failed' ? 'The call dropped' : 'OpenAI reported a problem during the call', [err.code, err.message].filter(Boolean).join(': ') || JSON.stringify(msg).slice(0, 300));
@@ -192,20 +196,43 @@ export function createPhoneBridge(db, {
       if (/^response\.(completed|done|incomplete|failed)$/.test(ev.type) && ev.response && ['failed', 'incomplete', 'cancelled'].includes(ev.response.status)) {
         note(false, 'The backend model could not answer', JSON.stringify(ev.response.status_details || ev.response.error || ev.response.status).slice(0, 300));
       }
-      if (ev.type === 'response.output_item.done' && ev.item?.type === 'function_call') call.pending.push(ev.item);
+      if (ev.type === 'response.output_item.done') {
+        step(`${ev.item?.type || '?'}${ev.item?.name ? ` ${ev.item.name}` : ''}${ev.item?.status && ev.item.status !== 'completed' ? ` (${ev.item.status})` : ''}`);
+        if (ev.item?.type === 'function_call' && !call.answered.has(ev.item.call_id)) call.pending.push(ev.item);
+      }
+      // Safety net: if a function call's arguments finish but its output_item.done never comes, answer it anyway
+      if (ev.type === 'response.output_item.added' && ev.item?.type === 'function_call') call.started.set(ev.item.id, { ...ev.item });
+      if (ev.type === 'response.function_call_arguments.done') {
+        const it = call.started.get(ev.item_id);
+        if (it) {
+          it.arguments = ev.arguments ?? it.arguments; it.name = ev.name || it.name;
+          setTimeout(() => {
+            if (call.answered.has(it.call_id) || call.pending.some((p) => p.call_id === it.call_id)) return;
+            step(`function_call ${it.name} (answered from its arguments)`);
+            call.pending.push(it); flush();
+          }, argsGraceMs);
+        } else step(`arguments for an unknown call ${ev.item_id || ''}`.trim());
+      }
+      if (/^response\.(created|completed|done|incomplete|failed)$/.test(ev.type)) step(ev.type.replace('response.', 'reply ') + (ev.response?.status && ev.type !== 'response.created' ? ` ${ev.response.status}` : ''));
       // OpenAI forwards the backend's lifecycle as response.completed (not response.done). Only one function call
       // comes per backend reply (parallel_tool_calls is off), so answer it straight away rather than waiting.
-      if (call.pending.length && (ev.type === 'response.output_item.done' || /^response\.(completed|done|incomplete|failed)$/.test(ev.type))) {
-        const items = call.pending.splice(0);
+      if (call.pending.length && (ev.type === 'response.output_item.done' || /^response\.(completed|done|incomplete|failed)$/.test(ev.type))) flush();
+    });
+    function flush() {
+      {
+        const items = call.pending.splice(0).filter((it) => !call.answered.has(it.call_id));
+        if (!items.length) return;
         for (const item of items) {
+          call.answered.add(item.call_id);
           seenTypes.set(`fn:${item.name}`, (seenTypes.get(`fn:${item.name}`) || 0) + 1);
           let args = {}; try { args = JSON.parse(item.arguments || '{}'); } catch { /* bad JSON: the function says what's missing */ }
           const result = runPhoneFunction(db, item.name, args, { ...ctx, now: now() });
           send({ type: 'response.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(result) } });
+          step(`→ till answered ${item.name}${result?.success === false ? ` (${result.error})` : ''}`);
         }
         send({ type: 'response.create' });
       }
-    });
+    }
     ws.on('open', () => note(true, 'Connected to the call; the till is answering its questions'));
     ws.on('close', (code, reason) => {
       if (calls.get(sessionId) !== call) return; // closed normally after session.closed

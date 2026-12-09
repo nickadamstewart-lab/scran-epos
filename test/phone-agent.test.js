@@ -375,7 +375,7 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   ws.emit('close', 1006, Buffer.from(''));
   const all = steps();
   assert.ok(all.some((r) => /lost its connection/.test(r.step)));
-  const sum = all.find((r) => r.step === 'What happened during the call').detail;
+  const sum = all.find((r) => r.step.startsWith('What happened during the call from a withheld number')).detail;
   assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.completed/);
   assert.equal(bridge.calls.size, 0);
 });
@@ -400,4 +400,24 @@ test('the till hangs up a few seconds after the voice says goodbye, unless the c
   assert.equal(posts.filter((u) => /live_b\/hangup$/.test(u)).length, 1);
   const log = db.prepare('SELECT step FROM phone_line_log ORDER BY id').all().map((r) => r.step);
   assert.ok(log.includes('The till hung up after the goodbye'));
+});
+
+test('a function call is answered even if its output_item.done never arrives, and never twice', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
+    argsGraceMs: 5, log: { error() {}, log() {} }, fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_g', sip_headers: [{ name: 'From', value: 'sip:+447700900123@x' }] } }, 'wh_g');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const ev = (event) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', event })));
+  ev({ type: 'response.output_item.added', item: { id: 'fc_item', type: 'function_call', call_id: 'call_m', name: 'get_menu', arguments: '' } });
+  ev({ type: 'response.function_call_arguments.done', item_id: 'fc_item', arguments: '{}' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ws.sent.filter((m) => m.type === 'response.item.create' && m.item.call_id === 'call_m').length, 1);
+  ev({ type: 'response.output_item.done', item: { id: 'fc_item', type: 'function_call', call_id: 'call_m', name: 'get_menu', arguments: '{}' } });
+  assert.equal(ws.sent.filter((m) => m.type === 'response.item.create').length, 1, 'a late done event does not answer it again');
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed', reason: 'remote_hangup' })));
+  const sum = db.prepare("SELECT step, detail FROM phone_line_log WHERE step LIKE 'What happened%'").get();
+  assert.match(sum.step, /from \+447700900123/);
+  assert.match(sum.detail, /get_menu \(answered from its arguments\).*till answered get_menu/);
 });
