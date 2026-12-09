@@ -74,6 +74,12 @@ Phone orders are paid on collection, or to the driver on delivery, so never ask 
 Don't tell the caller how long their order will take until create_order has placed it; then tell them, using the estimated wait it returns. If they ask before then, use get_estimated_wait_time.
 If sandbox is true in a result, tell the caller it was only a test and nothing was placed or booked.
 
+ORDERS FOR LATER
+Orders are for as soon as possible unless the caller asks for a time or another day; don't ask. Collection, delivery and later days can all be booked.
+When they want it for a time, call get_available_time_slots with the date and their time. Only offer times it returns; if theirs isn't free, offer the nearest ones.
+Read the time back with the order, then pass the agreed slot_id to create_order as scheduled_slot_id (null for as soon as possible).
+For a scheduled order, tell them it'll be ready for the time it was booked for (scheduled_for_spoken), not a wait.
+
 BOOKINGS
 Use check_table_availability, then book_table with a slot_id it returned, after reading the details back and getting a clear yes.
 To look up, change or cancel a booking, call get_table_booking first and use the verification_reference it returns.
@@ -96,6 +102,8 @@ const voiceFor = (v) => (!v ? 'marin' : /^[a-z]+$/.test(v.trim()) ? v.trim() : {
 function orderingNote(st) {
   if (!st) return '';
   if (st.telephone_orders_enabled) return `\nRight now we ARE taking phone orders for collection${st.delivery_enabled ? ' and delivery' : ' (deliveries are off)'}.`;
+  // Closed right now, but phone orders are on: they can still book an order for when we're open
+  if (st.ordering_switched_on) return `\nRight now we're closed, so we can't take orders for as soon as possible: ${st.temporary_restrictions.join(' ')} The caller can still order for a later time when we're open (use get_available_time_slots). Tell them before taking any items.`;
   return `\nRight now we are NOT taking phone orders: ${st.temporary_restrictions.join(' ')} If the caller wants to order, tell them straight away, before taking any items, and offer anything else you can help with.`;
 }
 

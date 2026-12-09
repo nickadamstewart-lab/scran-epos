@@ -264,7 +264,9 @@ function sayAmendment(o, a) {
     : `${sayable(c.name)}, ${sayable(changeDetail(c).replace(/[“”"]/g, ''))}`);
   return `${o.customer_name ? sayable(o.customer_name) + "'s order" : 'An order'} has changed. ${parts.join('. ')}.`;
 }
-const since = (o) => Date.parse(o.paid_at || o.created_at);
+// A scheduled order's clock starts when it reached the kitchen (30 minutes before it's due), not when it was taken
+const since = (o) => Date.parse(o.released_at || o.paid_at || o.created_at);
+const clock = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
 
 function ticketsFor(st = state.screen) {
   return [...state.orders.values()]
@@ -350,6 +352,7 @@ function ticketHtml(o) {
       <span class="t-time">⏱ ${e.text}</span>
       <div class="t-meta"><span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span>
         ${o.source === 'just_eat' ? `<span class="je">JUST EAT${o.external_ref ? ' #' + esc(o.external_ref) : ''}</span>` : ''}
+        ${o.scheduled_for ? `<span class="sched">FOR ${esc(clock(o.scheduled_for))}</span>` : ''}
         ${o.payment_method === 'unpaid' ? '<span class="unpaid">NOT PAID</span>' : ''}
         ${person(o.taken_by) ? `<span class="taker" style="--c:${esc(person(o.taken_by).colour)}">Taken by ${esc(person(o.taken_by).name)}</span>` : ''}
 </div>
@@ -650,7 +653,8 @@ function orderSpeech(order, lines) {
     ...(l.notes ? [sayable(l.notes)] : [])].join(', ') + '.');
   const who = order.customer_name ? ` for ${sayable(order.customer_name)}` : '';
   const via = order.source === 'just_eat' ? 'Just Eat ' : '';
-  return `New ${via}${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order${who}. ${items.join(' ')}`;
+  const when = order.scheduled_for ? ` It's wanted for ${clock(order.scheduled_for)}.` : '';
+  return `New ${order.scheduled_for ? 'scheduled ' : ''}${via}${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order${who}.${when} ${items.join(' ')}`;
 }
 let voice;
 function pickVoice() {

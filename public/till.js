@@ -110,7 +110,7 @@ let popularTimer;
 const refreshPopular = () => { clearTimeout(popularTimer); popularTimer = setTimeout(loadPopular, 1500); };
 
 async function loadOrders() {
-  state.orders = await api('api/orders');
+  state.orders = await api('api/orders?upcoming=1'); // today's, plus any scheduled for later days
   renderOrders();
 }
 
@@ -1053,6 +1053,93 @@ function confirmClear() { // tap twice within 2s to clear, avoids a blocking bro
   return false;
 }
 
+// ---------- Scheduled orders ----------
+// Tap "Schedule for later" when taking payment and pick the customer's time. The order shows in Orders straight away
+// and goes to the kitchen and front-of-house screens 30 minutes before it's due (setting scheduled_lead_minutes).
+const leadMins = () => state.phone?.scheduled_lead_minutes ?? 30;
+const daysAhead = () => state.phone?.scheduled_days_ahead ?? 7;
+const londonDayOf = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+const londonClock = (d) => d.toLocaleTimeString('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+// The moment it's HH:MM on a date in the UK, whatever time zone this till's browser is set to
+function londonIso(date, hhmm) {
+  const guess = Date.parse(`${date}T${hhmm}:00Z`);
+  for (const off of [0, 60]) { const d = new Date(guess - off * 60000); if (londonDayOf(d) === date && londonClock(d) === hhmm) return d.toISOString(); }
+  return new Date(guess - 3600000).toISOString();
+}
+const addDay = (date, n) => new Date(Date.parse(`${date}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+function dayLabel(date) {
+  const today = londonDayOf(new Date());
+  if (date === today) return 'Today';
+  if (date === addDay(today, 1)) return 'Tomorrow';
+  return new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+}
+// "13:00", "tomorrow 09:30" or "Fri 11 Dec 12:00"
+function dueText(iso) {
+  const d = new Date(iso), day = londonDayOf(d);
+  return day === londonDayOf(new Date()) ? londonClock(d) : `${dayLabel(day).replace('Tomorrow', 'tomorrow')} ${londonClock(d)}`;
+}
+function fillWhen(daySel, timeInp, iso) {
+  const today = londonDayOf(new Date());
+  const d = new Date(iso);
+  daySel.innerHTML = Array.from({ length: daysAhead() + 1 }, (_, i) => addDay(today, i))
+    .map((v) => `<option value="${v}" ${v === londonDayOf(d) ? 'selected' : ''}>${dayLabel(v)}</option>`).join('');
+  timeInp.value = londonClock(d);
+}
+const pickedIso = (daySel, timeInp) => (daySel.value && /^\d{2}:\d{2}$/.test(timeInp.value) ? londonIso(daySel.value, timeInp.value) : null);
+function whenNote(iso) {
+  if (!iso) return 'Pick a time';
+  if (Date.parse(iso) < Date.now() - 60000) return 'That time has gone';
+  const kitchen = new Date(Date.parse(iso) - leadMins() * 60000);
+  return kitchen <= new Date() ? 'Goes to the kitchen straight away' : `Goes to the kitchen ${dueText(kitchen.toISOString())}`;
+}
+const when = { later: false };
+function resetWhen() {
+  when.later = false;
+  // Start an hour from now, on the quarter hour
+  const t = new Date(Math.ceil((Date.now() + 3600000) / 900000) * 900000);
+  fillWhen($('#whenDay'), $('#whenTime'), t.toISOString());
+}
+const whenIso = () => pickedIso($('#whenDay'), $('#whenTime'));
+const whenNeedsTime = () => when.later && (!whenIso() || Date.parse(whenIso()) < Date.now() - 60000);
+function renderWhen() {
+  document.querySelectorAll('#whenSeg [data-when]').forEach((b) => b.classList.toggle('on', (b.dataset.when === 'later') === when.later));
+  $('#whenPick').hidden = !when.later;
+  $('#whenNote').textContent = when.later ? whenNote(whenIso()) : '';
+  // Paying when they collect is only offered for orders booked for later
+  $('#payLater').hidden = !when.later;
+  if (!when.later && payMethod === 'unpaid') payMethod = null;
+}
+$('#whenSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-when]'); if (!b) return;
+  when.later = b.dataset.when === 'later'; renderPay();
+});
+['#whenDay', '#whenTime'].forEach((id) => { $(id).addEventListener('change', renderPay); $(id).addEventListener('input', renderPay); });
+
+// Change when a scheduled order is wanted
+let reschedOrder = null;
+function openResched(o) {
+  if (!o) return;
+  reschedOrder = o;
+  $('#schedTitle').textContent = `Change time · #${o.number}${o.customer_name ? ' ' + o.customer_name : ''}`;
+  fillWhen($('#schedDay'), $('#schedTime'), o.scheduled_for);
+  $('#schedError').hidden = true; renderResched();
+  $('#schedDialog').showModal();
+}
+function renderResched() {
+  const iso = pickedIso($('#schedDay'), $('#schedTime'));
+  $('#schedNote').textContent = whenNote(iso);
+  $('#schedSave').disabled = !iso || Date.parse(iso) < Date.now() - 60000;
+}
+['#schedDay', '#schedTime'].forEach((id) => { $(id).addEventListener('change', renderResched); $(id).addEventListener('input', renderResched); });
+$('#schedCancel').onclick = () => $('#schedDialog').close();
+$('#schedSave').onclick = async () => {
+  $('#schedSave').disabled = true;
+  try {
+    await api(`api/orders/${reschedOrder.id}/schedule`, { method: 'PUT', body: JSON.stringify({ scheduled_for: pickedIso($('#schedDay'), $('#schedTime')) }) });
+    $('#schedDialog').close();
+  } catch (err) { $('#schedError').textContent = err.message; $('#schedError').hidden = false; $('#schedSave').disabled = false; }
+};
+
 // ---------- Payment ----------
 let payMethod = null;
 let compReason = null;
@@ -1084,6 +1171,7 @@ $('#payBtn').onclick = () => {
   // Every order records who took it: ask first if nobody is set on this till
   if (state.staff.length && !staffById(state.takenBy)) { whoThenPay = true; renderWho(); $('#whoDialog').showModal(); return; }
   payMethod = null;
+  resetWhen();
   $('#custName').value = '';
   $('#custPhone').value = ''; $('#custAddress').value = '';
   $('#deliveryFields').hidden = state.orderType !== 'delivery';
@@ -1105,6 +1193,7 @@ function cashGivenPence() {
 }
 function renderPay() {
   if (state.member) renderMember();
+  renderWhen();
   displayBasket();
   document.querySelectorAll('[data-pay]').forEach((b) => b.classList.toggle('on', b.dataset.pay === payMethod));
   $('#cashPanel').hidden = payMethod !== 'cash';
@@ -1122,13 +1211,14 @@ function renderPay() {
   // Every order needs a name: it's the last thing asked before confirming
   const needsName = !$('#custName').value.trim();
   const needsAddress = state.orderType === 'delivery' && (!$('#custPhone').value.trim() || !$('#custAddress').value.trim());
-  $('#payConfirm').disabled = !payMethod || needsName || needsAddress || (payMethod === 'cash' && (given == null || given < total)) || (payMethod === 'comp' && !compWhy);
+  const needsTime = whenNeedsTime();
+  $('#payConfirm').disabled = !payMethod || needsName || needsAddress || needsTime || (payMethod === 'cash' && (given == null || given < total)) || (payMethod === 'comp' && !compWhy);
   const cashShort = payMethod === 'cash' && (given == null || given < total);
-  $('#payConfirm').textContent = !payMethod ? 'Choose how they pay' : needsAddress ? 'Phone and address needed'
+  $('#payConfirm').textContent = !payMethod ? 'Choose how they pay' : needsTime ? 'Pick a time that hasn’t gone' : needsAddress ? 'Phone and address needed'
     : payMethod === 'comp' && !compWhy ? 'Reason needed' : cashShort ? 'Enter cash given' : needsName ? 'Customer name needed'
     : payMethod === 'comp' ? 'Comp order'
     : payMethod === 'split' ? 'Start split bill'
-    : (payMethod === 'card' && state.cardMode !== 'manual' ? (['terminal', 'sumup'].includes(state.cardMode) ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
+    : (payMethod === 'card' && state.cardMode !== 'manual' ? (['terminal', 'sumup'].includes(state.cardMode) ? 'Send to card reader' : 'Take card payment') : when.later ? 'Schedule order' : 'Confirm order');
   $('#payTotal').textContent = payMethod === 'comp' ? gbp(0) : gbp(total);
 }
 ['#custName', '#custPhone', '#custAddress'].forEach((id) => $(id).addEventListener('input', renderPay));
@@ -1159,6 +1249,7 @@ $('#payConfirm').onclick = async () => {
         customer_phone: state.orderType === 'delivery' ? $('#custPhone').value : undefined,
         delivery_address: state.orderType === 'delivery' ? $('#custAddress').value : undefined,
         payment_method: payMethod,
+        scheduled_for: when.later ? whenIso() : undefined,
         cash_tendered_pence: payMethod === 'cash' ? cashGivenPence() : undefined,
         discount: payMethod !== 'comp' && state.discount ? { kind: state.discount.kind, value: state.discount.value, reason: state.discount.reason } : undefined,
         comp_reason: payMethod === 'comp' ? ($('#compOther').value.trim() || compReason) : undefined,
@@ -1190,7 +1281,7 @@ function showDone(order) {
   const by = staffById(order.taken_by);
   const l = order.loyalty;
   const loyal = !l ? '' : ` · ${order.loyalty_reward_pence ? `${gbp(order.loyalty_reward_pence)} loyalty reward used · ` : ''}${l.earned ? `+${l.earned} sausage${l.earned > 1 ? 's' : ''}, ` : ''}${l.name.split(' ')[0]} has ${l.sausages} of ${state.loyalty.sausages_for_reward}`;
-  $('#doneDetail').textContent = `${by ? 'Taken by ' + by.name + ' · ' : ''}${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''} · ${gbp(order.total_pence)} ${order.payment_method}${change}${loyal}`;
+  $('#doneDetail').textContent = `${by ? 'Taken by ' + by.name + ' · ' : ''}${order.customer_name ? order.customer_name + ' · ' : ''}${TYPE_LABEL[order.order_type]}${order.table_ref ? ' · Table ' + order.table_ref : ''}${order.scheduled_for ? ' · for ' + dueText(order.scheduled_for) : ''} · ${gbp(order.total_pence)} ${order.payment_method === 'unpaid' ? 'pay later' : order.payment_method}${change}${loyal}`;
   $('#doneCustomer').hidden = true;
   $('#doneDialog').showModal();
   showCustomer(order).catch(() => {});
@@ -1364,13 +1455,14 @@ $('#cardDialog').addEventListener('cancel', (e) => e.preventDefault()); // Esc m
 
 // ---------- Today's orders ----------
 const OPEN = ['new', 'preparing', 'ready'];
-const SHOWN_OPEN = ['pending_payment', ...OPEN]; // unpaid split bills stay on the list until paid
+// unpaid split bills stay on the list until paid; scheduled orders show from the moment they're taken
+const SHOWN_OPEN = ['pending_payment', 'scheduled', ...OPEN];
 // The kitchen screen moves orders through preparing and ready; the till only hands them over
 const NEXT = { ready: 'collected' };
 const NEXT_LABEL = { ready: 'Handed over' };
-const STATUS_LABEL = { pending_payment: 'To pay', new: 'In kitchen', preparing: 'Being made', ready: 'Ready', collected: 'Collected', cancelled: 'Voided' };
+const STATUS_LABEL = { pending_payment: 'To pay', scheduled: 'Scheduled', new: 'In kitchen', preparing: 'Being made', ready: 'Ready', collected: 'Collected', cancelled: 'Voided' };
 const todayLondon = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
-const FILTERS = { open: SHOWN_OPEN, done: ['collected'], void: ['cancelled'] };
+const FILTERS = { open: SHOWN_OPEN, scheduled: ['scheduled'], done: ['collected'], void: ['cancelled'] };
 const cardName = (brand, last4) => `${BRAND[brand] || (brand ? esc(brand) : 'Card')}${last4 ? ' •••• ' + esc(last4) : ''}`;
 const hhmm = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
 // Today comes live over the websocket; other days are fetched when picked
@@ -1407,11 +1499,14 @@ function renderTransactions() {
 function renderOrders() {
   $('#openCount').textContent = state.orders.filter((o) => OPEN.includes(o.status)).length;
   $('#liveCount').textContent = isToday() ? `(${state.orders.filter((o) => SHOWN_OPEN.includes(o.status)).length})` : '';
+  const sched = state.orders.filter((o) => o.status === 'scheduled').length;
+  $('#schedCount').textContent = isToday() && sched ? `(${sched})` : '';
   if (state.orderFilter === 'tx') return renderTransactions();
   $('#ordersNote').hidden = isToday();
   $('#ordersNote').textContent = isToday() ? '' : `Showing ${new Date(state.ordersDay + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}`;
   const q = $('#ordersQ').value.trim();
   const list = dayOrders().filter((o) => (FILTERS[state.orderFilter] || null) === null || FILTERS[state.orderFilter].includes(o.status)).filter((o) => matches(o, q));
+  if (state.orderFilter === 'scheduled') list.sort((a, b) => a.scheduled_for.localeCompare(b.scheduled_for)); // soonest first
   const from = state.orders.find((o) => o.id === state.linkFrom);
   const banner = from ? `<li class="link-banner"><span>Tap "Link here" on the order to join #${from.number} with</span><button data-linkcancel>Cancel</button></li>` : '';
   $('#orderList').innerHTML = banner + (list.length ? list.map((o) => `
@@ -1419,10 +1514,12 @@ function renderOrders() {
       <div class="num">${o.number}</div>
       <div>
         <span class="status ${o.status}">${STATUS_LABEL[o.status] || o.status}</span>
+        ${o.scheduled_for ? `<span class="due">For ${esc(dueText(o.scheduled_for))}</span>` : ''}
         ${staffById(o.taken_by) ? `<span class="staff-chip" style="--c:${esc(staffById(o.taken_by).colour || '')}">${esc(staffById(o.taken_by).name)}</span>` : ''}
         ${o.table_ref ? `<span class="grp">Table ${esc(o.table_ref)}</span>` : ''}
         ${o.group_id != null ? `<span class="grp">Linked: ${state.orders.filter((x) => x.group_id === o.group_id && x.id !== o.id).map((x) => '#' + x.number).join(' ')}</span>` : ''}
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
+        ${o.status === 'scheduled' ? `<div class="meta sched-note">Goes to the kitchen ${esc(dueText(new Date(Date.parse(o.scheduled_for) - leadMins() * 60000).toISOString()))}</div>` : ''}
         ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(o.customer_phone)}</div>` : ''}
         ${o.discount_pence ? `<div class="meta">${o.discount_kind === 'comp' ? 'Comped' : 'Discount −' + gbp(o.discount_pence)} · ${esc(o.discount_reason || '')}</div>` : ''}
         ${o.loyalty_reward_pence ? `<div class="meta">Loyalty reward −${gbp(o.loyalty_reward_pence)}</div>` : ''}
@@ -1436,6 +1533,8 @@ function renderOrders() {
       </div>
       <div class="acts">
         ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}
+        ${o.status === 'scheduled' ? `<button data-release="${o.id}">Send to kitchen now</button>` : ''}
+        ${o.scheduled_for && ['scheduled', 'pending_payment', 'new'].includes(o.status) ? `<button data-resched="${o.id}">Change time</button>` : ''}
         ${o.remaining_pence > 0 && o.status !== 'cancelled' ? `<button data-pay-order="${o.id}">Take ${o.status === 'pending_payment' ? 'payment' : gbp(o.remaining_pence)}</button>` : ''}
         ${AMENDABLE.includes(o.status) && isToday() ? `<button data-amend-order="${o.id}">Amend</button>` : ''}
         ${o.status === 'pending_payment' && !o.paid_pence ? `<button data-comp-order="${o.id}">Comp</button>` : ''}
@@ -1462,6 +1561,14 @@ $('#orderFilter').addEventListener('click', (e) => {
   loadOrdersView();
 });
 $('#orderList').addEventListener('click', async (e) => {
+  const rl = e.target.closest('[data-release]');
+  if (rl) {
+    rl.disabled = true;
+    try { await api(`api/orders/${rl.dataset.release}/release`, { method: 'POST' }); } catch (err) { toast(err.message); rl.disabled = false; }
+    return;
+  }
+  const rs = e.target.closest('[data-resched]');
+  if (rs) { openResched(dayOrders().find((x) => x.id === Number(rs.dataset.resched))); return; }
   const rc = e.target.closest('[data-receipt]');
   if (rc) { openReceipt(rc.dataset.receipt); return; }
   const am = e.target.closest('[data-amend-order]');
@@ -1565,7 +1672,7 @@ $('#customAdd').onclick = async () => {
 // ---------- Amend an order in the kitchen ----------
 // Loads the order into the basket; staff change it with the normal menu and basket, then Save changes.
 // The kitchen screen shows what changed. If the bill goes up we take the extra; if down, offer a refund.
-const AMENDABLE = ['new', 'preparing', 'ready'];
+const AMENDABLE = ['scheduled', 'new', 'preparing', 'ready'];
 const lineSig = (modIds, qty, notes) => `${[...modIds].sort((a, b) => a - b).join(',')}|${qty}|${notes || ''}`;
 function startAmend(order, btn) {
   if (state.basket.length && !state.amend) { if (btn) btn.textContent = 'Clear the basket first'; return; }

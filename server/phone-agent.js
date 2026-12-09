@@ -6,7 +6,7 @@
 // Every call is logged against its call id (function name and outcome only, not what the caller said).
 // phone_sandbox: nothing real is created (orders and bookings come back marked sandbox: true).
 import { randomBytes } from 'node:crypto';
-import { getSettings, londonDay, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, OrderError } from './db.js';
+import { getSettings, londonDay, londonTime, londonHHMM, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, OrderError } from './db.js';
 import { storeStatus, openNow, londonClock, recentPrepMinutes, checkDelivery } from './phone.js';
 
 // ---------- Storage ----------
@@ -226,19 +226,76 @@ function estimatedWait(db, a, ctx) {
   };
 }
 
-function timeSlots(db, a) {
+// ---------- Orders for a later time ----------
+// Slots every 15 minutes while we're open (the whole day while ignore_opening_hours is on for testing), from
+// SLOT_MIN_AHEAD minutes or the current wait (whichever is longer), and not before the kitchen has been open for
+// scheduled_lead_minutes (it starts on them that long before), up to the last slot before closing.
+const SLOT_STEP = 15;
+const SLOT_MIN_AHEAD = 30;
+const sayDay = (date, ctx) => (date === londonDay(ctx.now) ? 'today' : date === addDays(londonDay(ctx.now), 1) ? 'tomorrow'
+  : new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }));
+const sayTime = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return `${h % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''}${h < 12 ? 'am' : 'pm'}`; };
+
+/** The times an order can be booked for on a date: { times: ['12:00', ...], reason } */
+function slotTimes(db, type, date, ctx) {
+  const s = getSettings(db);
+  const today = londonDay(ctx.now);
+  if (!isDate(date)) return { times: [], reason: 'Give the date as YYYY-MM-DD.' };
+  if (date < today) return { times: [], reason: 'That date has gone.' };
+  if (daysBetween(today, date) > s.scheduled_days_ahead) return { times: [], reason: `We only take orders up to ${s.scheduled_days_ahead} days ahead.` };
+  if (type === 'delivery' && !s.deliveries_enabled) return { times: [], reason: 'Deliveries are switched off. Offer collection.' };
+  const span = s.ignore_opening_hours ? null : hoursOn(s, date);
+  if (span === 'closed') return { times: [], reason: `We're closed ${sayDay(date, ctx)}.` };
+  const [from, to] = span ? span.split('-').map(toMin) : [0, 24 * 60];
+  // Not before the kitchen could have it ready anyway
+  const wait = waitFor(db, type, 0, ctx.now);
+  const ahead = Math.max(SLOT_MIN_AHEAD, wait.available ? wait.max : SLOT_MIN_AHEAD);
+  const earliest = date === today ? toMin(londonHHMM(new Date(ctx.now.getTime() + ahead * 60000))) + (londonDay(new Date(ctx.now.getTime() + ahead * 60000)) === today ? 0 : 24 * 60) : 0;
+  const times = [];
+  for (let m = Math.ceil(Math.max(from + s.scheduled_lead_minutes, earliest) / SLOT_STEP) * SLOT_STEP; m <= to - SLOT_STEP && m < 24 * 60; m += SLOT_STEP) times.push(toHHMM(m));
+  return { times, reason: times.length ? null : date === today ? 'There are no times left today. Offer as soon as possible or another day.' : `There are no times ${sayDay(date, ctx)}.`, earliest_minutes: date === today ? ahead : null };
+}
+
+const orderSlotId = (type, date, hhmm) => `slot_${type}_${date}_${hhmm.replace(':', '')}`;
+function parseOrderSlot(id) {
+  const m = /^slot_(collection|delivery)_(\d{4}-\d{2}-\d{2})_(\d{2})(\d{2})$/.exec(String(id ?? ''));
+  return m ? { type: m[1], date: m[2], time: `${m[3]}:${m[4]}` } : null;
+}
+const slotOut = (type, date, t, ctx) => ({ slot_id: orderSlotId(type, date, t), date, time: t, spoken: `${sayDay(date, ctx)} at ${sayTime(t)}` });
+
+function timeSlots(db, a, ctx) {
+  const type = a.order_type === 'delivery' ? 'delivery' : 'collection';
+  const date = String(a.requested_date ?? '').trim() || londonDay(ctx.now);
+  const want = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(a.requested_time ?? '')) ? a.requested_time : null;
+  const { times, reason } = slotTimes(db, type, date, ctx);
+  // Their exact time if it's open (any minute, not just the quarter hours), else the nearest times either side
+  const exact = want && times.length && want >= times[0] && want <= times.at(-1) ? want : null;
+  const near = want ? [...times].sort((x, y) => Math.abs(toMin(x) - toMin(want)) - Math.abs(toMin(y) - toMin(want))).slice(0, 4).sort() : times.slice(0, 12);
   return {
-    scheduled_orders_enabled: false, service_available: false, order_type: a.order_type || 'collection',
-    requested_date: a.requested_date ?? null, requested_time: a.requested_time ?? null, requested_time_available: false,
-    timezone: 'Europe/London', available_slots: [],
-    reason: 'We only take orders for as soon as possible at the minute, not for a later time or another day.',
+    scheduled_orders_enabled: true, service_available: times.length > 0, order_type: type,
+    requested_date: date, requested_time: want, requested_time_available: !!exact,
+    requested_slot: exact ? slotOut(type, date, exact, ctx) : null,
+    timezone: 'Europe/London',
+    available_slots: (exact ? [] : near).map((t) => slotOut(type, date, t, ctx)),
+    first_time: times[0] ?? null, last_time: times.at(-1) ?? null,
+    reason: exact ? null : want && times.length ? `${sayTime(want)} isn't available ${sayDay(date, ctx)}. Offer the nearest times in available_slots.` : reason,
+    note: 'Put the slot_id of the time the caller agrees in create_order as scheduled_slot_id.',
   };
+}
+
+/** Check a slot from get_available_time_slots is still open. Returns the ISO time it's for. */
+function checkSlot(db, id, type, ctx) {
+  const slot = parseOrderSlot(id);
+  if (!slot) throw new PhoneError('slot_invalid', 'That time slot is not valid. Call get_available_time_slots again.');
+  if (slot.type !== type) throw new PhoneError('slot_mismatch', `That slot was for ${slot.type}. Call get_available_time_slots again for ${type}.`);
+  const { times } = slotTimes(db, type, slot.date, ctx);
+  if (!times.length || slot.time < times[0] || slot.time > times.at(-1)) throw new PhoneError('slot_unavailable', 'That time is no longer available. Call get_available_time_slots again and offer another time.');
+  return { at: londonTime(slot.date, slot.time).toISOString(), spoken: slotOut(type, slot.date, slot.time, ctx).spoken, time: slot.time };
 }
 
 function createOrderFn(db, a, ctx) {
   const s = getSettings(db);
   if (a.customer_confirmed !== true) throw new PhoneError('not_confirmed', 'Read the order back and get a clear yes before placing it.');
-  if (a.scheduled_slot_id) throw new PhoneError('scheduled_orders_unavailable', 'Orders for later times are not available. Offer as soon as possible.');
   const basket = basketFrom(db, a.basket_reference);
   if (!basket) throw new PhoneError('basket_not_found', 'That basket reference is not valid. Call calculate_order again.');
   const key = `${ctx.callId || 'nocall'}:${basket.ref}`;
@@ -248,8 +305,10 @@ function createOrderFn(db, a, ctx) {
   const type = a.order_type === 'delivery' ? 'delivery' : 'collection';
   if (type !== basket.order_type) throw new PhoneError('basket_mismatch', `The basket was priced for ${basket.order_type}. Call calculate_order again.`);
   const st = storeStatus(db, ctx.now);
-  if (!st.telephone_orders_enabled) throw new PhoneError('ordering_unavailable', `We're not taking phone orders right now. ${st.temporary_restrictions.join(' ')}`.trim());
-  if (type === 'delivery' && !st.delivery_enabled) throw new PhoneError('delivery_unavailable', 'Deliveries are switched off. Offer collection.');
+  // A later time can be booked while we're closed now; it was checked against that day's hours instead
+  const slot = a.scheduled_slot_id ? checkSlot(db, a.scheduled_slot_id, type, ctx) : null;
+  if (!slot && !st.telephone_orders_enabled) throw new PhoneError('ordering_unavailable', `We're not taking phone orders right now. ${st.temporary_restrictions.join(' ')}`.trim());
+  if (type === 'delivery' && !st.delivery_enabled && !slot) throw new PhoneError('delivery_unavailable', 'Deliveries are switched off. Offer collection.');
   const name = clip(a.customer_name, 60);
   if (!name) throw new PhoneError('name_required', "Ask for the customer's name for the order.");
   const phone = clip(a.customer_phone, 30) || clip(ctx.callerPhone, 30);
@@ -271,19 +330,21 @@ function createOrderFn(db, a, ctx) {
     address = [addr.address_line_1, addr.address_line_2, addr.town, addr.postcode].map((x) => clip(x, 80)).filter(Boolean).join(', ');
     if (addr.delivery_instructions) address += ` (${clip(addr.delivery_instructions, 120)})`;
   }
-  const wait = waitFor(db, type, b.itemCount, ctx.now);
+  const wait = slot ? null : waitFor(db, type, b.itemCount, ctx.now);
   const method = clip(a.payment_method, 40) || 'on collection';
-  const notes = [`PHONE ORDER, not paid yet (${method.replace(/_/g, ' ')})${wait.available ? `, told ${wait.min}-${wait.max} min` : ''}`,
+  const told = slot ? `, for ${slot.spoken}` : wait.available ? `, told ${wait.min}-${wait.max} min` : '';
+  const notes = [`PHONE ORDER, not paid yet (${method.replace(/_/g, ' ')})${told}`,
     b.charge ? `Plus delivery charge ${pounds(b.charge)}, total to take ${pounds(total)}` : '', clip(a.order_notes, 300)].filter(Boolean).join('. ');
 
   if (s.phone_sandbox) {
     return { success: true, sandbox: true, order_id: null, order_number: null, order_source: 'ai_telephone', order_type: type, customer_name: name,
       order_status: 'simulated', total_pence: total, payment_method: method, payment_status: 'unpaid',
-      estimated_wait_min_minutes: wait.min ?? null, estimated_wait_max_minutes: wait.max ?? null, estimated_ready_at: wait.ready_at ?? null,
+      scheduled_for: slot?.at ?? null, scheduled_for_spoken: slot?.spoken ?? null,
+      estimated_wait_min_minutes: wait?.min ?? null, estimated_wait_max_minutes: wait?.max ?? null, estimated_ready_at: slot?.at ?? wait?.ready_at ?? null,
       kitchen_order_created: false, duplicate_order: false, errors: [], warnings: [{ code: 'sandbox', message: 'Test mode: no real order was placed. Tell the caller this was a test.' }] };
   }
   const order = createOrder(db, { order_type: type, customer_name: name, customer_phone: phone, delivery_address: address,
-    payment_method: 'unpaid', taken_by: 'phone', notes, lines: b.lines }, ctx.now);
+    payment_method: 'unpaid', taken_by: 'phone', notes, lines: b.lines, scheduled_for: slot?.at ?? null }, ctx.now);
   db.prepare("UPDATE orders SET source = 'ai_telephone' WHERE id = ?").run(order.id);
   db.prepare('INSERT INTO phone_order_keys (key, order_id, created_at) VALUES (?, ?, ?)').run(key, order.id, ctx.now.toISOString());
   if (ctx.callId) db.prepare('UPDATE phone_calls SET order_id = ? WHERE call_id = ?').run(order.id, ctx.callId);
@@ -292,13 +353,16 @@ function createOrderFn(db, a, ctx) {
 }
 
 function orderResult(db, o, ctx, wait = null, method = null) {
-  const w = wait || waitFor(db, o.order_type, o.lines.reduce((t, l) => t + l.quantity, 0), ctx.now);
+  // A scheduled order is ready for its time: no wait to quote
+  const w = o.scheduled_for ? { available: false } : wait || waitFor(db, o.order_type, o.lines.reduce((t, l) => t + l.quantity, 0), ctx.now);
+  const at = o.scheduled_for ? new Date(o.scheduled_for) : null;
   return {
     success: true, sandbox: false, order_id: `ord_${o.id}`, order_number: String(o.number), order_source: 'ai_telephone', order_type: o.order_type,
     customer_name: o.customer_name, order_status: 'accepted', total_pence: o.total_pence, payment_method: method || 'on_collection',
     payment_status: o.remaining_pence > 0 ? 'unpaid' : 'paid',
+    scheduled_for: o.scheduled_for || null, scheduled_for_spoken: at ? `${sayDay(londonDay(at), ctx)} at ${sayTime(londonHHMM(at))}` : null,
     estimated_wait_min_minutes: w.available ? w.min : null, estimated_wait_max_minutes: w.available ? w.max : null,
-    estimated_ready_at: w.available ? w.ready_at : null, kitchen_order_created: true, errors: [], warnings: [],
+    estimated_ready_at: at ? o.scheduled_for : w.available ? w.ready_at : null, kitchen_order_created: true, errors: [], warnings: [],
   };
 }
 
@@ -308,15 +372,16 @@ function orderStatus(db, a, ctx) {
   const day = londonDay(ctx.now);
   const phone = a.customer_phone || ctx.callerPhone;
   let rows;
-  if (a.order_number) rows = db.prepare('SELECT id, customer_name, customer_phone FROM orders WHERE business_day = ? AND number = ?').all(day, Number(String(a.order_number).replace(/\D/g, '')));
-  else rows = db.prepare("SELECT id, customer_name, customer_phone FROM orders WHERE business_day = ? AND customer_phone IS NOT NULL AND status != 'cancelled' ORDER BY id DESC").all(day)
+  // Today's orders, and any booked for a later day
+  if (a.order_number) rows = db.prepare('SELECT id, customer_name, customer_phone FROM orders WHERE business_day >= ? AND number = ?').all(day, Number(String(a.order_number).replace(/\D/g, '')));
+  else rows = db.prepare("SELECT id, customer_name, customer_phone FROM orders WHERE business_day >= ? AND customer_phone IS NOT NULL AND status != 'cancelled' ORDER BY id DESC").all(day)
     .filter((r) => samePhone(r.customer_phone, phone));
   // Need the name to match and, if the order has a phone number, the phone too. Same answer for "not found" and "doesn't match".
   rows = rows.filter((r) => sameName(r.customer_name, a.customer_name) && (!r.customer_phone || samePhone(r.customer_phone, phone)));
   if (!rows.length) return { found: false, verified: false, reason: "No order today matches those details. Offer to put them through to staff." };
   if (rows.length > 1) return { found: true, verified: false, reason: 'More than one order matches. Ask for the order number.' };
   const o = getOrder(db, rows[0].id);
-  const started = Date.parse(o.created_at);
+  const started = Date.parse(o.released_at || o.created_at); // a scheduled order's clock starts when it reached the kitchen
   const elapsed = Math.max(0, Math.round((ctx.now.getTime() - started) / 60000));
   const active = o.status === 'new' || o.status === 'preparing' || o.status === 'pending_payment';
   const w = active ? waitFor(db, o.order_type, 0, ctx.now) : null;
@@ -331,7 +396,10 @@ function orderStatus(db, a, ctx) {
     delayed: active && w?.st.kitchen_delay_minutes > 0, delay_reason: active && w?.st.kitchen_delay_minutes > 0 ? 'The kitchen is busy.' : null,
     ready_for_collection: o.status === 'ready' && o.order_type !== 'delivery',
     out_for_delivery: o.status === 'ready' && o.order_type === 'delivery', // the till has no separate "out for delivery" step yet
-    completed: o.status === 'collected', cancelled: o.status === 'cancelled', reason: null,
+    completed: o.status === 'collected', cancelled: o.status === 'cancelled',
+    scheduled_for: o.scheduled_for || null,
+    scheduled_for_spoken: o.scheduled_for ? `${sayDay(londonDay(new Date(o.scheduled_for)), ctx)} at ${sayTime(londonHHMM(new Date(o.scheduled_for)))}` : null,
+    reason: o.status === 'scheduled' ? 'Booked for a later time: the kitchen starts it 30 minutes before. Tell them the time it is booked for.' : null,
   };
 }
 
