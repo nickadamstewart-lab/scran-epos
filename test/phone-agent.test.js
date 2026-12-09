@@ -43,7 +43,9 @@ test('menu uses string ids and shows choices', () => {
   const m = run(fresh(), 'get_menu', {});
   const b = m.categories.flatMap((c) => c.products).find((p) => p.name === 'Bacon Sandwich');
   assert.equal(typeof b.product_id, 'string');
-  assert.equal(b.modifier_groups[0].required, true);
+  assert.equal(m.choice_groups[b.choice_group_ids[0]].required, true, 'bread is a required choice');
+  assert.ok(m.choice_groups[b.choice_group_ids[0]].modifiers.length > 1);
+  assert.ok(JSON.stringify(m).length < 30000, 'kept short so the backend model reads it quickly');
   assert.equal(b.price_pence, 395);
 });
 
