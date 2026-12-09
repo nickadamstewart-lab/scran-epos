@@ -145,16 +145,22 @@ export function createPhoneBridge(db, {
     };
     ws.on('message', (data) => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
-      if (msg.type === 'error' || msg.type === 'transport.failed' || msg.event?.type === 'error') {
+      if (msg.type === 'error' || /\.failed$/.test(msg.type || '') || msg.event?.type === 'error') {
         const err = msg.error || msg.event?.error || {};
         note(false, msg.type === 'transport.failed' ? 'The call dropped' : 'OpenAI reported a problem during the call', [err.code, err.message].filter(Boolean).join(': ') || JSON.stringify(msg).slice(0, 300));
       }
       if (msg.type === 'session.closed') {
+        const why = msg.reason || msg.session?.status_details || msg.status_details || msg.details;
+        note(true, call.ending ? 'The call ended after the goodbye' : 'The call ended', why ? (typeof why === 'string' ? why : JSON.stringify(why)) : 'OpenAI closed the session (caller hung up, or the line dropped)');
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
         ws.close(); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
+      // The backend model failing is otherwise silent: the voice says its first line, then nothing more happens
+      if (ev.type === 'response.done' && ev.response && ['failed', 'incomplete', 'cancelled'].includes(ev.response.status)) {
+        note(false, 'The backend model could not answer', JSON.stringify(ev.response.status_details || ev.response.error || ev.response.status).slice(0, 300));
+      }
       if (ev.type === 'response.output_item.done' && ev.item?.type === 'function_call') call.pending.push(ev.item);
       if (ev.type === 'response.done' && call.pending.length) {
         const items = call.pending.splice(0);
@@ -167,6 +173,11 @@ export function createPhoneBridge(db, {
       }
     });
     ws.on('open', () => note(true, 'Connected to the call; the till is answering its questions'));
+    ws.on('close', (code, reason) => {
+      if (calls.get(sessionId) !== call) return; // closed normally after session.closed
+      calls.delete(sessionId);
+      note(false, 'The till lost its connection to the call', `code ${code}${reason?.length ? `: ${reason.toString().slice(0, 200)}` : ''}`);
+    });
     ws.on('error', (e) => note(false, "Couldn't connect to the call to answer its questions", e.message));
     return call;
   }
