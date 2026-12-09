@@ -455,8 +455,9 @@ payment never show).
   change them under ⚙). Order type badges for eat in, takeaway, collection and delivery; delivery tickets
   show the address and phone number. Item notes and order notes are highlighted. Unpaid orders say NOT PAID.
 - **Tap an item** to tick it off. The first tick moves the order to Preparing; the last moves it to Ready,
-  which the till sees straight away. **Bump** ticks everything for that screen. **Recall** brings back the
-  last bumped order.
+  which the till sees straight away. There's no separate Ready button: ticking an order's last item shows
+  "✓ Ready" with a 4-second countdown and **Undo** (or tap the item again), then marks it ready, which tells
+  front of house, the customer board and any order-ready text. **Recall** brings back the last finished order.
 - **Ready rail** along the bottom for the pass: tap an order twice once it has gone out to mark it collected.
 - **Back to the till**: the ‹ Till button top left goes back to the till on the same iPad; the till's Kitchen button now opens the KDS in the same window instead of a new tab, so it works as a home-screen app too.
 - **Deliveries on/off** pill in the header, shared with the till's switch (tap twice to change).
