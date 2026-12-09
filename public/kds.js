@@ -549,8 +549,8 @@ $('#settingsBtn').onclick = () => {
   draft = { ...state.config.assign };
   staffDraft = state.staff.map((p) => ({ ...p })); renderStaff();
   // Demo orders only exist in test mode
-  demo = null; $('#demoRow').hidden = true;
-  api('api/demo').then((d) => { demo = d; $('#demoRow').hidden = !d.available; $('#demoOn').checked = !!d.enabled; if (d.every_seconds) $('#demoLbl').textContent = `Test mode: send a pretend order every ${d.every_seconds} seconds`; }).catch(() => {});
+  demo = null; $('#demoRow').hidden = true; $('#demoClear').hidden = true;
+  api('api/demo').then((d) => { demo = d; $('#demoRow').hidden = !d.available; $('#demoClear').hidden = !d.available; $('#demoOn').checked = !!d.enabled; if (d.every_seconds) $('#demoLbl').textContent = `Test mode: send a pretend order every ${d.every_seconds} seconds`; }).catch(() => {});
   renderAssign();
   renderCustomerSettings();
   $('#settings').showModal();
@@ -755,3 +755,10 @@ connect();
 setInterval(tick, 1000); tick();
 // Safety net: if the feed has been quiet for a while, re-read the orders
 setInterval(() => { if (Date.now() - lastMsg > 30000) loadOrders().catch(() => {}); }, 30000);
+
+// Test mode only: take every open order off the till and kitchen screens (they're kept as cancelled)
+$('#demoClear').addEventListener('click', async () => {
+  if (!confirm('Cancel every open order on the till and kitchen screens?')) return;
+  try { const r = await api('api/demo/clear', { method: 'POST' }); toast(`Cleared ${r.cleared} order${r.cleared === 1 ? '' : 's'}`); }
+  catch (err) { toast(err.message); }
+});
