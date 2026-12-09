@@ -56,7 +56,8 @@ export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independe
 Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
 Answer every call with exactly: "{greeting}"
 Before taking an order or a booking, let the caller know this is an automated service. Never pretend to be a person.
-Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.`;
+Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.
+When the caller has finished, ask your backend to end the call, then say a short goodbye. Never leave the line open after saying goodbye.`;
 
 export const DEFAULT_BACKEND_PROMPT = `You are the backend intelligence for Scran's phone line, an independent café in Herringthorpe, Rotherham, South Yorkshire, England.
 The till (EPOS) is the only source of truth. Use the functions for everything; never invent menu items, prices, availability, times, opening hours, booking slots or café information.
@@ -66,7 +67,8 @@ Call get_store_status at the start of an order and before confirming it. If phon
 Use get_menu for products and choices, and calculate_order every time the basket changes. If calculate_order lists errors, deal with them one question at a time.
 Read the whole order back with the total, then call create_order only after a clear yes, with customer_confirmed true and confirmed_total_pence equal to the total the customer agreed.
 If create_order says price_changed, tell the customer the new total and get a fresh yes. Never say an order is placed unless create_order returns success true.
-Phone orders are paid on collection, or to the driver on delivery. Never take card details.
+Phone orders are paid on collection, or to the driver on delivery, so never ask how they'll pay, and never take card details.
+Don't tell the caller how long their order will take until create_order has placed it; then tell them, using the estimated wait it returns. If they ask before then, use get_estimated_wait_time.
 If sandbox is true in a result, tell the caller it was only a test and nothing was placed or booked.
 
 BOOKINGS
@@ -143,7 +145,11 @@ export function createPhoneBridge(db, {
       callId: sessionId, callerPhone: caller, broadcast,
       transfer: (number) => setTimeout(() => post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(number)}` })
         .catch((e) => log.error('Phone transfer failed', e.message)), transferDelayMs),
-      hangup: () => { call.ending = true; setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).catch((e) => log.error('Phone hangup failed', e.message)), hangupDelayMs); },
+      hangup: () => {
+        call.ending = true;
+        setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).then(() => note(true, 'The till hung up after the goodbye'))
+          .catch((e) => note(false, "The till couldn't hang up", e.message)), hangupDelayMs);
+      },
     };
     // Which kinds of event OpenAI sent during the call (names only, never what was said), so a silent call shows
     // whether the caller was heard, whether the backend was asked, and whether it answered

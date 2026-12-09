@@ -55,7 +55,8 @@ export function storeStatus(db, now = new Date()) {
 
   const accepting = hours.is_open && s.phone_orders_enabled;
   const base = Math.max(s.phone_min_wait_minutes, (prep.avg_minutes ?? 0) + outstanding * s.phone_minutes_per_queued_order);
-  const collection = roundUp5(base + s.kitchen_delay_minutes);
+  // While the phone is in Test mode, old test orders on the KDS would make the quote silly: always 10-15 minutes
+  const collection = s.phone_sandbox ? 10 : roundUp5(base + s.kitchen_delay_minutes);
   const delivery = s.deliveries_enabled ? roundUp5(collection + s.delivery_extra_minutes) : null;
 
   const restrictions = [];

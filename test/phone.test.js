@@ -59,7 +59,7 @@ test('phone orders are off until switched on', () => {
 
 test('wait time: minimum wait when the kitchen is quiet, then average + queue + kitchen delay', () => {
   const db = fresh();
-  updateSettings(db, { phone_orders_enabled: true });
+  updateSettings(db, { phone_orders_enabled: true, phone_sandbox: false });
   let s = storeStatus(db, WED_11);
   assert.equal(s.average_completion_minutes, null);
   assert.equal(s.estimated_collection_minutes, 10);
@@ -81,6 +81,11 @@ test('wait time: minimum wait when the kitchen is quiet, then average + queue + 
   s = storeStatus(db, WED_11);
   assert.equal(s.estimated_collection_minutes, 35);
   assert.match(s.temporary_restrictions.join(' '), /added 10 minutes/);
+
+  // In Test mode old test orders don't count: always 10-15 minutes
+  updateSettings(db, { phone_sandbox: true });
+  s = storeStatus(db, WED_11);
+  assert.equal(s.estimated_collection_range, '10-15 minutes');
 });
 
 test('deliveries off and closed hours show up in the status', () => {

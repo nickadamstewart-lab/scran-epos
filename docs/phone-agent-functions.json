@@ -1,7 +1,7 @@
 [
   {
     "name": "get_store_status",
-    "description": "Retrieve the current live operating status of Scran from the EPOS system, including whether the cafe is open, accepting telephone orders, accepting collections, accepting deliveries, current average order completion time, estimated collection and delivery times, scheduled ordering availability, payment options and any temporary service restrictions. Call this function before accepting an order, whenever a customer asks about waiting times or service availability, and before confirming an order. Never assume or invent operating status or waiting times.",
+    "description": "Retrieve the current live operating status of Scran from the EPOS system, including whether the cafe is open, accepting telephone orders, accepting collections, accepting deliveries, scheduled ordering availability and any temporary service restrictions. Call this function before accepting an order and before confirming an order. Never assume or invent operating status. It does not give waiting times: only tell the caller how long their order will take once create_order has placed it.",
     "parameters": {
       "type": "object",
       "properties": {},
@@ -127,7 +127,7 @@
   },
   {
     "name": "get_estimated_wait_time",
-    "description": "Retrieve the current estimated completion time for a collection or delivery order using live Scran EPOS data. Consider recent average order completion times, outstanding orders, kitchen capacity, basket complexity, manually configured delays and delivery capacity. Call this function whenever a customer asks how long an order will take and immediately before final order confirmation. Never invent or guarantee completion times. If the requested service is unavailable, offer an available alternative.",
+    "description": "Retrieve the current estimated completion time for a collection or delivery order using live Scran EPOS data. Consider recent average order completion times, outstanding orders, kitchen capacity, basket complexity, manually configured delays and delivery capacity. Call this function only when the customer asks how long an order will take before ordering. Don't volunteer waiting times: create_order returns the wait once the order is placed. Never invent or guarantee completion times. If the requested service is unavailable, offer an available alternative.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -212,7 +212,7 @@
   },
   {
     "name": "create_order",
-    "description": "Submit a confirmed customer order to the live Scran EPOS. Only call this function after the complete basket has been validated, the final price and estimated waiting time have been communicated, and the customer has explicitly confirmed the order. Revalidate product availability, pricing, service availability, delivery eligibility and kitchen capacity before submission. Never create duplicate orders or claim an order has been placed unless the EPOS confirms successful creation.",
+    "description": "Submit a confirmed customer order to the live Scran EPOS. Only call this function after the complete basket has been validated, the final price has been communicated, and the customer has explicitly confirmed the order. Revalidate product availability, pricing, service availability, delivery eligibility and kitchen capacity before submission. Never create duplicate orders or claim an order has been placed unless the EPOS confirms successful creation. Phone orders are paid on collection, or to the driver on delivery, so never ask how the customer will pay. Once it succeeds, tell the customer when it will be ready using the estimated wait it returns.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -282,10 +282,6 @@
           ],
           "description": "Validated scheduled time slot ID, or null for an ASAP order."
         },
-        "payment_method": {
-          "type": "string",
-          "description": "The customer-selected payment method supported by the current EPOS settings."
-        },
         "confirmed_total_pence": {
           "type": "integer",
           "minimum": 0,
@@ -310,7 +306,6 @@
         "order_type",
         "delivery_address",
         "scheduled_slot_id",
-        "payment_method",
         "confirmed_total_pence",
         "order_notes",
         "customer_confirmed"
