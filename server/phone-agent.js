@@ -731,12 +731,16 @@ export function callStatus(db, c, now = new Date()) {
   return { label: 'Hung up', complete: false };
 }
 
-export function callTranscript(db, callId) {
+// Transcripts are deleted after 2 hours; nothing older is ever shown, even before the bridge's next sweep
+const TRANSCRIPT_KEEP_MS = 2 * 3600000;
+export function callTranscript(db, callId, now = new Date()) {
+  db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now.getTime() - TRANSCRIPT_KEEP_MS).toISOString());
   return db.prepare('SELECT id, who, text, at FROM phone_transcript WHERE call_id = ? ORDER BY id').all(String(callId));
 }
 
 export function phoneDashboard(db, now = new Date()) {
   const today = londonDay(now);
+  db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now.getTime() - TRANSCRIPT_KEEP_MS).toISOString());
   return {
     bookings: db.prepare("SELECT * FROM bookings WHERE date >= ? AND date <= ? AND status != 'cancelled' ORDER BY date, time").all(today, addDays(today, 6)),
     callbacks: db.prepare("SELECT * FROM phone_callbacks WHERE status = 'open' OR done_at > ? ORDER BY id DESC LIMIT 50").all(new Date(now.getTime() - 86400000).toISOString()),

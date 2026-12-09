@@ -450,3 +450,12 @@ test('calls show what they came to, and the conversation is kept turn by turn', 
   assert.deepEqual(callStatus(db, call({ booking_id: 3 }), NOW), { label: 'Table booked', complete: true });
   assert.equal(callStatus(db, call({ ended_at: null, started_at: '2026-12-09T05:00:00Z' }), NOW).live, undefined, 'an hours-old call without an end is not live');
 });
+
+test('transcripts are deleted 2 hours after they were spoken', () => {
+  const db = fresh();
+  const ins = db.prepare('INSERT INTO phone_transcript (call_id, who, text, at) VALUES (?, ?, ?, ?)');
+  ins.run('old', 'caller', 'from earlier', new Date(NOW.getTime() - 3 * 3600000).toISOString());
+  ins.run('new', 'caller', 'just now', new Date(NOW.getTime() - 10 * 60000).toISOString());
+  phoneDashboard(db, NOW);
+  assert.deepEqual(db.prepare('SELECT call_id FROM phone_transcript').all().map((r) => r.call_id), ['new']);
+});

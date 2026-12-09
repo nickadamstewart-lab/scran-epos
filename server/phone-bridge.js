@@ -120,6 +120,8 @@ export function sessionConfig(settings, env = process.env) {
 // The end of a goodbye in what the voice said: "bye", "goodbye", "ta-ra", "see you soon", "take care"
 const GOODBYE = /\b(good)?bye( now| then| for now)?\b|\bta[- ]?ra\b|\bsee (you|ya)( soon| later| then)?\b|\btake care\b/i;
 
+export const TRANSCRIPT_KEEP_MS = 2 * 3600000;
+
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
   hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, log = console,
@@ -139,8 +141,10 @@ export function createPhoneBridge(db, {
     out.call(log, `Phone line: ${step}${detail ? ` (${String(detail).slice(0, 400)})` : ''}`);
   };
   const seen = new Set(); // webhook ids already handled (OpenAI retries)
-  // Transcripts are kept for 30 days, then deleted
-  try { db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now().getTime() - 30 * 86400000).toISOString()); } catch { /* table made by initPhoneAgent */ }
+  // Transcripts are kept for 2 hours only (Nick's rule), checked every 5 minutes and whenever the Phone screen loads
+  const purge = () => { try { db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now().getTime() - TRANSCRIPT_KEEP_MS).toISOString()); } catch { /* table made by initPhoneAgent */ } };
+  purge();
+  setInterval(purge, 5 * 60000).unref?.();
 
   const post = async (path, body) => {
     const res = await fetchImpl(`${base}${path}`, { method: 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
