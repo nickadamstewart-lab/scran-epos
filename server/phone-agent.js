@@ -83,27 +83,31 @@ const NEEDS = {
 // ---------- Ordering: menu and basket ----------
 
 function getMenuFn(db) {
+  const groups = new Map();
   const categories = getMenu(db).categories.map((c) => ({
     category: c.name,
+    // Kept short so the backend model reads it quickly: empty or default fields are left out.
+    // Sizes are choices in a modifier group (e.g. Large Breadcake), so variation_id is always null.
     products: c.items.map((i) => ({
       product_id: String(i.id),
       name: i.name,
-      description: i.description || null,
       price_pence: i.price_pence,
-      available: !i.sold_out,
-      remaining_stock: i.stock_count ?? null,
-      variations: [], // sizes are choices in a modifier group (e.g. Large Breadcake), so variation_id is always null
-      modifier_groups: i.modifier_groups.map((g) => ({
-        group_id: String(g.id), name: g.name, required: g.min_select > 0, min_select: g.min_select, max_select: g.max_select,
-        modifiers: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })),
-      })),
+      ...(i.description ? { description: i.description } : {}),
+      ...(i.sold_out ? { available: false } : {}),
+      ...(i.stock_count != null ? { remaining_stock: i.stock_count } : {}),
+      // Choice groups are shared by many products, so each is listed once in choice_groups and named here by id
+      ...(i.modifier_groups.length ? { choice_group_ids: i.modifier_groups.map((g) => { groups.set(String(g.id), g); return String(g.id); }) } : {}),
     })),
   }));
   return {
     categories,
+    choice_groups: Object.fromEntries([...groups].map(([id, g]) => [id, {
+      name: g.name, ...(g.min_select > 0 ? { required: true } : {}), max_select: g.max_select,
+      modifiers: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, ...(m.price_pence ? { price_pence: m.price_pence } : {}) })),
+    }])),
     collection_available: true,
     delivery_available: getSettings(db).deliveries_enabled,
-    notes: 'Prices include VAT. Sizes such as Large Breadcake are choices in a modifier group. Only offer products with available true.',
+    notes: 'Prices in pence include VAT. Choices with no price_pence are free. Each product lists its choice_group_ids, in the order to ask them; the groups and their modifiers are in choice_groups. Sizes such as Large Breadcake are choices in a group. Products marked available false are sold out. variation_id is always null.',
   };
 }
 

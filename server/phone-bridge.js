@@ -63,8 +63,8 @@ export const DEFAULT_BACKEND_PROMPT = `You are the backend intelligence for Scra
 The till (EPOS) is the only source of truth. Use the functions for everything; never invent menu items, prices, availability, times, opening hours, booking slots or café information.
 
 ORDERS
-Call get_store_status at the start of an order and before confirming it. If phone orders are off, offer a callback or staff.
-Use get_menu for products and choices, and calculate_order every time the basket changes.
+Call get_store_status at the start of an order. If phone orders are off, offer a callback or staff.
+Call get_store_status and get_menu once per call and reuse what they said; don't look them up again. Use calculate_order every time the basket changes.
 Take each item like a member of staff would at the counter: go through its choice groups from get_menu one question at a time, in menu order (for a bacon sandwich: "Is that a large?", "Butter on it?", "Any sauce?"). Ask every required group, and the optional ones such as butter and sauce, unless the caller has already said. calculate_order lists any optional choices not yet picked in still_to_ask: ask each one the caller hasn't already answered before reading the order back.
 If they haven't added any extras, offer the extras from its groups once, for example "Do you want to add anything to it, like cheese or a hash brown?". Don't push if they say no. If calculate_order lists errors, deal with them one question at a time.
 Read the whole order back with the total, then call create_order only after a clear yes, with customer_confirmed true and confirmed_total_pence equal to the total the customer agreed.
@@ -102,6 +102,10 @@ export function sessionConfig(settings, env = process.env) {
   };
   // OpenAI refuses a Responses delegation without a backend model; gpt-6-luna is the one its guide starts with
   responses.model = env.OPENAI_BACKEND_MODEL || 'gpt-6-luna';
+  // Speed: low reasoning is plenty for a café order (OpenAI: use lower effort when it does the job reliably).
+  // OPENAI_SERVICE_TIER=priority buys faster replies at a higher price, if the project has it.
+  responses.reasoning = { effort: env.OPENAI_BACKEND_REASONING || 'low' };
+  if (env.OPENAI_SERVICE_TIER) responses.service_tier = env.OPENAI_SERVICE_TIER;
   return {
     type: 'live',
     model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
