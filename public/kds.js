@@ -104,7 +104,7 @@ function upsert(order, type) {
   if (!OPEN.includes(order.status)) {
     // A void must reach the cook straight away, so it stays on screen until someone taps it
     const mine = prev && (state.screen === 'all' || visibleLines(prev).length > 0);
-    if (mine && order.status === 'cancelled') {
+    if (mine && order.status === 'cancelled' && !order.quiet) { // quiet: cleared in bulk from test mode, no STOP needed
       notice('void', order, `STOP: ${order.customer_name ? esc(order.customer_name) + "'s order" : 'Order ' + order.number} was cancelled${order.void_reason ? ` (${esc(order.void_reason)})` : ''}`);
       tones([[440, 0], [330, 0.25]], 0.45);
       speak(`Stop. ${order.customer_name ? sayable(order.customer_name) + "'s order" : 'An order'} has been cancelled`);

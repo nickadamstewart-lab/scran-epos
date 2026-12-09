@@ -118,7 +118,8 @@ export function mountDemo(app, db, broadcast) {
   // Clear every open order off the till and kitchen screens (marked cancelled, so they stay in the history)
   app.post('/api/demo/clear', (_req, res) => {
     const open = db.prepare(`SELECT id FROM orders WHERE status IN ('pending_payment', 'new', 'preparing', 'ready')`).all();
-    for (const { id } of open) broadcast('order.updated', setOrderStatus(db, id, 'cancelled'));
+    // quiet: the kitchen screen takes them off without a STOP notice or announcement for each one
+    for (const { id } of open) broadcast('order.updated', { ...setOrderStatus(db, id, 'cancelled'), quiet: true });
     res.json({ cleared: open.length });
   });
   return runner;
