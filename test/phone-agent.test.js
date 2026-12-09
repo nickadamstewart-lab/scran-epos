@@ -55,6 +55,11 @@ test('calculate order: asks for missing choices, then gives a basket reference',
   const ok = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
   assert.equal(ok.valid, true); assert.equal(ok.total_pence, 790); assert.match(ok.basket_reference, /^basket_/);
   assert.equal(ok.items[0].line_total_pence, 790);
+  // Optional choices nobody has picked yet (butter, sauce, extras) come back to be asked
+  const asks = ok.still_to_ask.map((q) => q.question);
+  assert.ok(asks.some((q) => /sauce/i.test(q)) && asks.some((q) => /add anything/i.test(q)), JSON.stringify(asks));
+  assert.ok(!asks.some((q) => /butter/i.test(q)), 'butter was already chosen');
+  assert.match(ok.still_to_ask_note, /one at a time/);
 });
 
 test('create order: needs confirmation and the agreed total, never doubles up, and goes to the kitchen', () => {

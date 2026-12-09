@@ -82,6 +82,12 @@ test('wait time: minimum wait when the kitchen is quiet, then average + queue + 
   assert.equal(s.estimated_collection_minutes, 35);
   assert.match(s.temporary_restrictions.join(' '), /added 10 minutes/);
 
+  // Tickets forgotten on the screen for hours don't count, so old test orders can't make the quote silly
+  const db2 = fresh(); updateSettings(db2, { phone_orders_enabled: true, phone_sandbox: false });
+  const stale = order(db2, new Date('2026-12-09T03:00:00Z')); setOrderStatus(db2, stale.id, 'ready', new Date('2026-12-09T10:00:00Z'));
+  for (let i = 0; i < 20; i++) order(db2, new Date('2026-12-09T05:00:00Z'));
+  assert.equal(storeStatus(db2, WED_11).estimated_collection_minutes, 10);
+
   // In Test mode old test orders don't count: always 10-15 minutes
   updateSettings(db, { phone_sandbox: true });
   s = storeStatus(db, WED_11);
