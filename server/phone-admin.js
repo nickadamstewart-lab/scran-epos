@@ -8,7 +8,7 @@ const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null)
 
 export function mountPhoneAdmin(app, db, { now = () => new Date(), broadcast = () => {} } = {}) {
   app.get('/api/phone-admin', (_req, res) => res.json(phoneDashboard(db, now())));
-  app.get('/api/phone-admin/calls/:id/transcript', (req, res) => res.json({ lines: callTranscript(db, req.params.id) }));
+  app.get('/api/phone-admin/calls/:id/transcript', (req, res) => res.json({ lines: callTranscript(db, req.params.id, now()) }));
 
   app.get('/api/phone-admin/bookings', (req, res) => {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') ? req.query.date : londonDay(now());

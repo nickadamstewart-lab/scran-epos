@@ -371,7 +371,7 @@ function callCard(c) {
       <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''}</span>${pill}
     </button>
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
-    <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript for this call.</p>'}</div>
+    <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
 }
 function transcriptHtml(lines) {
