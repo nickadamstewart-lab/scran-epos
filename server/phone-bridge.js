@@ -18,21 +18,29 @@ import { runPhoneFunction, startCall } from './phone-agent.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
-/** Standard Webhooks signature check: HMAC-SHA256 of "<id>.<timestamp>.<body>" with the whsec_ secret. */
+/**
+ * OpenAI's webhook signature check, done exactly as OpenAI's own SDK does it (openai/lib/webhook-signature.js):
+ * HMAC-SHA256 of "<id>.<timestamp>.<body>". The key is the base64 after "whsec_" when the secret starts with that,
+ * otherwise the secret's own text. Signatures are space separated, each "v1,<base64>" or bare base64.
+ */
 export function verifyWebhook(rawBody, headers, secret, nowSec = Math.floor(Date.now() / 1000)) {
+  secret = cleanSecret(secret);
   if (!secret) return false;
   const id = headers['webhook-id']; const ts = headers['webhook-timestamp']; const sigs = headers['webhook-signature'];
   if (!id || !ts || !sigs) return false;
-  if (Math.abs(nowSec - Number(ts)) > 300) return false; // replayed or badly delayed
-  const key = Buffer.from(String(secret).replace(/^whsec_/, ''), 'base64');
+  const tsNum = Number.parseInt(ts, 10);
+  if (Number.isNaN(tsNum) || Math.abs(nowSec - tsNum) > 300) return false; // replayed or badly delayed
+  const key = secret.startsWith('whsec_') ? Buffer.from(secret.slice(6), 'base64') : Buffer.from(secret, 'utf8');
   const expected = createHmac('sha256', key).update(`${id}.${ts}.${rawBody.toString('utf8')}`).digest();
   return String(sigs).split(' ').some((part) => {
-    const [ver, sig] = part.split(',');
-    if (ver !== 'v1' || !sig) return false;
+    const sig = part.startsWith('v1,') ? part.slice(3) : part;
     const got = Buffer.from(sig, 'base64');
     return got.length === expected.length && timingSafeEqual(got, expected);
   });
 }
+
+/** The secret as pasted into .env: without stray spaces or the quotes people sometimes put round it. */
+export const cleanSecret = (v) => String(v ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
 
 /** +447700900123 from a SIP From header such as "sip:+447700900123@sip.twilio.com" or "<sip:07700...@...>" */
 export function callerFrom(sipHeaders = []) {
@@ -170,7 +178,7 @@ export function createPhoneBridge(db, {
       const ts = Number(headers['webhook-timestamp']);
       note(false, 'A call came in but its signature did not match',
         !headers['webhook-signature'] ? 'no signature on the request' : Math.abs(Date.now() / 1000 - ts) > 300 ? "the request's clock is more than 5 minutes out"
-          : 'check OPENAI_WEBHOOK_SECRET is the signing secret of this exact webhook in OpenAI');
+          : `check OPENAI_WEBHOOK_SECRET is the signing secret of this exact webhook in OpenAI (the one on the server ${cleanSecret(env.OPENAI_WEBHOOK_SECRET).startsWith('whsec_') ? 'starts with whsec_' : "doesn't start with whsec_"}, ${cleanSecret(env.OPENAI_WEBHOOK_SECRET).length} characters)`);
       return 401;
     }
     if (seen.has(headers['webhook-id'])) return 200;

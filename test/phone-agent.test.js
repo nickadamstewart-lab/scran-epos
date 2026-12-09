@@ -335,3 +335,18 @@ test('the Phone screen shows how far each call got and why it stopped', async ()
   assert.equal(dash.line_log[0].step, 'OpenAI would not answer the call');
   assert.equal(typeof dash.line.api_key, 'boolean');
 });
+
+test('webhook secrets work with or without the whsec_ prefix, and with stray quotes or spaces', () => {
+  const body = Buffer.from('{"type":"live.transport.incoming"}');
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sign = (key) => createHmac('sha256', key).update(`wh_9.${ts}.${body}`).digest('base64');
+  const plain = 'plain-text-secret-123';
+  const h = (sig) => ({ 'webhook-id': 'wh_9', 'webhook-timestamp': ts, 'webhook-signature': sig });
+  // A secret without whsec_ is used as its own text, as OpenAI's SDK does
+  assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from(plain))}`), plain), true);
+  assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from(plain))}`), ` "${plain}" `), true);
+  // Several signatures, bare or v1-prefixed
+  const whsec = 'whsec_' + Buffer.from('k'.repeat(32)).toString('base64');
+  assert.equal(verifyWebhook(body, h(`v1,AAAA ${sign(Buffer.from('k'.repeat(32)))}`), whsec), true);
+  assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from('wrong'))}`), whsec), false);
+});
