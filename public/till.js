@@ -1527,6 +1527,7 @@ function renderOrders() {
         ${o.group_id != null ? `<span class="grp">Linked: ${state.orders.filter((x) => x.group_id === o.group_id && x.id !== o.id).map((x) => '#' + x.number).join(' ')}</span>` : ''}
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
         ${o.status === 'scheduled' ? `<div class="meta sched-note">Goes to the kitchen ${esc(dueText(new Date(Date.parse(o.scheduled_for) - leadMins() * 60000).toISOString()))}</div>` : ''}
+        ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(ukPhone(o.customer_phone))}</div>` : ''}
         ${o.discount_pence ? `<div class="meta">${o.discount_kind === 'comp' ? 'Comped' : 'Discount −' + gbp(o.discount_pence)} · ${esc(o.discount_reason || '')}</div>` : ''}
         ${o.loyalty_reward_pence ? `<div class="meta">Loyalty reward −${gbp(o.loyalty_reward_pence)}</div>` : ''}
         ${o.payments && o.payments.length > 1 ? `<div class="meta">Paid ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}</div>` : ''}
