@@ -513,7 +513,7 @@ function renderDelivery(settings) {
   if (!shop || !('deliveries_enabled' in shop)) { b.hidden = true; return; }
   b.hidden = false;
   b.classList.toggle('off', !shop.deliveries_enabled); b.classList.toggle('confirm', pillConfirm);
-  b.innerHTML = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `🛵 <span class="lbl">Deliveries </span>${shop.deliveries_enabled ? 'on' : 'off'}`;
+  b.innerHTML = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `<span class="lbl">Deliveries </span>${shop.deliveries_enabled ? 'on' : 'off'}`;
 }
 $('#deliveryPill').onclick = async () => {
   if (!pillConfirm) { pillConfirm = true; renderDelivery(shop); setTimeout(() => { pillConfirm = false; renderDelivery(shop); }, 3000); return; }

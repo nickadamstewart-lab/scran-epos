@@ -118,6 +118,10 @@ code { background: var(--panel2); padding: 1px 6px; border-radius: 6px; }
 .pill { padding: 8px 14px; border-radius: 999px; font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; background: #2a1d3a; color: #d6b6ff; border: 2px solid #8a3fd1; }
 .pill.off { background: var(--panel2); color: var(--muted); border-color: var(--line); }
 .pill.confirm { background: #fff; color: #111; }
+/* Deliveries: green when on, red when off */
+#deliveryPill { background: #14532d; color: #dcfce7; border-color: var(--ok); }
+#deliveryPill.off { background: #7f1d1d; color: #fee2e2; border-color: var(--bad); }
+#deliveryPill.confirm { background: #fff; color: #111; border-color: #fff; }
 
 dialog.sheet.wide { width: min(680px, 96vw); max-height: 92vh; overflow-y: auto; }
 dialog h3 { margin: 20px 0 4px; font-size: 16px; }
