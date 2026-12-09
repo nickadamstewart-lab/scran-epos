@@ -55,6 +55,11 @@ test('calculate order: asks for missing choices, then gives a basket reference',
   const ok = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
   assert.equal(ok.valid, true); assert.equal(ok.total_pence, 790); assert.match(ok.basket_reference, /^basket_/);
   assert.equal(ok.items[0].line_total_pence, 790);
+  // Optional choices nobody has picked yet (butter, sauce, extras) come back to be asked
+  const asks = ok.still_to_ask.map((q) => q.question);
+  assert.ok(asks.some((q) => /sauce/i.test(q)) && asks.some((q) => /add anything/i.test(q)), JSON.stringify(asks));
+  assert.ok(!asks.some((q) => /butter/i.test(q)), 'butter was already chosen');
+  assert.match(ok.still_to_ask_note, /one at a time/);
 });
 
 test('create order: needs confirmation and the agreed total, never doubles up, and goes to the kitchen', () => {
@@ -373,4 +378,26 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   const sum = all.find((r) => r.step === 'What happened during the call').detail;
   assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.completed/);
   assert.equal(bridge.calls.size, 0);
+});
+
+test('the till hangs up a few seconds after the voice says goodbye, unless the caller carries on', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
+    hangupDelayMs: 0, byeHangupDelayMs: 5, log: { error() {}, log() {} },
+    fetchImpl: async (url) => { posts.push(url); return { ok: true, text: async () => '' }; } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_b', sip_headers: [] } }, 'wh_b');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const said = (delta) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.output_transcript.delta', delta })));
+  const heard = (delta) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.input_transcript.delta', delta })));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  said('Lovely, that will be ready in 10 to 15 minutes. Thanks, bye'); heard('oh wait');
+  await wait(20);
+  assert.ok(!posts.some((u) => /hangup$/.test(u)), 'the caller spoke again, so no hang-up');
+  said('No problem. Ta-ra then!');
+  await wait(20);
+  assert.equal(posts.filter((u) => /live_b\/hangup$/.test(u)).length, 1);
+  const log = db.prepare('SELECT step FROM phone_line_log ORDER BY id').all().map((r) => r.step);
+  assert.ok(log.includes('The till hung up after the goodbye'));
 });

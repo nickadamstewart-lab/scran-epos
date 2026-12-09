@@ -65,7 +65,7 @@ The till (EPOS) is the only source of truth. Use the functions for everything; n
 ORDERS
 Call get_store_status at the start of an order and before confirming it. If phone orders are off, offer a callback or staff.
 Use get_menu for products and choices, and calculate_order every time the basket changes.
-Take each item like a member of staff would at the counter: go through its choice groups from get_menu one question at a time, in menu order (for a bacon sandwich: "Is that a large?", "Butter on it?", "Any sauce?"). Ask every required group, and the optional ones such as sauce, unless the caller has already said.
+Take each item like a member of staff would at the counter: go through its choice groups from get_menu one question at a time, in menu order (for a bacon sandwich: "Is that a large?", "Butter on it?", "Any sauce?"). Ask every required group, and the optional ones such as butter and sauce, unless the caller has already said. calculate_order lists any optional choices not yet picked in still_to_ask: ask each one the caller hasn't already answered before reading the order back.
 If they haven't added any extras, offer the extras from its groups once, for example "Do you want to add anything to it, like cheese or a hash brown?". Don't push if they say no. If calculate_order lists errors, deal with them one question at a time.
 Read the whole order back with the total, then call create_order only after a clear yes, with customer_confirmed true and confirmed_total_pence equal to the total the customer agreed.
 If create_order says price_changed, tell the customer the new total and get a fresh yes. Never say an order is placed unless create_order returns success true.
@@ -113,9 +113,12 @@ export function sessionConfig(settings, env = process.env) {
   };
 }
 
+// The end of a goodbye in what the voice said: "bye", "goodbye", "ta-ra", "see you soon", "take care"
+const GOODBYE = /\b(good)?bye( now| then| for now)?\b|\bta[- ]?ra\b|\bsee (you|ya)( soon| later| then)?\b|\btake care\b/i;
+
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
-  hangupDelayMs = 6000, transferDelayMs = 4000, log = console,
+  hangupDelayMs = 6000, byeHangupDelayMs = 4000, transferDelayMs = 4000, log = console,
 } = {}) {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
@@ -140,17 +143,18 @@ export function createPhoneBridge(db, {
 
   function attach(sessionId, caller) {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
-    const call = { ws, pending: [], ending: false, n: 0 };
+    const call = { ws, pending: [], ending: false, n: 0, said: '' };
     calls.set(sessionId, call);
     const send = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ event_id: `till_${sessionId}_${++call.n}`, ...msg }));
     const ctx = {
       callId: sessionId, callerPhone: caller, broadcast,
       transfer: (number) => setTimeout(() => post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(number)}` })
         .catch((e) => log.error('Phone transfer failed', e.message)), transferDelayMs),
-      hangup: () => {
+      hangup: (why = 'after the goodbye') => {
+        if (call.ending) return;
         call.ending = true;
-        setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).then(() => note(true, 'The till hung up after the goodbye'))
-          .catch((e) => note(false, "The till couldn't hang up", e.message)), hangupDelayMs);
+        call.hangupTimer = setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).then(() => note(true, `The till hung up ${why}`))
+          .catch((e) => { note(false, "The till couldn't hang up, so it closed the session instead", e.message); send({ type: 'session.close' }); }), hangupDelayMs);
       },
     };
     // Which kinds of event OpenAI sent during the call (names only, never what was said), so a silent call shows
@@ -161,7 +165,16 @@ export function createPhoneBridge(db, {
     ws.on('message', (data) => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
       const t = msg.type === 'response.event' && msg.event?.type ? `backend:${msg.event.type}` : msg.type;
-      if (t) seenTypes.set(t, (seenTypes.get(t) || 0) + 1);
+      if (t && !/transcript\.delta$/.test(t)) seenTypes.set(t, (seenTypes.get(t) || 0) + 1);
+      // The voice often says goodbye without asking the backend to end the call. Listen to its own transcript:
+      // once it says bye, hang up a few seconds later, unless the caller starts talking again.
+      if (msg.type === 'session.output_transcript.delta' && typeof msg.delta === 'string') {
+        call.said = (call.said + msg.delta).slice(-200);
+        if (!call.ending && !call.byeTimer && GOODBYE.test(call.said)) {
+          call.byeTimer = setTimeout(() => { call.byeTimer = null; ctx.hangup('after the goodbye'); }, byeHangupDelayMs);
+        }
+      }
+      if (msg.type === 'session.input_transcript.delta' && call.byeTimer) { clearTimeout(call.byeTimer); call.byeTimer = null; call.said = ''; }
       if (msg.type === 'error' || /\.failed$/.test(msg.type || '') || msg.event?.type === 'error') {
         const err = msg.error || msg.event?.error || {};
         note(false, msg.type === 'transport.failed' ? 'The call dropped' : 'OpenAI reported a problem during the call', [err.code, err.message].filter(Boolean).join(': ') || JSON.stringify(msg).slice(0, 300));
@@ -169,7 +182,7 @@ export function createPhoneBridge(db, {
       if (msg.type === 'session.closed') {
         const why = msg.reason || msg.session?.status_details || msg.status_details || msg.details;
         note(true, call.ending ? 'The call ended after the goodbye' : 'The call ended', why ? (typeof why === 'string' ? why : JSON.stringify(why)) : 'OpenAI closed the session (caller hung up, or the line dropped)');
-        call.summarise();
+        call.summarise(); clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
         ws.close(); calls.delete(sessionId); return;
       }
@@ -185,6 +198,7 @@ export function createPhoneBridge(db, {
       if (call.pending.length && (ev.type === 'response.output_item.done' || /^response\.(completed|done|incomplete|failed)$/.test(ev.type))) {
         const items = call.pending.splice(0);
         for (const item of items) {
+          seenTypes.set(`fn:${item.name}`, (seenTypes.get(`fn:${item.name}`) || 0) + 1);
           let args = {}; try { args = JSON.parse(item.arguments || '{}'); } catch { /* bad JSON: the function says what's missing */ }
           const result = runPhoneFunction(db, item.name, args, { ...ctx, now: now() });
           send({ type: 'response.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(result) } });

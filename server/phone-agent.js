@@ -124,7 +124,7 @@ function priceBasket(db, { order_type, postcode, items }) {
   const type = order_type === 'delivery' ? 'delivery' : 'collection';
   const lines = toLines(items);
   const menu = new Map(getMenu(db).categories.flatMap((c) => c.items).map((i) => [i.id, i]));
-  const errors = []; const warnings = []; const out = []; const priced = [];
+  const errors = []; const warnings = []; const out = []; const priced = []; const toAsk = [];
   lines.forEach((l, n) => {
     const item = menu.get(l.item_id);
     if (!item) { errors.push({ code: 'unknown_product', line: n + 1, message: `Product ${items[n].product_id} is not on the menu.` }); return; }
@@ -134,6 +134,12 @@ function priceBasket(db, { order_type, postcode, items }) {
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     if (missing.length) return;
+    // Optional choices with nothing picked (butter, sauce, extras): the agent must ask these, like staff at the counter
+    for (const g of item.modifier_groups) {
+      if (g.min_select > 0 || l.modifier_ids.some((id) => g.modifiers.some((m) => m.id === id))) continue;
+      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: g.name,
+        options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
+    }
     try {
       const p = priceLine(db, l);
       priced.push(p);
@@ -159,7 +165,7 @@ function priceBasket(db, { order_type, postcode, items }) {
     if (!postcode) errors.push({ code: 'postcode_required', message: 'Ask for the delivery postcode.' });
     else { const area = checkDelivery(db, { postcode }); if (!area.deliverable) errors.push({ code: 'outside_delivery_area', message: area.message }); }
   }
-  return { type, lines, out, errors, warnings, subtotal, charge, minimumMet, itemCount: priced.reduce((t, p) => t + p.qty, 0) };
+  return { type, lines, out, errors, warnings, toAsk, subtotal, charge, minimumMet, itemCount: priced.reduce((t, p) => t + p.qty, 0) };
 }
 
 function waitFor(db, type, itemCount, now) {
@@ -186,6 +192,8 @@ function calculateOrder(db, a, ctx) {
     total_pence: b.subtotal + b.charge, total_spoken: pounds(b.subtotal + b.charge),
     minimum_order_met: b.minimumMet, // no wait time here: it's only given once the order is placed
     basket_reference: ref, errors: b.errors, warnings: b.warnings,
+    still_to_ask: b.toAsk,
+    still_to_ask_note: b.toAsk.length ? "Ask each of these, one at a time, unless the caller has already answered it (an answer of no counts). Add what they choose with calculate_order again." : null,
   };
 }
 

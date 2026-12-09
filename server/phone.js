@@ -29,7 +29,8 @@ export function recentPrepMinutes(db, day = londonDay(), n = 10) {
       MIN(CASE WHEN e.status = 'ready' THEN e.at END) AS ready
     FROM orders o JOIN order_events e ON e.order_id = o.id
     WHERE o.business_day = ? GROUP BY o.id`).all(day)
-    .filter((r) => r.started && r.ready && r.ready >= r.started)
+    // A ticket left on the screen for hours (forgotten, or test data) isn't a real cooking time: skip over 90 minutes
+    .filter((r) => r.started && r.ready && r.ready >= r.started && Date.parse(r.ready) - Date.parse(r.started) <= 90 * 60000)
     .sort((a, b) => b.ready.localeCompare(a.ready)).slice(0, n);
   if (!rows.length) return { avg_minutes: null, sample: 0 };
   const mins = rows.map((r) => (Date.parse(r.ready) - Date.parse(r.started)) / 60000);
@@ -51,7 +52,9 @@ export function storeStatus(db, now = new Date()) {
   const special = s.special_hours?.[day];
   const hours = special !== undefined ? openNow({ [londonClock(now).day]: special }, now) : openNow(s.opening_hours, now);
   const prep = recentPrepMinutes(db, day);
-  const outstanding = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE business_day = ? AND status IN ('new', 'preparing')`).get(day).n;
+  // Only tickets from the last 3 hours count as queued; older ones were forgotten on the screen
+  const since = new Date(now.getTime() - 3 * 3600000).toISOString();
+  const outstanding = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE business_day = ? AND status IN ('new', 'preparing') AND created_at >= ?`).get(day, since).n;
 
   const accepting = hours.is_open && s.phone_orders_enabled;
   const base = Math.max(s.phone_min_wait_minutes, (prep.avg_minutes ?? 0) + outstanding * s.phone_minutes_per_queued_order);
