@@ -3,6 +3,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { openDb, importMenu, getMenu, getTables } from '../server/db.js';
 import { DEFAULT_STAFF } from '../server/kds.js';
+import QRCode from 'qrcode';
 
 const out = process.argv[2] || 'dist/preview.html';
 const db = openDb(':memory:');
@@ -11,6 +12,22 @@ const menu = getMenu(db);
 const tables = getTables(db);
 // The real passcode is not in this public repo: set PREVIEW_PASSCODE when building. Without it the demo code is 0000.
 const PASS = process.env.PREVIEW_PASSCODE || '0000';
+
+// The customer side (customer display, phone tracker, cafe board), each a real page in a frame using the fake API
+const brandInline = (html) => html.replace(/(src|href)="brand\/([\w-]+\.png)"/g, (_, attr, f) => `${attr}="data:image/png;base64,${readFileSync('public/brand/' + f).toString('base64')}"`);
+const pageDoc = (file, edit = (js) => js) => brandInline(readFileSync(`public/${file}`, 'utf8')
+  .replace(/<link rel="(manifest|apple-touch-icon|icon)"[^>]*>/g, '')
+  .replace(/<link rel="stylesheet" href="([\w-]+\.css)">/g, (_, f) => `<style>${readFileSync('public/' + f, 'utf8')}</style>`)
+  .replace(/<script (?:type="module" )?src="([\w-]+\.js)"><\/script>/g, (_, f) => `<script>${edit(readFileSync('public/' + f, 'utf8'), f).replace(/<\/script/g, '<\\/script')}</script>`));
+const DOCS = {
+  display: pageDoc('display.html'),
+  phone: pageDoc('track.html', (js, f) => f === 'track.js' ? js.replace("new URLSearchParams(location.search).get('o')", "(window.__TRACK_TOKEN || new URLSearchParams(location.search).get('o'))") : js),
+  board: pageDoc('board.html'),
+};
+// Scanning the preview's QR code on a real phone opens the live till, which won't know the pretend order
+const QR = await QRCode.toString('https://scran.cafe/till/track.html?o=preview', { type: 'svg', margin: 1, color: { dark: '#151515', light: '#ffffff' } });
+const customerSide = readFileSync('scripts/preview/customer-side.js', 'utf8').replace('__QR_SVG__', () => JSON.stringify(QR));
+const customerPanel = readFileSync('scripts/preview/customer-panel.js', 'utf8').replace('__DOCS__', () => JSON.stringify(DOCS).replace(/<\/script/g, '<\\/script'));
 
 const shim = `
 (() => {
@@ -22,7 +39,7 @@ const shim = `
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   // Fake card reader: approves 4 seconds after the amount is sent, unless cancelled first
   const checkouts = new Map();
-  const settings = { deliveries_enabled: true };
+  const settings = { deliveries_enabled: true, phone_orders_enabled: false, kitchen_delay_minutes: 0 };
   let TABLES = ${JSON.stringify(tables)};
   const group = (o, to) => {
     const g = to.group_id ?? to.id; to.group_id = g;
@@ -241,6 +258,7 @@ const shim = `
     if ((m = url.match(/^\\/api\\/cashups\\/(\\d+)$/))) return zOut(cashS[Number(m[1]) - 1]);
     return undefined;
   };
+  ${customerSide}
   window.fetch = async (url, opts = {}) => {
     try { return route(url, opts); } catch (e) { return json({ error: e.message }, 400); }
   };
@@ -248,6 +266,7 @@ const shim = `
     url = String(url).replace(/^https?:\\/\\/[^/]+/, '').replace(/^\\.?\\/?/, '/');
     const body = opts.body ? JSON.parse(opts.body) : null;
     const method = opts.method || 'GET';
+    const cs = customerRoute(url, method, body); if (cs) return cs;
     let m;
     if (url.startsWith('/api/cash')) { const out = cashRoute(url, method, body); if (out !== undefined) { if (method !== 'GET') setTimeout(() => emit('cash.updated', {})); return json(out); } }
     if (url === '/api/config') return json({ card_mode: 'simulate', loyalty: LOYALTY, ...settings });
@@ -436,8 +455,8 @@ const shim = `
 
 const html = readFileSync('public/index.html', 'utf8')
   .replace('<link rel="stylesheet" href="till.css">', () => `<style>${readFileSync('public/till.css', 'utf8')}</style>`)
-  .replace('<script type="module" src="till.js"></script>', () => `<script>${shim}</script>\n<script>(() => {${readFileSync('public/till.js', 'utf8')}})();</script>`)
-  .replace('<title>Scran Till</title>', '<title>Scran Till (preview)</title>')
+  .replace('<script type="module" src="till.js"></script>', () => `<script>${shim}</script>\n<script>(() => {${readFileSync('public/till.js', 'utf8')}})();</script>\n<script>${customerPanel}</script>`)
+  .replace('<title>Scran Till</title>', '<title>Scran Till (preview)</title>\n<meta name="claude:search" content="A touchscreen cafe till running on pretend data: ring up orders, take payment and manage the menu. A Customer side drawer shows the customer display with a QR code, a phone order tracker with loyalty sign-up, and the cafe order board.">')
   .replace(/(src|href)="brand\/([\w-]+\.png)"/g, (_, attr, f) => `${attr}="data:image/png;base64,${readFileSync('public/brand/' + f).toString('base64')}"`);
 mkdirSync(out.replace(/\/[^/]+$/, ''), { recursive: true });
 writeFileSync(out, html);

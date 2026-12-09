@@ -120,7 +120,7 @@ CREATE TABLE IF NOT EXISTS order_payments (
   amount_pence INTEGER NOT NULL,
   cash_tendered_pence INTEGER,
   card_payment_id TEXT,
-  card_fingerprint TEXT,              -- Square's id for the card (same card = same fingerprint); never the card number
+  card_fingerprint TEXT,              -- provider's id for the card (same card = same fingerprint); never the card number
   card_brand TEXT,
   card_last4 TEXT,
   taken_by TEXT,
@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS order_refunds (
   amount_pence INTEGER NOT NULL,
   reason TEXT NOT NULL,
   refunded_by TEXT,                   -- staff id
-  how TEXT NOT NULL,                  -- square (sent back to the card by Square) | cash (from the till) | card_machine (staff did it on the card machine / Square app)
+  how TEXT NOT NULL,                  -- square | sumup (sent back to the card by the provider) | cash (from the till) | card_machine (staff did it on the card machine / Square app)
   square_refund_id TEXT,
   square_status TEXT,
   line_ids TEXT,                      -- JSON list of order line ids, when refunding items
@@ -559,7 +559,7 @@ export function setItemStock(db, id, { mode, count } = {}) {
 }
 
 // needs: Map(item_id → how many more this change uses; negative gives some back). Throws if a counted item would go below 0.
-function checkStock(db, needs) {
+export function checkStock(db, needs) {
   const get = db.prepare('SELECT name, stock_count FROM items WHERE id = ?');
   for (const [itemId, n] of needs) {
     if (n <= 0) continue;
@@ -653,7 +653,7 @@ function insertLine(db, orderId, l, orderType) {
 }
 
 /** Prices one order line from the menu (or a custom open-price line). Throws OrderError if it isn't valid. */
-function priceLine(db, line, { allowSoldOut = false } = {}) {
+export function priceLine(db, line, { allowSoldOut = false } = {}) {
   const getItem = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1');
   const getLinks = db.prepare(`SELECT g.* FROM item_modifier_groups l JOIN modifier_groups g ON g.id = l.group_id WHERE l.item_id = ?`);
   const getMod = db.prepare('SELECT m.*, g.name AS group_name FROM modifiers m JOIN modifier_groups g ON g.id = m.group_id WHERE m.id = ? AND m.active = 1');
@@ -855,7 +855,7 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
     db.prepare(`INSERT INTO order_payments (order_id, method, amount_pence, cash_tendered_pence, card_payment_id, card_fingerprint, card_brand, card_last4, taken_by, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, method, amount, method === 'cash' ? (cash_tendered_pence ?? null) : null, card_payment_id ?? null,
-        fp, fp ? (card.brand ?? null) : null, fp ? (card.last4 ?? null) : null, taken_by ?? null, ts);
+        fp, method === 'card' ? (card?.brand ?? null) : null, method === 'card' ? (card?.last4 ?? null) : null, taken_by ?? null, ts);
     if (fp && o.customer_id == null) {
       // A card we've seen on a loyalty member's order before: put this order on their loyalty too
       const owners = db.prepare(`SELECT DISTINCT o.customer_id FROM order_payments p JOIN orders o ON o.id = p.order_id
@@ -1429,7 +1429,34 @@ export function dayReport(db, day = londonDay()) {
 // ---------- Settings ----------
 
 // business_name, business_address and vat_number are printed on VAT receipts
-const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '' };
+// Phone ordering (server/phone.js): phone_orders_enabled lets the phone agent take orders; kitchen_delay_minutes is
+// extra time the kitchen adds when it's slammed; phone_min_wait_minutes is the shortest wait ever quoted;
+// phone_minutes_per_queued_order is added for each order still being made; delivery_extra_minutes is added for travel.
+// opening_hours: { mon: '08:00-15:00', ..., sun: '' } (empty = closed that day); {} = not set, treated as open.
+const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '',
+  phone_orders_enabled: false, kitchen_delay_minutes: 0, phone_min_wait_minutes: 10, phone_minutes_per_queued_order: 2,
+  delivery_extra_minutes: 15, opening_hours: {},
+  // Delivery area as outward codes or sectors, comma separated ('S65, S60 3'); '' = not set, staff check the address
+  delivery_postcodes: '', delivery_charge_pence: 0, delivery_min_spend_pence: 0,
+  // Number the phone agent hands callers to when they ask for a person, e.g. '01709 123456'
+  staff_phone_number: '',
+  // chef_names_on_*: say who is making an order on the customer's phone tracker / the cafe order screen.
+  // ready_texts: text loyalty members when their takeaway or collection order is ready (needs an SMS provider).
+  chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false };
+export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+function checkOpeningHours(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OrderError('Bad value for opening_hours');
+  const out = {};
+  for (const [day, span] of Object.entries(v)) {
+    if (!WEEKDAYS.includes(day)) throw new OrderError(`Unknown day ${day} in opening_hours (use mon to sun)`);
+    const t = String(span ?? '').trim();
+    if (t && !/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(t)) throw new OrderError(`Opening hours for ${day} must look like 08:00-15:00`);
+    if (t && t.slice(6) <= t.slice(0, 5)) throw new OrderError(`Opening hours for ${day} must close after they open`);
+    out[day] = t;
+  }
+  return out;
+}
 
 export function getSettings(db) {
   const out = { ...SETTING_DEFAULTS };
@@ -1443,7 +1470,9 @@ export function updateSettings(db, patch) {
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in SETTING_DEFAULTS)) throw new OrderError(`Unknown setting ${k}`);
     if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
-    const value = typeof v === 'string' ? v.trim().slice(0, 300) : v;
+    if (typeof v === 'number' && k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 100000)) throw new OrderError(`${k} must be a whole number of pence`);
+    if (typeof v === 'number' && !k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
+    const value = k === 'opening_hours' ? checkOpeningHours(v) : typeof v === 'string' ? v.trim().slice(0, 300) : v;
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(value));
   }
   return getSettings(db);

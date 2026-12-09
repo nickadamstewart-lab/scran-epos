@@ -28,7 +28,34 @@ Card modes (`GET /api/config` → `card_mode`):
   `https://<till address>/square-callback.html` as the Web callback URL under Point of Sale API in the
   Square Developer dashboard. Note: Tap to Pay works on iPhone only, not iPad.
 - `terminal`: Square Terminal, below.
+- `sumup`: a **SumUp Solo** driven by SumUp's Cloud API (below). Takes priority when the SumUp keys are set.
 - `simulate`: fake reader for demos. `manual`: staff use the card machine themselves.
+
+### SumUp Solo
+
+The till sends the amount to the Solo over the internet, the customer taps, inserts or swipes, and
+the order only reaches the kitchen once SumUp confirms the payment (`server/sumup.js`). If the card
+fails, staff can try again, take cash, or press **Use the card machine**: they key the amount into a
+separate card machine and press **Paid on card machine**, and the till records it as a card payment.
+Refunds of payments the Solo took go back to the card through SumUp's Refunds API; ones taken on the
+separate machine are refunded on that machine.
+
+| Variable | |
+|---|---|
+| `SUMUP_API_KEY` | Secret API key (`sup_sk_...`): SumUp dashboard, Developers, API keys |
+| `SUMUP_MERCHANT_CODE` | Your merchant code, shown in the SumUp dashboard |
+| `SUMUP_AFFILIATE_KEY` | SumUp dashboard, Developers, Affiliate keys |
+| `SUMUP_APP_ID` | The app id the affiliate key was made for |
+| `SUMUP_RETURN_URL` | Optional: `https://scran.cafe/till/api/sumup/webhook`, so SumUp posts results straight to the till |
+| `SUMUP_READER_ID` | Optional: normally set by pairing, below |
+
+Pair the Solo once at **scran.cafe/management → Card reader**: on a signed-out Solo choose
+Connections, API, Connect, and type the code it shows. The paired reader is remembered in the database.
+For testing, a SumUp test account's API key works with SumUp's **virtual Solo**, with no hardware.
+
+SumUp gives the card's brand and last 4 digits, but not an id that is the same every visit (unless it
+sends a payment account reference, which we keep only as a hash). Returning customers are recognised
+through Loyalty instead: search them by name or phone on the till before taking payment.
 
 ### Square Terminal
 
@@ -54,6 +81,78 @@ Terminal sign in with "device code" and type the code it prints. It prints the `
 
 Sandbox testing: Square provides test device IDs that approve or decline without hardware
 (see "Terminal API sandbox testing" in Square's docs).
+
+## Phone ordering
+
+An AI phone agent can ask the till what it may tell callers, so it never makes up opening times, waits or
+whether deliveries are on. Set `PHONE_API_KEY` in `.env` and give the agent the same key; it sends
+`Authorization: Bearer <key>`. With no key, `/api/phone/*` answers 503.
+
+- `GET` or `POST /api/phone/store-status` (the agent's `get_store_status` function): open now, phone orders
+  on, collection and delivery on, today's average prep time (last 10 finished orders), orders still in the
+  kitchen, and the wait to quote.
+- Wait for collection = the larger of `phone_min_wait_minutes` (10) and average prep + orders in the kitchen
+  × `phone_minutes_per_queued_order` (2), plus `kitchen_delay_minutes`, rounded up to 5. Delivery adds
+  `delivery_extra_minutes` (15).
+- The other functions, all `POST` with a JSON body (or `GET` with a query), all under `/api/phone/`:
+
+  | Function | Path | What it does |
+  |---|---|---|
+  | `get_menu` | `menu` | Live menu with item and choice ids, prices, sold out; `search` narrows it |
+  | `check_delivery_address` | `check-delivery-address` | Postcode format, inside `delivery_postcodes`, charge, minimum spend |
+  | `calculate_order` | `calculate-order` | Prices the order, lists choices still to ask, sold out items, delivery limits |
+  | `get_estimated_wait_time` | `wait-time` | Wait for this order (plus a minute per item over four) and the clock time |
+  | `get_available_time_slots` | `time-slots` | Says orders for later aren't taken yet |
+  | `create_order` | `create-order` | Places an unpaid collection or delivery order (`taken_by: phone`, notes start "PHONE ORDER"); `request_id` stops duplicates |
+  | `get_order_status` | `order-status` | Today's order by number, only if the phone number matches |
+  | `send_payment_link` | `payment-link` | Says card payment by phone isn't set up yet |
+  | `transfer_to_staff` | `transfer-to-staff` | Returns `staff_phone_number` and pops a message on the till |
+
+  The definitions to paste into the agent are in `docs/phone-agent-functions.json`.
+- Settings for delivery: `delivery_postcodes` (`"S65, S60 3"`, empty = staff check), `delivery_charge_pence`
+  (written on the ticket, as the till has no delivery charge line yet), `delivery_min_spend_pence`.
+- On the till: **Phone: On/Off** (off by default) and **Delay** (tap to add 5, 10, 15, 20 or 30 minutes).
+- Opening hours: `PATCH /api/settings` with `{ "opening_hours": { "mon": "08:00-15:00", ..., "sun": "" } }`.
+  Until they're set the agent is told hours aren't set and the cafe counts as open.
+
+## Customer display
+
+Open **scran.cafe/till/display.html** on any tablet facing the customer. It shows the basket live as staff
+ring it up on the till, then the amount to pay, then "Thank you" with their order number and a QR code to
+follow the order on their phone. It stays up after **Next order** until the next order is rung up (or a minute
+passes), then goes back to a welcome screen. It works with any card reader, needs no app, and keeps the
+tablet's screen on. With two tills, open one till as `/till/?till=2` (it is remembered on that device) and its
+display as `display.html?till=2`. The till sends what to show with `POST /api/display`; displays get it as
+`display.updated` on the live feed.
+
+## Follow your order (phone, cafe board, texts)
+
+- **QR code**: after payment the customer display shows a QR code for `track.html?o=<token>`. The token is the
+  order id plus a signature made with a secret kept in the database, so nobody can guess other orders' links.
+  The QR uses the display's own address; set `PUBLIC_URL` (e.g. `https://scran.cafe/till/`) if phones reach the
+  till at a different one.
+- **Phone**: first offers to join Scran Sausages (name, mobile, optional email and marketing tick), with
+  **Not now, just show my order** underneath. Joining puts this order on the new member, so it earns its sausages.
+  A number that's already a member gets the order added without showing whose number it is. Members skip
+  straight to the order. Then it shows, live from the kitchen display:
+  1. Order placed
+  2. Being worked on by Brendan (when someone picks up the ticket on the KDS)
+  3. Cooking, "2 of 3 done" (as items are ticked off)
+  4. Ready to collect (or "we're bringing it over" for eat in)
+  It shows the customer's first name and their own items only. It refreshes every few seconds.
+- **Cafe board** (`/board.html`): first name or ticket number only, never items or surnames.
+- **Chef names** are settings, under ⚙ on any KDS unit → What customers see: on customers' phones (on by default)
+  and on the cafe board (off by default).
+- **Order-ready texts**: with **Text loyalty members when their takeaway or collection order is ready** switched on
+  (off by default), a member's order sends one text when it goes ready: "Scran: Alex, your order 42 is ready to
+  collect. Enjoy!" Eat in and delivery orders aren't texted, and the customer can untick it on their phone.
+  **Nothing is actually sent until an SMS provider is set up**: until then each text is only logged in the
+  `sms_log` table (`GET /api/sms`). For Twilio set `SMS_PROVIDER=twilio`, `TWILIO_ACCOUNT_SID`,
+  `TWILIO_AUTH_TOKEN` and `TWILIO_FROM` in `.env`. Texts cost money per message.
+
+API: `GET /api/track/:token`, `POST /api/track/:token/join`, `PATCH /api/track/:token` `{text_when_ready}`,
+`GET /api/qr.svg?text=`, `GET /api/sms`. Settings `chef_names_on_tracker`, `chef_names_on_board`, `ready_texts`
+(`PATCH /api/settings`). Code in `server/tracker.js` and `server/sms.js`.
 
 ## How it fits together
 
@@ -94,10 +193,11 @@ Order status flow: `pending_payment` (card reader orders only) `→ new → prep
 | (POST /api/orders) | `taken_by` | Optional staff id from `GET /api/kds/staff`; the till asks who is on the till and remembers it per device |
 | GET/PATCH | `/api/settings` | `{deliveries_enabled}`; PATCH broadcasts `settings.updated` |
 | POST | `/api/orders/:id/square-app` | Result from the Square app hand-off |
-| GET | `/api/config` | `{card_mode: terminal\|simulate\|manual}` |
+| GET | `/api/config` | `{card_mode: terminal\|sumup\|simulate\|manual, card_provider}` |
 | POST | `/api/orders/:id/card` | Send the order total to the card reader |
 | GET | `/api/orders/:id/card` | Poll the reader; on approval the order goes to the kitchen |
 | POST | `/api/orders/:id/card/cancel` | Cancel on the reader |
+| POST | `/api/sumup/webhook` | SumUp posts payment results here; checked with SumUp before anything is marked paid |
 | POST | `/api/orders/:id/cash` | `{cash_tendered_pence}` pay a pending order with cash instead |
 | WS | `/ws` | Pushes `order.created`, `order.updated`, `menu.updated` |
 

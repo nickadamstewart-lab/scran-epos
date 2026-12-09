@@ -77,6 +77,13 @@
     <p class="muted">Shared by every KDS unit. Each person's colour shows on the tickets they're working.</p>
     <div id="staffList" class="staff-list"></div>
     <div class="add-staff"><input id="newStaff" placeholder="Add a name" maxlength="30"><button class="ghost" id="addStaff">Add</button></div>
+    <h3>What customers see</h3>
+    <p class="muted">Shared by every unit. Customers follow their order on their phone from the QR code after paying, and on the order board (<code>/board.html</code>).</p>
+    <div class="set">
+      <label class="check"><input type="checkbox" id="chefTracker" data-setting="chef_names_on_tracker"> Show who is making the order on customers' phones ("Being worked on by Brendan")</label>
+      <label class="check"><input type="checkbox" id="chefBoard" data-setting="chef_names_on_board"> Show who is making each order on the cafe order board</label>
+      <label class="check"><input type="checkbox" id="readyTexts" data-setting="ready_texts"> Text loyalty members when their takeaway or collection order is ready <span class="muted" id="smsNote"></span></label>
+    </div>
     <h3>Which screen shows each menu category</h3>
     <p class="muted">Shared by every KDS unit. New menu categories go to the Kitchen until you move them.</p>
     <div id="assign" class="assign"></div>

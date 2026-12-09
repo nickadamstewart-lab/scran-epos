@@ -112,6 +112,8 @@ dialog.done #doneReceipt { width: 100%; margin-top: 10px; }
 .item.out .p::after { content: ' · SOLD OUT'; color: var(--bad); font-weight: 700; }
 body.soldout-mode .items { outline: 3px dashed var(--bad); outline-offset: -6px; }
 #soldOutBtn.on { background: var(--bad); color: #fff; }
+#delayBtn.on { background: #6b4a00; }
+#delayBtn.on b { color: #ffd27a; }
 
 dialog.card-wait { text-align: center; width: min(480px, 92vw); }
 .cw-label { color: var(--muted); margin: 0 0 6px; }
@@ -276,6 +278,7 @@ input[type="checkbox"] { width: 24px; height: 24px; margin: 0; padding: 0; flex:
 /* Full screen button (public/fullscreen.js) */
 [data-fullscreen] { white-space: nowrap; }
 @media (max-width: 1500px) { [data-fullscreen] .lbl { display: none; } }
+@media (max-width: 1400px) { .topbar-right { gap: 6px; } .topbar-right .ghost { padding: 10px 10px; white-space: nowrap; } .brand > span { display: none; } }
 
 /* Amending an order in the kitchen */
 .amend-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 12px 8px; padding: 10px 12px; border-radius: 10px; background: #3d1713; color: #ffb3a8; font-weight: 700; border: 2px solid var(--accent); }

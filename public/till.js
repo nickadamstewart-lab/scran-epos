@@ -16,8 +16,11 @@ const state = {
   pastOrders: null,
   tx: null,
   soldOutMode: false,
-  cardMode: 'manual', // terminal | simulate | manual, from /api/config
+  cardMode: 'manual', // terminal | sumup | simulate | square_app | manual, from /api/config
+  cardProvider: null, // 'SumUp' or 'Square' when the till drives a reader
   deliveriesEnabled: true,
+  phoneOrders: false,
+  kitchenDelay: 0,
   loyalty: { min_spend_pence: 1000, sausages_for_reward: 5, reward_pence: 500 }, // from /api/config
   member: null, // loyalty member on the order being paid
   useReward: false,
@@ -45,6 +48,49 @@ async function api(path, opts = {}) {
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
   return body;
+}
+
+// ---------- Customer display ----------
+// A tablet facing the customer shows what's in the basket, then the amount to pay, then their order number
+// (display.html). This till sends it what to show. Open the till as ?till=2 to pair a second till with display.html?till=2.
+const tillId = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('till');
+    if (q) localStorage.setItem('scran.tillId', q);
+    return localStorage.getItem('scran.tillId') || 'main';
+  } catch { return 'main'; }
+})();
+const disp = { timer: null, sticky: false, last: '' }; // sticky: showing pay/paid until the next order starts
+function display(view, extra = {}) {
+  const body = JSON.stringify({ till: tillId, view, ...extra });
+  if (body === disp.last) return;
+  disp.last = body;
+  clearTimeout(disp.timer);
+  disp.timer = setTimeout(() => { fetch('api/display', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).catch(() => {}); }, 120);
+}
+const displayLine = (name, qty, total, mods = [], notes = '') => ({ name, qty, total_pence: total, mods, notes: notes || '' });
+// The basket being rung up (and, in the pay screen, the total after any loyalty reward)
+function displayBasket() {
+  if (state.amend) return; // changing an order already paid for: nothing for the customer to check
+  if (!state.basket.length) { if (!disp.sticky) display('idle'); return; }
+  disp.sticky = false;
+  const paying = $('#payDialog')?.open;
+  const sub = basketSubtotal();
+  display('basket', {
+    lines: state.basket.map((l) => displayLine(l.item.name, l.qty, l.unit * l.qty, l.mods.map((m) => m.name), l.notes)),
+    subtotal_pence: sub, discount_pence: discountOf(sub) || null,
+    reward_pence: paying ? rewardOf() || null : null,
+    total_pence: paying ? payTotal() : basketTotal(),
+  });
+}
+// An order that's been saved and is waiting for (part of) its payment
+function displayOrder(view, order, extra = {}) {
+  disp.sticky = true;
+  display(view, {
+    lines: liveLines(order).map((l) => displayLine(l.name, l.quantity, l.line_total_pence, (l.modifiers || []).map((m) => m.name), l.notes)),
+    subtotal_pence: order.subtotal_pence ?? null, discount_pence: order.discount_pence || null, reward_pence: order.loyalty_reward_pence || null,
+    total_pence: order.total_pence, order_id: order.id, order_number: order.number, customer_name: order.customer_name || '', ...extra,
+  });
 }
 
 async function loadMenu() {
@@ -79,7 +125,8 @@ function connect() {
     if (type === 'kds.staff') { state.staff = data; renderWho(); renderOrders(); }
     if (type === 'tables.updated') { state.tables = data; if ($('#floorDialog').open && !floor.edit) renderFloor(); }
     if (type === 'cash.updated' && $('#cashDialog').open && !Object.keys(cash.counts).length) loadCash().catch(() => {});
-    if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; renderBasket(); }
+    if (type === 'phone.transfer') toast(`Phone: a caller is being put through to staff${data?.reason ? ` (${data.reason})` : ''}`);
+    if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; readPhoneSettings(data); renderBasket(); }
     if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
     if (type === 'order.created' || type === 'order.updated') {
       const i = state.orders.findIndex((o) => o.id === data.id);
@@ -264,6 +311,25 @@ $('#deliveryToggle').onclick = async () => {
     const st = await api('api/settings', { method: 'PATCH', body: JSON.stringify({ deliveries_enabled: !state.deliveriesEnabled }) });
     state.deliveriesEnabled = st.deliveries_enabled; renderBasket();
   } catch (err) { console.error(err); }
+};
+
+// Phone line: on/off, and extra minutes the kitchen wants added to the waits the phone agent quotes
+const DELAY_STEPS = [0, 5, 10, 15, 20, 30];
+function readPhoneSettings(s) {
+  if (typeof s.phone_orders_enabled === 'boolean') state.phoneOrders = s.phone_orders_enabled;
+  if (Number.isInteger(s.kitchen_delay_minutes)) state.kitchenDelay = s.kitchen_delay_minutes;
+  $('#phoneToggle').classList.toggle('off', !state.phoneOrders);
+  $('#phoneToggle').innerHTML = `Phone: <b>${state.phoneOrders ? 'On' : 'Off'}</b>`;
+  $('#delayBtn').classList.toggle('on', state.kitchenDelay > 0);
+  $('#delayBtn').innerHTML = `Delay: <b>${state.kitchenDelay ? `+${state.kitchenDelay} min` : 'none'}</b>`;
+}
+async function patchSettings(patch) {
+  try { readPhoneSettings(await api('api/settings', { method: 'PATCH', body: JSON.stringify(patch) })); } catch (err) { console.error(err); }
+}
+$('#phoneToggle').onclick = () => patchSettings({ phone_orders_enabled: !state.phoneOrders });
+$('#delayBtn').onclick = () => {
+  const next = DELAY_STEPS.find((m) => m > state.kitchenDelay) ?? 0;
+  patchSettings({ kitchen_delay_minutes: next });
 };
 
 $('#soldOutBtn').onclick = () => {
@@ -706,6 +772,7 @@ function renderBasket() {
   $('#deliveryType').textContent = state.deliveriesEnabled ? 'Delivery' : 'No delivery';
   $('#deliveryToggle').classList.toggle('off', !state.deliveriesEnabled);
   $('#deliveryToggle').innerHTML = `Delivery: <b>${state.deliveriesEnabled ? 'On' : 'Off'}</b>`;
+  displayBasket();
 }
 $('#lines').addEventListener('click', (e) => {
   const li = e.target.closest('.line'); if (!li) return;
@@ -775,7 +842,7 @@ $('#payBtn').onclick = () => {
   $('#payError').hidden = true;
   $('#compOther').value = ''; compReason = null; renderChips('#compReasons', REASONS.comp, null);
   state.member = null; state.useReward = false; renderMember();
-  $('#cardHint').textContent = { terminal: 'sent to the card reader', simulate: 'test reader', manual: 'on the card machine', square_app: 'in the Square app' }[state.cardMode];
+  $('#cardHint').textContent = { terminal: 'sent to the card reader', sumup: 'sent to the SumUp reader', simulate: 'test reader', manual: 'on the card machine', square_app: 'in the Square app' }[state.cardMode];
   renderPay();
   $('#payDialog').showModal();
 };
@@ -785,6 +852,7 @@ function cashGivenPence() {
 }
 function renderPay() {
   if (state.member) renderMember();
+  displayBasket();
   document.querySelectorAll('[data-pay]').forEach((b) => b.classList.toggle('on', b.dataset.pay === payMethod));
   $('#cashPanel').hidden = payMethod !== 'cash';
   $('#compPanel').hidden = payMethod !== 'comp';
@@ -807,7 +875,7 @@ function renderPay() {
     : payMethod === 'comp' && !compWhy ? 'Reason needed' : cashShort ? 'Enter cash given' : needsName ? 'Customer name needed'
     : payMethod === 'comp' ? 'Comp order'
     : payMethod === 'split' ? 'Start split bill'
-    : (payMethod === 'card' && state.cardMode !== 'manual' ? (state.cardMode === 'terminal' ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
+    : (payMethod === 'card' && state.cardMode !== 'manual' ? (['terminal', 'sumup'].includes(state.cardMode) ? 'Send to card reader' : 'Take card payment') : 'Confirm order');
   $('#payTotal').textContent = payMethod === 'comp' ? gbp(0) : gbp(total);
 }
 ['#custName', '#custPhone', '#custAddress'].forEach((id) => $(id).addEventListener('input', renderPay));
@@ -823,6 +891,7 @@ $('#cashGiven').addEventListener('input', renderPay);
 $('#compReasons').addEventListener('click', (e) => { const b = e.target.closest('[data-reason]'); if (!b) return; compReason = b.dataset.reason; $('#compOther').value = ''; renderChips('#compReasons', REASONS.comp, compReason); renderPay(); });
 $('#compOther').addEventListener('input', () => { compReason = null; renderChips('#compReasons', REASONS.comp, null); renderPay(); });
 $('#payCancel').onclick = () => $('#payDialog').close();
+$('#payDialog').addEventListener('close', () => displayBasket());
 $('#payConfirm').onclick = async () => {
   $('#payConfirm').disabled = true;
   try {
@@ -859,6 +928,7 @@ $('#payConfirm').onclick = async () => {
 // The printable VAT receipt opens in its own window, with a Print button
 const openReceipt = (id) => window.open(`api/orders/${id}/receipt`, '_blank');
 function showDone(order) {
+  if (!state.basket.length) displayOrder('paid', order, { message: order.status === 'pending_payment' ? '' : 'Thank you!' });
   $('#doneReceipt').onclick = () => openReceipt(order.id);
   $('#doneNumber').textContent = order.number;
   const lastCash = [...(order.payments || [])].reverse().find((p) => p.method === 'cash' && p.cash_tendered_pence != null);
@@ -888,7 +958,8 @@ async function showCustomer(order) {
     if (!['cash', 'card'].includes(i.paid_by)) return;
     el.className = 'cust-card unknown';
     el.innerHTML = i.paid_by === 'cash' ? 'Paid cash, so we can’t tell if they’ve been before. Use Loyalty search to start their history.'
-      : 'Card taken on a standalone machine, so we can’t recognise the card.';
+      : state.cardMode === 'manual' || state.cardMode === 'square_app' ? 'Card taken on a standalone machine, so we can’t recognise the card.'
+      : 'Paid by card. Add them to Loyalty (search by name or phone) so the till knows them next time.';
     el.hidden = false; return;
   }
   const card = i.card ? `${BRAND[i.card.brand] || esc(i.card.brand || 'Card')} •••• ${esc(i.card.last4 || '')}` : '';
@@ -911,9 +982,11 @@ async function showCustomer(order) {
   el.hidden = false;
 }
 $('#doneBtn').onclick = () => $('#doneDialog').close();
+// The customer display keeps the order number and QR code up after Next order, until the next order is rung up
+$('#doneDialog').addEventListener('close', () => displayBasket());
 
 // ---------- Card reader ----------
-// The order is saved as pending_payment, the total is sent to the Square Terminal, and we poll
+// The order is saved as pending_payment, the total is sent to the card reader (SumUp Solo or Square Terminal), and we poll
 // until the customer has paid. Only then does the order go to the kitchen.
 const card = { order: null, amount: 0 }; // amount = this payment (a split bill pays in parts)
 // After a part payment: back to the split screen, or done when nothing is left
@@ -943,6 +1016,7 @@ function handOffToSquare(order, amount) {
 }
 async function startCard(order, amount = order.remaining_pence ?? order.total_pence) {
   card.order = order; card.amount = amount;
+  displayOrder('pay', order, { amount_pence: amount, message: state.cardMode === 'manual' ? 'Please pay on the card machine' : 'Please tap, insert or swipe your card on the reader' });
   if (state.cardMode === 'square_app') {
     $('#cardAmount').textContent = gbp(amount);
     $('#cardCash').hidden = true;
@@ -972,14 +1046,15 @@ async function pollCard() {
     catch (err) { cardFailed(err.message); return; }
     if (r.checkout.status === 'completed') { $('#cardDialog').close(); card.order = null; afterPayment(r.order); return; }
     if (r.checkout.status === 'cancelled') {
-      const why = { BUYER_CANCELED: 'Customer cancelled on the reader', SELLER_CANCELED: 'Card payment cancelled', TIMED_OUT: 'Reader timed out' }[r.checkout.reason] || 'Card was not taken';
+      const why = { BUYER_CANCELED: 'Customer cancelled on the reader', SELLER_CANCELED: 'Card payment cancelled', TIMED_OUT: 'Reader timed out', DECLINED: 'Card declined or not taken' }[r.checkout.reason] || 'Card was not taken';
       cardFailed(why); return;
     }
   }
 }
 function cardFailed(message) {
+  if (card.order) displayOrder('failed', card.order, { amount_pence: card.amount, message: 'Card not taken. Our team will help you.' });
   const partPaid = card.order && (card.order.paid_pence > 0 || card.order.payment_method === 'split');
-  cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['cash', 'Take cash instead'], partPaid ? ['back', 'Back to the bill'] : ['void', 'Cancel order']] });
+  cardView(message, { spinning: false, bad: true, actions: [['retry', 'Try card again', 'primary'], ['manual', 'Use the card machine'], ['cash', 'Take cash instead'], partPaid ? ['back', 'Back to the bill'] : ['void', 'Cancel order']] });
 }
 $('#cardActions').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-card]'); if (!b || !card.order) return;
@@ -997,6 +1072,14 @@ $('#cardActions').addEventListener('click', async (e) => {
       $('#cardCash').hidden = false;
       cardView('Take cash', { spinning: false, actions: [['void', 'Cancel order'], ['cashdone', 'Confirm cash', 'primary']] });
       renderCardCash();
+    } else if (b.dataset.card === 'manual') {
+      // Fallback: staff key the amount into a separate card machine, then confirm here
+      displayOrder('pay', o, { amount_pence: card.amount, message: 'Please pay on the card machine' });
+      cardView(`Key ${gbp(card.amount)} into the card machine. When it says approved, press Paid on card machine.`, { spinning: false,
+        actions: [['retry', 'Try the reader again'], ['manualdone', 'Paid on card machine', 'primary']] });
+    } else if (b.dataset.card === 'manualdone') {
+      const order = await api(`api/orders/${o.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'card', amount_pence: card.amount, taken_by: state.takenBy || undefined }) });
+      card.order = null; $('#cardDialog').close(); afterPayment(order);
     } else if (b.dataset.card === 'cashdone') {
       const given = cardCashPence();
       const order = await api(`api/orders/${o.id}/payments`, { method: 'POST', body: JSON.stringify({ method: 'cash', amount_pence: card.amount, cash_tendered_pence: given, taken_by: state.takenBy || undefined }) });
@@ -1007,6 +1090,7 @@ $('#cardActions').addEventListener('click', async (e) => {
     } else if (b.dataset.card === 'void') {
       await api(`api/orders/${o.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'cancelled' }) });
       card.order = null; $('#cardDialog').close();
+      disp.sticky = false; displayBasket();
     }
   } catch (err) {
     cardFailed(err.message);
@@ -1062,7 +1146,7 @@ function renderTransactions() {
     <li class="tx-row ${t.type}">
       <span class="tx-time">${hhmm(t.at)}</span>
       <span class="tx-what"><b>${t.type === 'refund' ? 'Refund' : 'Payment'}</b> · #${t.order_number}${t.order_day !== (state.ordersDay || todayLondon()) ? ` <small>(${esc(t.order_day)})</small>` : ''}${t.customer_name ? ' · ' + esc(t.customer_name) : ''}
-        <small>${t.method === 'card' ? cardName(t.card_brand, t.card_last4) : 'Cash'}${staffById(t.by) ? ' · ' + esc(staffById(t.by).name) : ''}${t.reason ? ' · ' + esc(t.reason) : ''}${t.how === 'card_machine' ? ' · done on card machine' : t.how === 'square' ? ' · back to card via Square' : ''}</small></span>
+        <small>${t.method === 'card' ? cardName(t.card_brand, t.card_last4) : 'Cash'}${staffById(t.by) ? ' · ' + esc(staffById(t.by).name) : ''}${t.reason ? ' · ' + esc(t.reason) : ''}${t.how === 'card_machine' ? ' · done on card machine' : t.how === 'square' ? ' · back to card via Square' : t.how === 'sumup' ? ' · back to card via SumUp' : ''}</small></span>
       <span class="tx-amt">${t.amount_pence < 0 ? '−' + gbp(-t.amount_pence) : gbp(t.amount_pence)}</span>
       ${t.type === 'payment' ? `<button data-refund-order="${t.order_id}">Refund</button>` : '<span></span>'}
     </li>`).join('') : '<li class="meta">No payments or refunds on this day.</li>';
@@ -1372,7 +1456,7 @@ function openReason(mode, order) {
   $('#voidDialog').querySelector('h2').firstChild.textContent = mode === 'comp' ? 'Comp order ' : 'Void order ';
   $('#voidDialog').querySelector('.notes').textContent = mode === 'comp' ? 'Why is it comped?' : 'Why is it voided?';
   if (mode === 'void' && order.paid_pence) {
-    $('#voidRefund').textContent = `Refund ${gbp(order.paid_pence)} to the customer: ${order.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}. Card refunds are done on the card machine or in Square.`;
+    $('#voidRefund').textContent = `Refund ${gbp(order.paid_pence)} to the customer: ${order.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}. Card money goes back from the refund screen that opens next.`;
     $('#voidRefund').hidden = false;
   }
   renderReason(); $('#voidDialog').showModal();
@@ -1428,7 +1512,8 @@ function refundPlan(amount) {
   for (const p of pool) { const take = Math.min(left, p.refundable_pence); if (take > 0) { plan.push([p, take]); left -= take; } }
   return plan;
 }
-const viaSquare = () => ['terminal', 'simulate', 'square_app'].includes(state.cardMode);
+const viaProvider = () => ['terminal', 'sumup', 'simulate', 'square_app'].includes(state.cardMode);
+const providerName = () => state.cardProvider || 'Square';
 function renderRefund() {
   const o = rf.order; const { want, amount, max } = refundPart();
   $('#refundNum').textContent = `#${o.number}`;
@@ -1446,7 +1531,7 @@ function renderRefund() {
   const plan = refundPlan(amount);
   $('#refundPlan').innerHTML = !amount ? '' : 'Goes back: ' + plan.map(([p, a]) => p.method === 'cash'
     ? `<b>${gbp(a)} cash</b> from the till`
-    : `<b>${gbp(a)}</b> to ${cardName(p.card_brand, p.card_last4)} ${viaSquare() ? 'through Square' : 'on the card machine (do it there too)'}`).join(' and ')
+    : `<b>${gbp(a)}</b> to ${cardName(p.card_brand, p.card_last4)} ${viaProvider() && !/^card-/.test(p.card_payment_id || '') ? 'through ' + providerName() : 'on the card machine (do it there too)'}`).join(' and ')
     + (want > max ? ` <span class="error">· only ${gbp(max)} can come from there</span>` : '');
   $('#refundConfirm').disabled = rf.busy || !amount || !why;
   $('#refundConfirm').textContent = rf.busy ? 'Refunding…' : !amount ? 'Choose what to refund' : !why ? 'Reason needed' : `Refund ${gbp(amount)}`;
@@ -1473,8 +1558,8 @@ $('#refundConfirm').onclick = async () => {
     const fresh = o.refunds.filter((r) => !before.has(r.id));
     const pay = (r) => o.payments.find((p) => p.id === r.payment_id);
     $('#refundDone').innerHTML = '<b>Refund recorded.</b><ul>' + fresh.map((r) => `<li>${r.how === 'cash' ? `Give <b>${gbp(r.amount_pence)} cash</b> back from the till.`
-      : r.how === 'square' ? `<b>${gbp(r.amount_pence)}</b> sent back to ${cardName(pay(r)?.card_brand, pay(r)?.card_last4)} by Square${r.square_status === 'pending' ? ' (shows on their statement in a few days)' : ''}.`
-      : `Now refund <b>${gbp(r.amount_pence)}</b> on the card machine or in the Square app.`}</li>`).join('') + '</ul>';
+      : ['square', 'sumup'].includes(r.how) ? `<b>${gbp(r.amount_pence)}</b> sent back to ${cardName(pay(r)?.card_brand, pay(r)?.card_last4)} by ${r.how === 'sumup' ? 'SumUp' : 'Square'}${r.square_status === 'pending' ? ' (shows on their statement in a few days)' : ''}.`
+      : `Now refund <b>${gbp(r.amount_pence)}</b> on the card machine${state.cardMode === 'square_app' ? ' or in the Square app' : ''}.`}</li>`).join('') + '</ul>';
     $('#refundDone').hidden = false; $('#refundConfirm').hidden = true; $('#refundCancel').textContent = 'Done';
     rf.order = o; rf.busy = false;
     if (!isToday() && state.pastOrders) state.pastOrders = state.pastOrders.map((x) => (x.id === o.id ? o : x));
@@ -1938,7 +2023,7 @@ api('api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(
 api('api/tables').then((t) => { state.tables = t; }).catch(() => {});
 api('api/config').then((c) => {
   if (c.loyalty) state.loyalty = c.loyalty;
-  state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; renderBasket();
+  state.cardMode = c.card_mode; state.cardProvider = c.card_provider || null; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; readPhoneSettings(c); renderBasket();
 }).catch(() => {});
 
 // Back from the Square app: show the order number, or the retry/cash/cancel options

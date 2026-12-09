@@ -10,7 +10,7 @@
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const TYPE = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection', delivery: 'Delivery' };
   const METHOD = { card: 'Card', cash: 'Cash', split: 'Split', comp: 'Comp', unpaid: 'Pay later' };
-  const HOW = { square: 'back to card (Square)', cash: 'cash from till', card_machine: 'on the card machine' };
+  const HOW = { square: 'back to card (Square)', sumup: 'back to card (SumUp)', cash: 'cash from till', card_machine: 'on the card machine' };
   const STATUS = { new: 'New', preparing: 'Preparing', ready: 'Ready', collected: 'Done', cancelled: 'Voided' };
 
   // ---------- Dates (all in London time) ----------
