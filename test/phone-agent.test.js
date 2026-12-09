@@ -364,7 +364,12 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   assert.match(steps().at(-1).step, /backend model could not answer/); assert.match(steps().at(-1).detail, /model_not_found/);
   ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.delegation.failed', error: { code: 'x', message: 'nope' } })));
   assert.match(steps().at(-1).detail, /nope/);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.speech_started' })));
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.speech_started' })));
   ws.emit('close', 1006, Buffer.from(''));
-  assert.match(steps().at(-1).step, /lost its connection/);
+  const all = steps();
+  assert.ok(all.some((r) => /lost its connection/.test(r.step)));
+  const sum = all.find((r) => r.step === 'What happened during the call').detail;
+  assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.done/);
   assert.equal(bridge.calls.size, 0);
 });

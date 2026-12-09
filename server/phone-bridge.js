@@ -143,8 +143,15 @@ export function createPhoneBridge(db, {
         .catch((e) => log.error('Phone transfer failed', e.message)), transferDelayMs),
       hangup: () => { call.ending = true; setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).catch((e) => log.error('Phone hangup failed', e.message)), hangupDelayMs); },
     };
+    // Which kinds of event OpenAI sent during the call (names only, never what was said), so a silent call shows
+    // whether the caller was heard, whether the backend was asked, and whether it answered
+    const seenTypes = new Map();
+    const summary = () => [...seenTypes].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ') || 'none';
+    call.summarise = () => { if (!call.summarised) { call.summarised = true; note(true, 'What happened during the call', summary()); } };
     ws.on('message', (data) => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
+      const t = msg.type === 'response.event' && msg.event?.type ? `backend:${msg.event.type}` : msg.type;
+      if (t) seenTypes.set(t, (seenTypes.get(t) || 0) + 1);
       if (msg.type === 'error' || /\.failed$/.test(msg.type || '') || msg.event?.type === 'error') {
         const err = msg.error || msg.event?.error || {};
         note(false, msg.type === 'transport.failed' ? 'The call dropped' : 'OpenAI reported a problem during the call', [err.code, err.message].filter(Boolean).join(': ') || JSON.stringify(msg).slice(0, 300));
@@ -152,6 +159,7 @@ export function createPhoneBridge(db, {
       if (msg.type === 'session.closed') {
         const why = msg.reason || msg.session?.status_details || msg.status_details || msg.details;
         note(true, call.ending ? 'The call ended after the goodbye' : 'The call ended', why ? (typeof why === 'string' ? why : JSON.stringify(why)) : 'OpenAI closed the session (caller hung up, or the line dropped)');
+        call.summarise();
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
         ws.close(); calls.delete(sessionId); return;
       }
@@ -176,6 +184,7 @@ export function createPhoneBridge(db, {
     ws.on('close', (code, reason) => {
       if (calls.get(sessionId) !== call) return; // closed normally after session.closed
       calls.delete(sessionId);
+      call.summarise();
       note(false, 'The till lost its connection to the call', `code ${code}${reason?.length ? `: ${reason.toString().slice(0, 200)}` : ''}`);
     });
     ws.on('error', (e) => note(false, "Couldn't connect to the call to answer its questions", e.message));
