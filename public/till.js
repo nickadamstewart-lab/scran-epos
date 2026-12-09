@@ -18,6 +18,8 @@ const state = {
   soldOutMode: false,
   cardMode: 'manual', // terminal | simulate | manual, from /api/config
   deliveriesEnabled: true,
+  phoneOrders: false,
+  kitchenDelay: 0,
   loyalty: { min_spend_pence: 1000, sausages_for_reward: 5, reward_pence: 500 }, // from /api/config
   member: null, // loyalty member on the order being paid
   useReward: false,
@@ -79,7 +81,7 @@ function connect() {
     if (type === 'kds.staff') { state.staff = data; renderWho(); renderOrders(); }
     if (type === 'tables.updated') { state.tables = data; if ($('#floorDialog').open && !floor.edit) renderFloor(); }
     if (type === 'cash.updated' && $('#cashDialog').open && !Object.keys(cash.counts).length) loadCash().catch(() => {});
-    if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; renderBasket(); }
+    if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; readPhoneSettings(data); renderBasket(); }
     if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
     if (type === 'order.created' || type === 'order.updated') {
       const i = state.orders.findIndex((o) => o.id === data.id);
@@ -264,6 +266,25 @@ $('#deliveryToggle').onclick = async () => {
     const st = await api('api/settings', { method: 'PATCH', body: JSON.stringify({ deliveries_enabled: !state.deliveriesEnabled }) });
     state.deliveriesEnabled = st.deliveries_enabled; renderBasket();
   } catch (err) { console.error(err); }
+};
+
+// Phone line: on/off, and extra minutes the kitchen wants added to the waits the phone agent quotes
+const DELAY_STEPS = [0, 5, 10, 15, 20, 30];
+function readPhoneSettings(s) {
+  if (typeof s.phone_orders_enabled === 'boolean') state.phoneOrders = s.phone_orders_enabled;
+  if (Number.isInteger(s.kitchen_delay_minutes)) state.kitchenDelay = s.kitchen_delay_minutes;
+  $('#phoneToggle').classList.toggle('off', !state.phoneOrders);
+  $('#phoneToggle').innerHTML = `Phone: <b>${state.phoneOrders ? 'On' : 'Off'}</b>`;
+  $('#delayBtn').classList.toggle('on', state.kitchenDelay > 0);
+  $('#delayBtn').innerHTML = `Delay: <b>${state.kitchenDelay ? `+${state.kitchenDelay} min` : 'none'}</b>`;
+}
+async function patchSettings(patch) {
+  try { readPhoneSettings(await api('api/settings', { method: 'PATCH', body: JSON.stringify(patch) })); } catch (err) { console.error(err); }
+}
+$('#phoneToggle').onclick = () => patchSettings({ phone_orders_enabled: !state.phoneOrders });
+$('#delayBtn').onclick = () => {
+  const next = DELAY_STEPS.find((m) => m > state.kitchenDelay) ?? 0;
+  patchSettings({ kitchen_delay_minutes: next });
 };
 
 $('#soldOutBtn').onclick = () => {
@@ -1938,7 +1959,7 @@ api('api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(
 api('api/tables').then((t) => { state.tables = t; }).catch(() => {});
 api('api/config').then((c) => {
   if (c.loyalty) state.loyalty = c.loyalty;
-  state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; renderBasket();
+  state.cardMode = c.card_mode; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; readPhoneSettings(c); renderBasket();
 }).catch(() => {});
 
 // Back from the Square app: show the order number, or the retry/cash/cancel options

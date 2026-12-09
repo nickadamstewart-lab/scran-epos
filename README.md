@@ -55,6 +55,22 @@ Terminal sign in with "device code" and type the code it prints. It prints the `
 Sandbox testing: Square provides test device IDs that approve or decline without hardware
 (see "Terminal API sandbox testing" in Square's docs).
 
+## Phone ordering
+
+An AI phone agent can ask the till what it may tell callers, so it never makes up opening times, waits or
+whether deliveries are on. Set `PHONE_API_KEY` in `.env` and give the agent the same key; it sends
+`Authorization: Bearer <key>`. With no key, `/api/phone/*` answers 503.
+
+- `GET` or `POST /api/phone/store-status` (the agent's `get_store_status` function): open now, phone orders
+  on, collection and delivery on, today's average prep time (last 10 finished orders), orders still in the
+  kitchen, and the wait to quote.
+- Wait for collection = the larger of `phone_min_wait_minutes` (10) and average prep + orders in the kitchen
+  × `phone_minutes_per_queued_order` (2), plus `kitchen_delay_minutes`, rounded up to 5. Delivery adds
+  `delivery_extra_minutes` (15).
+- On the till: **Phone: On/Off** (off by default) and **Delay** (tap to add 5, 10, 15, 20 or 30 minutes).
+- Opening hours: `PATCH /api/settings` with `{ "opening_hours": { "mon": "08:00-15:00", ..., "sun": "" } }`.
+  Until they're set the agent is told hours aren't set and the cafe counts as open.
+
 ## How it fits together
 
 - `server/db.js`: SQLite (built into Node) schema and all business rules. Prices are stored in pence.

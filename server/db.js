@@ -1429,7 +1429,27 @@ export function dayReport(db, day = londonDay()) {
 // ---------- Settings ----------
 
 // business_name, business_address and vat_number are printed on VAT receipts
-const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '' };
+// Phone ordering (server/phone.js): phone_orders_enabled lets the phone agent take orders; kitchen_delay_minutes is
+// extra time the kitchen adds when it's slammed; phone_min_wait_minutes is the shortest wait ever quoted;
+// phone_minutes_per_queued_order is added for each order still being made; delivery_extra_minutes is added for travel.
+// opening_hours: { mon: '08:00-15:00', ..., sun: '' } (empty = closed that day); {} = not set, treated as open.
+const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '',
+  phone_orders_enabled: false, kitchen_delay_minutes: 0, phone_min_wait_minutes: 10, phone_minutes_per_queued_order: 2,
+  delivery_extra_minutes: 15, opening_hours: {} };
+export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+function checkOpeningHours(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new OrderError('Bad value for opening_hours');
+  const out = {};
+  for (const [day, span] of Object.entries(v)) {
+    if (!WEEKDAYS.includes(day)) throw new OrderError(`Unknown day ${day} in opening_hours (use mon to sun)`);
+    const t = String(span ?? '').trim();
+    if (t && !/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(t)) throw new OrderError(`Opening hours for ${day} must look like 08:00-15:00`);
+    if (t && t.slice(6) <= t.slice(0, 5)) throw new OrderError(`Opening hours for ${day} must close after they open`);
+    out[day] = t;
+  }
+  return out;
+}
 
 export function getSettings(db) {
   const out = { ...SETTING_DEFAULTS };
@@ -1443,7 +1463,8 @@ export function updateSettings(db, patch) {
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in SETTING_DEFAULTS)) throw new OrderError(`Unknown setting ${k}`);
     if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
-    const value = typeof v === 'string' ? v.trim().slice(0, 300) : v;
+    if (typeof v === 'number' && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
+    const value = k === 'opening_hours' ? checkOpeningHours(v) : typeof v === 'string' ? v.trim().slice(0, 300) : v;
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(value));
   }
   return getSettings(db);

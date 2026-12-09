@@ -9,6 +9,7 @@ import { mountKds, getStaff } from './kds.js';
 import { mountManagement } from './management.js';
 import { mountCash } from './cashup.js';
 import { mountMenuEdit } from './menu-edit.js';
+import { mountPhone } from './phone.js';
 import { receiptHtml } from './receipt.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -315,6 +316,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   mountCash(app, db, broadcast);
   mountMenuEdit(app, db, broadcast);
   mountManagement(app, db, options.management);
+  mountPhone(app, db, options.phone);
 
   app.use((err, _req, res, _next) => {
     if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });

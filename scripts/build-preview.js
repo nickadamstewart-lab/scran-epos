@@ -22,7 +22,7 @@ const shim = `
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   // Fake card reader: approves 4 seconds after the amount is sent, unless cancelled first
   const checkouts = new Map();
-  const settings = { deliveries_enabled: true };
+  const settings = { deliveries_enabled: true, phone_orders_enabled: false, kitchen_delay_minutes: 0 };
   let TABLES = ${JSON.stringify(tables)};
   const group = (o, to) => {
     const g = to.group_id ?? to.id; to.group_id = g;
