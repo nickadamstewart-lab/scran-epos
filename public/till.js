@@ -3,6 +3,13 @@ const $ = (s) => document.querySelector(s);
 const gbp = (p) => '£' + (p / 100).toFixed(2);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// UK numbers on screen start with 0, not +44: "+447700900123" → "07700 900123". Stored numbers are left as they are.
+function ukPhone(p) {
+  if (!p) return p || '';
+  const t = String(p).replace(/[\s()-]/g, '');
+  const local = /^(\+44|0044)\d{9,10}$/.test(t) ? '0' + t.replace(/^(\+44|0044)/, '').replace(/^0/, '') : t;
+  return /^0\d{10}$/.test(local) ? `${local.slice(0, 5)} ${local.slice(5)}` : String(p);
+}
 const state = {
   amend: null, // { order } while front of house is changing an order that's in the kitchen
   menu: { categories: [] },
@@ -381,7 +388,7 @@ function callCard(c) {
   if (st.live) phoneDesk.openCalls.add(c.call_id);
   return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
-      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
     </button>
     ${st.live ? `<button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
@@ -424,11 +431,11 @@ function renderPhoneDesk() {
         ${sw('ignore_opening_hours', 'Ignore opening hours', p.ignore_opening_hours, 'For testing: take orders even when closed')}
         ${sw('deliveries_enabled', 'Deliveries', p.deliveries_enabled)}
       </div>
-      ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(f.customer_phone || '')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
+      ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(ukPhone(f.customer_phone))} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
       <h3 class="phone-h">Calls</h3>
       ${d.calls.slice(0, 15).map(callCard).join('') || '<p class="muted">No calls yet.</p>'}
       <h3 class="phone-h">Ring back</h3>
-      ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(c.customer_phone)}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
+      ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(ukPhone(c.customer_phone))}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
       <h3 class="phone-h">Booked in today</h3>
       ${bookings.map(bookingRow).join('') || '<p class="muted">No bookings today.</p>'}
       ${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').length ? `<h3 class="phone-h">Feedback</h3>${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').map((f) => `<div class="phone-row"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Read</button></div>`).join('')}` : ''}
@@ -495,7 +502,7 @@ function renderPhoneDesk() {
 function bookingRow(b) {
   const st = { confirmed: '', arrived: 'Arrived', no_show: 'No show', cancelled: 'Cancelled' }[b.status];
   return `<div class="phone-row booking ${esc(b.status)}"><div><b>${esc(b.time)}</b> ${esc(b.customer_name)} · ${b.party_size} ${b.party_size === 1 ? 'person' : 'people'}${b.purpose && b.purpose !== 'general_visit' ? ` · ${esc(topicLabel(b.purpose))}` : ''}${st ? ` · <i>${st}</i>` : ''}
-    <small>${esc(b.ref)}${b.date !== localDate() ? ` · ${niceDate(b.date)}` : ''}${b.customer_phone ? ` · ${esc(b.customer_phone)}` : ''}${b.requirements ? ` · ${esc(b.requirements)}` : ''}${b.notes ? ` · ${esc(b.notes)}` : ''}${b.source === 'ai_telephone' ? ' · booked by phone' : ''}</small></div>
+    <small>${esc(b.ref)}${b.date !== localDate() ? ` · ${niceDate(b.date)}` : ''}${b.customer_phone ? ` · ${esc(ukPhone(b.customer_phone))}` : ''}${b.requirements ? ` · ${esc(b.requirements)}` : ''}${b.notes ? ` · ${esc(b.notes)}` : ''}${b.source === 'ai_telephone' ? ' · booked by phone' : ''}</small></div>
     ${b.status === 'confirmed' ? `<span class="phone-acts"><button type="button" class="ghost" data-bk="${b.id}" data-st="arrived">Arrived</button><button type="button" class="ghost" data-bk="${b.id}" data-st="no_show">No show</button><button type="button" class="ghost" data-bk="${b.id}" data-st="cancelled">Cancel</button></span>`
       : `<span class="phone-acts"><button type="button" class="ghost" data-bk="${b.id}" data-st="confirmed">Undo</button></span>`}</div>`;
 }
@@ -1423,7 +1430,7 @@ function renderOrders() {
         ${o.table_ref ? `<span class="grp">Table ${esc(o.table_ref)}</span>` : ''}
         ${o.group_id != null ? `<span class="grp">Linked: ${state.orders.filter((x) => x.group_id === o.group_id && x.id !== o.id).map((x) => '#' + x.number).join(' ')}</span>` : ''}
         <span class="meta">${new Date(o.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' })} · ${TYPE_LABEL[o.order_type]}${o.customer_name ? ' · ' + esc(o.customer_name) : ''} · ${gbp(o.total_pence)} ${o.payment_method}</span>
-        ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(o.customer_phone)}</div>` : ''}
+        ${o.order_type === 'delivery' ? `<div class="addr">${esc(o.delivery_address)} · ${esc(ukPhone(o.customer_phone))}</div>` : ''}
         ${o.discount_pence ? `<div class="meta">${o.discount_kind === 'comp' ? 'Comped' : 'Discount −' + gbp(o.discount_pence)} · ${esc(o.discount_reason || '')}</div>` : ''}
         ${o.loyalty_reward_pence ? `<div class="meta">Loyalty reward −${gbp(o.loyalty_reward_pence)}</div>` : ''}
         ${o.payments && o.payments.length > 1 ? `<div class="meta">Paid ${o.payments.map((p) => gbp(p.amount_pence) + ' ' + p.method).join(', ')}</div>` : ''}
@@ -2138,7 +2145,7 @@ function renderMember() {
 function pickMember(m) {
   state.member = m; state.useReward = !!m.reward_ready;
   $('#custName').value = m.name;
-  if (state.orderType === 'delivery' && !$('#custPhone').value.trim()) $('#custPhone').value = prettyPhone(m.phone);
+  if (state.orderType === 'delivery' && !$('#custPhone').value.trim()) $('#custPhone').value = ukPhone(m.phone);
   $('#loyaltyDialog').close(); renderMember(); renderPay();
 }
 $('#loyaltyBtn').onclick = () => {
@@ -2160,7 +2167,7 @@ $('#loyaltyQ').addEventListener('input', () => {
     const list = q.length >= 2 ? await api(`api/customers?q=${encodeURIComponent(q)}`).catch(() => []) : [];
     if (mine !== loyaltySearch) return;
     $('#loyaltyResults').innerHTML = list.length ? list.map((c) => `<li><button type="button" data-member="${c.id}">
-      <span><b>${esc(c.name)}</b><small>${esc(prettyPhone(c.phone))}${c.email ? ' · ' + esc(c.email) : ''}</small></span>
+      <span><b>${esc(c.name)}</b><small>${esc(ukPhone(c.phone))}${c.email ? ' · ' + esc(c.email) : ''}</small></span>
       <span class="sausages">${sausages(c.sausages)}${c.reward_ready ? ' <b class="ready">Reward ready</b>' : ''}</span></button></li>`).join('')
       : q.length >= 2 ? '<li class="meta">No member found. Add them below.</li>' : '';
     $('#loyaltyResults')._list = list;
