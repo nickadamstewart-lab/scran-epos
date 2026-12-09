@@ -316,7 +316,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   mountCash(app, db, broadcast);
   mountMenuEdit(app, db, broadcast);
   mountManagement(app, db, options.management);
-  mountPhone(app, db, options.phone);
+  mountPhone(app, db, { broadcast, ...options.phone });
 
   app.use((err, _req, res, _next) => {
     if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });

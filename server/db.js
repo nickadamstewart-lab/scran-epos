@@ -559,7 +559,7 @@ export function setItemStock(db, id, { mode, count } = {}) {
 }
 
 // needs: Map(item_id → how many more this change uses; negative gives some back). Throws if a counted item would go below 0.
-function checkStock(db, needs) {
+export function checkStock(db, needs) {
   const get = db.prepare('SELECT name, stock_count FROM items WHERE id = ?');
   for (const [itemId, n] of needs) {
     if (n <= 0) continue;
@@ -653,7 +653,7 @@ function insertLine(db, orderId, l, orderType) {
 }
 
 /** Prices one order line from the menu (or a custom open-price line). Throws OrderError if it isn't valid. */
-function priceLine(db, line, { allowSoldOut = false } = {}) {
+export function priceLine(db, line, { allowSoldOut = false } = {}) {
   const getItem = db.prepare('SELECT * FROM items WHERE id = ? AND active = 1');
   const getLinks = db.prepare(`SELECT g.* FROM item_modifier_groups l JOIN modifier_groups g ON g.id = l.group_id WHERE l.item_id = ?`);
   const getMod = db.prepare('SELECT m.*, g.name AS group_name FROM modifiers m JOIN modifier_groups g ON g.id = m.group_id WHERE m.id = ? AND m.active = 1');
@@ -1435,7 +1435,11 @@ export function dayReport(db, day = londonDay()) {
 // opening_hours: { mon: '08:00-15:00', ..., sun: '' } (empty = closed that day); {} = not set, treated as open.
 const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', business_address: '', vat_number: '',
   phone_orders_enabled: false, kitchen_delay_minutes: 0, phone_min_wait_minutes: 10, phone_minutes_per_queued_order: 2,
-  delivery_extra_minutes: 15, opening_hours: {} };
+  delivery_extra_minutes: 15, opening_hours: {},
+  // Delivery area as outward codes or sectors, comma separated ('S65, S60 3'); '' = not set, staff check the address
+  delivery_postcodes: '', delivery_charge_pence: 0, delivery_min_spend_pence: 0,
+  // Number the phone agent hands callers to when they ask for a person, e.g. '01709 123456'
+  staff_phone_number: '' };
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
 function checkOpeningHours(v) {
@@ -1463,7 +1467,8 @@ export function updateSettings(db, patch) {
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in SETTING_DEFAULTS)) throw new OrderError(`Unknown setting ${k}`);
     if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
-    if (typeof v === 'number' && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
+    if (typeof v === 'number' && k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 100000)) throw new OrderError(`${k} must be a whole number of pence`);
+    if (typeof v === 'number' && !k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
     const value = k === 'opening_hours' ? checkOpeningHours(v) : typeof v === 'string' ? v.trim().slice(0, 300) : v;
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(value));
   }

@@ -1,0 +1,337 @@
+[
+  {
+    "name": "get_store_status",
+    "endpoint": "POST https://scran.cafe/till/api/phone/store-status",
+    "definition": {
+      "name": "get_store_status",
+      "description": "Retrieve the current live operating status of Scran from the EPOS: whether the cafe is open, taking phone orders, collections and deliveries, the current wait for collection and delivery, payment options and any temporary restrictions. Call it at the start of every call, whenever a customer asks about waiting times or service availability, and again just before placing an order. Never assume or invent operating status or waiting times.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "get_menu",
+    "endpoint": "POST https://scran.cafe/till/api/phone/menu",
+    "definition": {
+      "name": "get_menu",
+      "description": "Get the live Scran menu from the EPOS: items, prices, whether each is available or sold out, and the choices for each item (bread, butter, extras, sauces) with their ids and extra cost. Use search to look up what the customer asked for, e.g. \"bacon\". Only offer items and choices this returns.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "search": {
+            "type": "string",
+            "description": "A word from the item or category name to narrow the menu, e.g. \"bacon\" or \"drinks\". Empty string for the whole menu."
+          }
+        },
+        "required": [
+          "search"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "check_delivery_address",
+    "endpoint": "POST https://scran.cafe/till/api/phone/check-delivery-address",
+    "definition": {
+      "name": "check_delivery_address",
+      "description": "Check whether Scran delivers to a postcode, and get the delivery charge and minimum spend. Call it as soon as a delivery customer gives their postcode.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "postcode": {
+            "type": "string",
+            "description": "The customer's full UK postcode, e.g. \"S65 2AB\""
+          }
+        },
+        "required": [
+          "postcode"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "calculate_order",
+    "endpoint": "POST https://scran.cafe/till/api/phone/calculate-order",
+    "definition": {
+      "name": "calculate_order",
+      "description": "Check and price the order so far without placing it. Returns each line with its price, the total, and a problems list: missing choices to ask about (with the options), sold out items, or delivery limits. Call it every time the order changes and before reading the order back. Only place the order when ready_to_place is true.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "order_type": {
+            "type": "string",
+            "enum": [
+              "collection",
+              "delivery"
+            ],
+            "description": "Collection or delivery"
+          },
+          "items": {
+            "type": "array",
+            "description": "Every item on the order, using item_id and modifier_id values from get_menu.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "item_id": {
+                  "type": "integer",
+                  "description": "item_id from get_menu"
+                },
+                "quantity": {
+                  "type": "integer",
+                  "description": "How many of this item, with these exact choices"
+                },
+                "modifier_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "modifier_id of every choice the customer made for this item (bread, butter, extras, sauces)"
+                },
+                "notes": {
+                  "type": "string",
+                  "description": "Any special request for this item that is not a listed choice, in a few words. Empty string if none."
+                }
+              },
+              "required": [
+                "item_id",
+                "quantity",
+                "modifier_ids",
+                "notes"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "postcode": {
+            "type": "string",
+            "description": "Delivery postcode, or empty string for collection"
+          }
+        },
+        "required": [
+          "order_type",
+          "items",
+          "postcode"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "get_estimated_wait_time",
+    "endpoint": "POST https://scran.cafe/till/api/phone/wait-time",
+    "definition": {
+      "name": "get_estimated_wait_time",
+      "description": "Get the live wait for this order, as minutes, a range to say to the customer and the clock time it should be ready. Bigger orders take a little longer.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "order_type": {
+            "type": "string",
+            "enum": [
+              "collection",
+              "delivery"
+            ],
+            "description": "Collection or delivery"
+          },
+          "item_count": {
+            "type": "integer",
+            "description": "Total number of items on the order (item_count from calculate_order)"
+          }
+        },
+        "required": [
+          "order_type",
+          "item_count"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "get_available_time_slots",
+    "endpoint": "POST https://scran.cafe/till/api/phone/time-slots",
+    "definition": {
+      "name": "get_available_time_slots",
+      "description": "Check whether the customer can order for a later time or another day. Call it when they ask to order for later.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "create_order",
+    "endpoint": "POST https://scran.cafe/till/api/phone/create-order",
+    "definition": {
+      "name": "create_order",
+      "description": "Place the order on the EPOS so the kitchen starts it. Only call this after reading the whole order back and the customer has clearly said yes. Use the call id as request_id so the same order is never placed twice. If it returns an error, tell the customer the order has not been placed and deal with the problem. Never say an order is placed unless this returns placed: true.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The unique id of this phone call"
+          },
+          "order_type": {
+            "type": "string",
+            "enum": [
+              "collection",
+              "delivery"
+            ],
+            "description": "Collection or delivery"
+          },
+          "customer_name": {
+            "type": "string",
+            "description": "Name for the order"
+          },
+          "customer_phone": {
+            "type": "string",
+            "description": "Customer's phone number (the caller id if they confirm it)"
+          },
+          "delivery_address": {
+            "type": "string",
+            "description": "House number and street for delivery, or empty string for collection"
+          },
+          "postcode": {
+            "type": "string",
+            "description": "Delivery postcode, or empty string for collection"
+          },
+          "items": {
+            "type": "array",
+            "description": "Every item on the order, using item_id and modifier_id values from get_menu.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "item_id": {
+                  "type": "integer",
+                  "description": "item_id from get_menu"
+                },
+                "quantity": {
+                  "type": "integer",
+                  "description": "How many of this item, with these exact choices"
+                },
+                "modifier_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "modifier_id of every choice the customer made for this item (bread, butter, extras, sauces)"
+                },
+                "notes": {
+                  "type": "string",
+                  "description": "Any special request for this item that is not a listed choice, in a few words. Empty string if none."
+                }
+              },
+              "required": [
+                "item_id",
+                "quantity",
+                "modifier_ids",
+                "notes"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "notes": {
+            "type": "string",
+            "description": "Any note for the whole order, or empty string"
+          }
+        },
+        "required": [
+          "request_id",
+          "order_type",
+          "customer_name",
+          "customer_phone",
+          "delivery_address",
+          "postcode",
+          "items",
+          "notes"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "get_order_status",
+    "endpoint": "POST https://scran.cafe/till/api/phone/order-status",
+    "definition": {
+      "name": "get_order_status",
+      "description": "Check on an order placed today. Needs the order number and the phone number the order was placed with; it only answers if both match.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "order_number": {
+            "type": "integer",
+            "description": "The order number the customer was given"
+          },
+          "customer_phone": {
+            "type": "string",
+            "description": "The phone number on the order"
+          }
+        },
+        "required": [
+          "order_number",
+          "customer_phone"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "send_payment_link",
+    "endpoint": "POST https://scran.cafe/till/api/phone/payment-link",
+    "definition": {
+      "name": "send_payment_link",
+      "description": "Send the customer a link to pay by card. Call it only if the customer asks to pay now.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "order_number": {
+            "type": "integer",
+            "description": "The order number"
+          }
+        },
+        "required": [
+          "order_number"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "name": "transfer_to_staff",
+    "endpoint": "POST https://scran.cafe/till/api/phone/transfer-to-staff",
+    "definition": {
+      "name": "transfer_to_staff",
+      "description": "Get the number to put the caller through to a member of staff. Use it for allergies, complaints, if you cannot understand the caller after two tries, or if they ask for a person.",
+      "strict": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Why, in a few words, e.g. \"allergy question\""
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]

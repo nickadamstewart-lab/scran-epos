@@ -67,6 +67,23 @@ whether deliveries are on. Set `PHONE_API_KEY` in `.env` and give the agent the 
 - Wait for collection = the larger of `phone_min_wait_minutes` (10) and average prep + orders in the kitchen
   × `phone_minutes_per_queued_order` (2), plus `kitchen_delay_minutes`, rounded up to 5. Delivery adds
   `delivery_extra_minutes` (15).
+- The other functions, all `POST` with a JSON body (or `GET` with a query), all under `/api/phone/`:
+
+  | Function | Path | What it does |
+  |---|---|---|
+  | `get_menu` | `menu` | Live menu with item and choice ids, prices, sold out; `search` narrows it |
+  | `check_delivery_address` | `check-delivery-address` | Postcode format, inside `delivery_postcodes`, charge, minimum spend |
+  | `calculate_order` | `calculate-order` | Prices the order, lists choices still to ask, sold out items, delivery limits |
+  | `get_estimated_wait_time` | `wait-time` | Wait for this order (plus a minute per item over four) and the clock time |
+  | `get_available_time_slots` | `time-slots` | Says orders for later aren't taken yet |
+  | `create_order` | `create-order` | Places an unpaid collection or delivery order (`taken_by: phone`, notes start "PHONE ORDER"); `request_id` stops duplicates |
+  | `get_order_status` | `order-status` | Today's order by number, only if the phone number matches |
+  | `send_payment_link` | `payment-link` | Says card payment by phone isn't set up yet |
+  | `transfer_to_staff` | `transfer-to-staff` | Returns `staff_phone_number` and pops a message on the till |
+
+  The definitions to paste into the agent are in `docs/phone-agent-functions.json`.
+- Settings for delivery: `delivery_postcodes` (`"S65, S60 3"`, empty = staff check), `delivery_charge_pence`
+  (written on the ticket, as the till has no delivery charge line yet), `delivery_min_spend_pence`.
 - On the till: **Phone: On/Off** (off by default) and **Delay** (tap to add 5, 10, 15, 20 or 30 minutes).
 - Opening hours: `PATCH /api/settings` with `{ "opening_hours": { "mon": "08:00-15:00", ..., "sun": "" } }`.
   Until they're set the agent is told hours aren't set and the cafe counts as open.
