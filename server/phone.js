@@ -50,7 +50,8 @@ export function storeStatus(db, now = new Date()) {
   const day = londonDay(now);
   // Special hours for today (Christmas Eve, a closure) override the weekly hours
   const special = s.special_hours?.[day];
-  const hours = special !== undefined ? openNow({ [londonClock(now).day]: special }, now) : openNow(s.opening_hours, now);
+  let hours = special !== undefined ? openNow({ [londonClock(now).day]: special }, now) : openNow(s.opening_hours, now);
+  if (s.ignore_opening_hours) hours = { ...hours, is_open: true };
   const prep = recentPrepMinutes(db, day);
   // Only tickets from the last 3 hours count as queued; older ones were forgotten on the screen
   const since = new Date(now.getTime() - 3 * 3600000).toISOString();

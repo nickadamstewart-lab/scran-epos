@@ -1451,6 +1451,8 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   // phone_agent_enabled: answer calls at all. phone_sandbox: test mode, nothing real is created.
   // ai_capabilities: switch each part off on its own (phone ordering itself is phone_orders_enabled).
   phone_agent_enabled: false, phone_sandbox: true,
+  // ignore_opening_hours: while testing, the phone takes orders whatever the opening hours say
+  ignore_opening_hours: true,
   ai_capabilities: { bookings: true, transfers: true, callbacks: true, feedback: true, cafe_info: true, slam_info: true, payment_links: false },
   // special_hours: { '2026-12-25': '', '2026-12-24': '09:00-12:00' } overrides opening_hours on a date ('' = closed)
   special_hours: {},

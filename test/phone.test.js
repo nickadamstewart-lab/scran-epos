@@ -103,7 +103,13 @@ test('deliveries off and closed hours show up in the status', () => {
   assert.equal(s.estimated_delivery_minutes, null);
   assert.match(s.temporary_restrictions.join(' '), /collection only/);
 
+  // While testing, opening hours are ignored (the default)
   updateSettings(db, { opening_hours: { wed: '12:00-15:00' } });
+  s = storeStatus(db, WED_11);
+  assert.equal(s.is_open, true);
+  assert.equal(s.telephone_orders_enabled, true);
+
+  updateSettings(db, { ignore_opening_hours: false });
   s = storeStatus(db, WED_11);
   assert.equal(s.is_open, false);
   assert.equal(s.telephone_orders_enabled, false);
