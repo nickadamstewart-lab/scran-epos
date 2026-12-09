@@ -6,6 +6,7 @@ RUN npm ci --omit=dev
 COPY server ./server
 COPY public ./public
 COPY scripts ./scripts
+COPY docs/phone-agent-functions.json ./docs/phone-agent-functions.json
 COPY data/menu.seed.json ./data/menu.seed.json
 VOLUME /data
 EXPOSE 3000
