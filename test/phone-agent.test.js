@@ -459,3 +459,10 @@ test('transcripts are deleted 2 hours after they were spoken', () => {
   phoneDashboard(db, NOW);
   assert.deepEqual(db.prepare('SELECT call_id FROM phone_transcript').all().map((r) => r.call_id), ['new']);
 });
+
+test('the call starts knowing whether phone orders are being taken', () => {
+  const s = getSettings(fresh());
+  const text = (st) => sessionConfig(s, {}, st).input[0].content[0].text;
+  assert.match(text({ telephone_orders_enabled: true, delivery_enabled: false, temporary_restrictions: [] }), /ARE taking phone orders/);
+  assert.match(text({ telephone_orders_enabled: false, delivery_enabled: false, temporary_restrictions: ['Closed right now.'] }), /NOT taking phone orders: Closed right now\. .*before taking any items/);
+});

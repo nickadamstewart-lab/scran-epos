@@ -420,6 +420,7 @@ function renderPhoneDesk() {
         ${sw('phone_agent_enabled', 'Answer the phone', p.phone_agent_enabled, 'The AI answers calls. Off = callers hear busy.')}
         ${sw('phone_sandbox', 'Test mode', p.phone_sandbox, 'Nothing real is ordered or booked')}
         ${sw('phone_orders_enabled', 'Take phone orders', p.phone_orders_enabled)}
+        ${sw('ignore_opening_hours', 'Ignore opening hours', p.ignore_opening_hours, 'For testing: take orders even when closed')}
         ${sw('deliveries_enabled', 'Deliveries', p.deliveries_enabled)}
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(f.customer_phone || '')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}

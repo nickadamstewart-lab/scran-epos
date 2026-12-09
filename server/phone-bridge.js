@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import WebSocketLib from 'ws';
 import { getSettings } from './db.js';
 import { runPhoneFunction, startCall } from './phone-agent.js';
+import { storeStatus } from './phone.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
@@ -91,8 +92,15 @@ Short replies, one question at a time, let the caller lead.`;
 // OpenAI's own voices are plain names; a custom voice goes as { id }. Custom voice ids aren't plain lower-case words.
 const voiceFor = (v) => (!v ? 'marin' : /^[a-z]+$/.test(v.trim()) ? v.trim() : { id: v.trim() });
 
+// What the till says about ordering as the call connects, so a closed café is known before any order is taken
+function orderingNote(st) {
+  if (!st) return '';
+  if (st.telephone_orders_enabled) return `\nRight now we ARE taking phone orders for collection${st.delivery_enabled ? ' and delivery' : ' (deliveries are off)'}.`;
+  return `\nRight now we are NOT taking phone orders: ${st.temporary_restrictions.join(' ')} If the caller wants to order, tell them straight away, before taking any items, and offer anything else you can help with.`;
+}
+
 /** The session the till asks OpenAI to run for one call. */
-export function sessionConfig(settings, env = process.env) {
+export function sessionConfig(settings, env = process.env, status = null) {
   const greeting = settings.phone_greeting || DEFAULT_GREETING;
   const responses = {
     instructions: settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT,
@@ -113,7 +121,7 @@ export function sessionConfig(settings, env = process.env) {
     audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
     // Without this the voice waits for the caller to speak first
-    input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `The call has just connected. Greet the caller now with exactly: "${greeting}"` }] }],
+    input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `The call has just connected. Greet the caller now with exactly: "${greeting}"${orderingNote(status)}` }] }],
   };
 }
 
@@ -290,7 +298,7 @@ export function createPhoneBridge(db, {
     startCall(db, sessionId, caller, now());
     note(true, `Call from ${caller || 'a withheld number'} reached the till`);
     try {
-      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env) });
+      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env, storeStatus(db, now())) });
       note(true, 'OpenAI answered the call');
       attach(sessionId, caller);
       broadcast('phone.call', { started: true });
