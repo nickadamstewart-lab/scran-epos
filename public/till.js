@@ -362,6 +362,19 @@ async function loadBookings() {
   phoneDesk.bookings = phoneDesk.day.bookings;
 }
 
+// Call length as 4:05 (or 1:02:10 for anything over an hour)
+function callLength(ms) {
+  const t = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+function callDuration(c, live) {
+  if (live) return `<span class="call-len" data-since="${esc(c.started_at)}">${callLength(Date.now() - new Date(c.started_at))}</span>`;
+  if (!c.ended_at) return '';
+  return `<span class="call-len">${callLength(new Date(c.ended_at) - new Date(c.started_at))}</span>`;
+}
+// Live calls count up every second
+setInterval(() => { document.querySelectorAll('.call-len[data-since]').forEach((el) => { el.textContent = callLength(Date.now() - new Date(el.dataset.since)); }); }, 1000);
+
 // One card per call: when, who, what it came to (✓ sorted / ! not sorted / LIVE), tap for the conversation
 phoneDesk.openCalls = new Set();
 function callCard(c) {
@@ -372,10 +385,11 @@ function callCard(c) {
   if (st.live) phoneDesk.openCalls.add(c.call_id);
   return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
-      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''}</span>${pill}
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
     </button>
+    ${st.live ? `<button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
-    <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript for this call.</p>'}</div>
+    <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
 }
 function transcriptHtml(lines) {
@@ -411,6 +425,7 @@ function renderPhoneDesk() {
         ${sw('phone_agent_enabled', 'Answer the phone', p.phone_agent_enabled, 'The AI answers calls. Off = callers hear busy.')}
         ${sw('phone_sandbox', 'Test mode', p.phone_sandbox, 'Nothing real is ordered or booked')}
         ${sw('phone_orders_enabled', 'Take phone orders', p.phone_orders_enabled)}
+        ${sw('ignore_opening_hours', 'Ignore opening hours', p.ignore_opening_hours, 'For testing: take orders even when closed')}
         ${sw('deliveries_enabled', 'Deliveries', p.deliveries_enabled)}
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(f.customer_phone || '')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
@@ -531,6 +546,13 @@ $('#phoneBody').addEventListener('click', async (e) => {
     const id = b.dataset.callToggle; const box = b.closest('.call-card').querySelector('.call-transcript');
     box.hidden = !box.hidden;
     if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
+    return;
+  }
+  if (b?.dataset.sendStaff) { // staff take over a live call: the AI puts it straight through to the Scran phone
+    if (!confirm('Put this caller through to the Scran phone now? The AI will stop and your phone will ring.')) return;
+    showPhoneError(''); b.disabled = true; b.textContent = 'Putting through…';
+    try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.sendStaff)}/send-to-staff`, { method: 'POST' }); b.textContent = '✓ Ringing the Scran phone'; }
+    catch (err) { b.disabled = false; b.textContent = '📞 Send to Scran phone'; showPhoneError(err.message); }
     return;
   }
   if (!b || !(b.dataset.cbDone || b.dataset.fbDone || b.dataset.bk || b.dataset.bday || b.dataset.unblock || b.dataset.closeday)) return; // e.g. a form's submit button

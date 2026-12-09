@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import WebSocketLib from 'ws';
 import { getSettings } from './db.js';
 import { runPhoneFunction, startCall } from './phone-agent.js';
+import { storeStatus } from './phone.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
@@ -91,8 +92,15 @@ Short replies, one question at a time, let the caller lead.`;
 // OpenAI's own voices are plain names; a custom voice goes as { id }. Custom voice ids aren't plain lower-case words.
 const voiceFor = (v) => (!v ? 'marin' : /^[a-z]+$/.test(v.trim()) ? v.trim() : { id: v.trim() });
 
+// What the till says about ordering as the call connects, so a closed café is known before any order is taken
+function orderingNote(st) {
+  if (!st) return '';
+  if (st.telephone_orders_enabled) return `\nRight now we ARE taking phone orders for collection${st.delivery_enabled ? ' and delivery' : ' (deliveries are off)'}.`;
+  return `\nRight now we are NOT taking phone orders: ${st.temporary_restrictions.join(' ')} If the caller wants to order, tell them straight away, before taking any items, and offer anything else you can help with.`;
+}
+
 /** The session the till asks OpenAI to run for one call. */
-export function sessionConfig(settings, env = process.env) {
+export function sessionConfig(settings, env = process.env, status = null) {
   const greeting = settings.phone_greeting || DEFAULT_GREETING;
   const responses = {
     instructions: settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT,
@@ -113,12 +121,14 @@ export function sessionConfig(settings, env = process.env) {
     audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
     // Without this the voice waits for the caller to speak first
-    input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `The call has just connected. Greet the caller now with exactly: "${greeting}"` }] }],
+    input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `The call has just connected. Greet the caller now with exactly: "${greeting}"${orderingNote(status)}` }] }],
   };
 }
 
 // The end of a goodbye in what the voice said: "bye", "goodbye", "ta-ra", "see you soon", "take care"
 const GOODBYE = /\b(good)?bye( now| then| for now)?\b|\bta[- ]?ra\b|\bsee (you|ya)( soon| later| then)?\b|\btake care\b/i;
+
+export const TRANSCRIPT_KEEP_MS = 2 * 3600000;
 
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
@@ -139,8 +149,10 @@ export function createPhoneBridge(db, {
     out.call(log, `Phone line: ${step}${detail ? ` (${String(detail).slice(0, 400)})` : ''}`);
   };
   const seen = new Set(); // webhook ids already handled (OpenAI retries)
-  // Transcripts are kept for 30 days, then deleted
-  try { db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now().getTime() - 30 * 86400000).toISOString()); } catch { /* table made by initPhoneAgent */ }
+  // Transcripts are kept for 2 hours only (Nick's rule), checked every 5 minutes and whenever the Phone screen loads
+  const purge = () => { try { db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now().getTime() - TRANSCRIPT_KEEP_MS).toISOString()); } catch { /* table made by initPhoneAgent */ } };
+  purge();
+  setInterval(purge, 5 * 60000).unref?.();
 
   const post = async (path, body) => {
     const res = await fetchImpl(`${base}${path}`, { method: 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -286,7 +298,7 @@ export function createPhoneBridge(db, {
     startCall(db, sessionId, caller, now());
     note(true, `Call from ${caller || 'a withheld number'} reached the till`);
     try {
-      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env) });
+      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env, storeStatus(db, now())) });
       note(true, 'OpenAI answered the call');
       attach(sessionId, caller);
       broadcast('phone.call', { started: true });
@@ -297,7 +309,33 @@ export function createPhoneBridge(db, {
     return 200;
   }
 
-  return { handleWebhook, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
+  /**
+   * Staff watching a live transcript take the call: the line is put straight through to the Scran phone.
+   * The AI stops: no goodbye hang-up, and the transfer is logged like any other.
+   */
+  async function sendToStaff(sessionId) {
+    const call = calls.get(sessionId);
+    if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
+    const s = getSettings(db);
+    if (!s.staff_phone_number) throw Object.assign(new Error('Set the Scran phone number in Phone settings first.'), { status: 400 });
+    if (call.handedOver) return { ok: true, already: true };
+    call.handedOver = true; call.ending = true;
+    clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
+    db.prepare('INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES (?, ?, ?, ?, ?)')
+      .run(sessionId, 'staff_takeover', 'Sent to the Scran phone from the till', 'initiated', now().toISOString());
+    try {
+      await post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(s.staff_phone_number)}` });
+      note(true, `Staff sent the call to the Scran phone (${s.staff_phone_number})`);
+    } catch (e) {
+      call.handedOver = false; call.ending = false;
+      note(false, "The call couldn't be put through to the Scran phone", e.message);
+      throw Object.assign(new Error("Couldn't put the call through. Try again, or ring the caller back."), { status: 502 });
+    }
+    broadcast('phone.call', { transferred: true });
+    return { ok: true };
+  }
+
+  return { handleWebhook, sendToStaff, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
 }
 
 export function mountPhoneBridge(app, db, opts = {}) {
@@ -305,6 +343,10 @@ export function mountPhoneBridge(app, db, opts = {}) {
   // Signed by OpenAI (not the phone key); needs the raw body, which app.js keeps for this path
   app.post('/api/phone/openai/webhook', async (req, res, next) => {
     try { res.status(await bridge.handleWebhook(req.rawBody || Buffer.from(''), req.headers)).end(); } catch (e) { next(e); }
+  });
+  // Till Phone screen (staff side, behind the till's sign-in): put a live call through to the Scran phone
+  app.post('/api/phone-admin/calls/:id/send-to-staff', async (req, res) => {
+    try { res.json(await bridge.sendToStaff(req.params.id)); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
   });
   return bridge;
 }

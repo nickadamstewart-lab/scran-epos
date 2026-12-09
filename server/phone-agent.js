@@ -340,7 +340,7 @@ function paymentLink(db, a) {
 
 function transferToStaff(db, a, ctx) {
   const s = getSettings(db);
-  const open = openNow(s.opening_hours, ctx.now).is_open;
+  const open = s.ignore_opening_hours || openNow(s.opening_hours, ctx.now).is_open;
   const available = !!s.staff_phone_number && open;
   const status = !available ? 'unavailable' : ctx.transfer ? 'initiated' : 'pending_telephony';
   const { lastInsertRowid } = db.prepare('INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES (?, ?, ?, ?, ?)')
@@ -685,6 +685,7 @@ export function callStatus(db, c, now = new Date()) {
   }
   if (c.booking_id) return { label: 'Table booked', complete: true };
   if (c.sandbox && fns.has('create_order')) return { label: 'Test order (nothing placed)', complete: true };
+  if (db.prepare("SELECT 1 FROM phone_transfers WHERE call_id = ? AND reason = 'staff_takeover'").get(c.call_id)) return { label: 'Sent to the Scran phone', complete: true };
   if (fns.has('transfer_to_staff')) return { label: 'Put through to staff', complete: true };
   if (fns.has('request_callback')) return { label: 'Callback requested', complete: true };
   if (c.outcome && c.outcome !== 'caller_hung_up' && OUTCOME_LABEL[c.outcome]) {
@@ -695,12 +696,16 @@ export function callStatus(db, c, now = new Date()) {
   return { label: 'Hung up', complete: false };
 }
 
-export function callTranscript(db, callId) {
+// Transcripts are deleted after 2 hours; nothing older is ever shown, even before the bridge's next sweep
+const TRANSCRIPT_KEEP_MS = 2 * 3600000;
+export function callTranscript(db, callId, now = new Date()) {
+  db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now.getTime() - TRANSCRIPT_KEEP_MS).toISOString());
   return db.prepare('SELECT id, who, text, at FROM phone_transcript WHERE call_id = ? ORDER BY id').all(String(callId));
 }
 
 export function phoneDashboard(db, now = new Date()) {
   const today = londonDay(now);
+  db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now.getTime() - TRANSCRIPT_KEEP_MS).toISOString());
   return {
     bookings: db.prepare("SELECT * FROM bookings WHERE date >= ? AND date <= ? AND status != 'cancelled' ORDER BY date, time").all(today, addDays(today, 6)).map(staffView),
     callbacks: db.prepare("SELECT * FROM phone_callbacks WHERE status = 'open' OR done_at > ? ORDER BY id DESC LIMIT 50").all(new Date(now.getTime() - 86400000).toISOString()),

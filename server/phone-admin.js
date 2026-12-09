@@ -7,7 +7,7 @@ const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null)
 
 export function mountPhoneAdmin(app, db, { now = () => new Date(), broadcast = () => {} } = {}) {
   app.get('/api/phone-admin', (_req, res) => res.json(phoneDashboard(db, now())));
-  app.get('/api/phone-admin/calls/:id/transcript', (req, res) => res.json({ lines: callTranscript(db, req.params.id) }));
+  app.get('/api/phone-admin/calls/:id/transcript', (req, res) => res.json({ lines: callTranscript(db, req.params.id, now()) }));
 
   // A booking problem becomes a 400 (or 404/409) with its message, like every other till error
   const fail = (err) => { throw err instanceof BookingError ? Object.assign(new OrderError(err.message), { status: err.status }) : err; };
