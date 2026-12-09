@@ -1,7 +1,7 @@
 [
   {
     "name": "get_store_status",
-    "description": "Retrieve the current live operating status of Scran from the EPOS system, including whether the cafe is open, accepting telephone orders, accepting collections, accepting deliveries, scheduled ordering availability and any temporary service restrictions. Call this function before accepting an order and before confirming an order. Never assume or invent operating status. It does not give waiting times: only tell the caller how long their order will take once create_order has placed it.",
+    "description": "Retrieve the current live operating status of Scran from the EPOS system, including whether the cafe is open, accepting telephone orders, accepting collections, accepting deliveries, scheduled ordering availability and any temporary service restrictions. Collections are always available, so there's no need to call this for a collection order. Call it when the customer wants a delivery, since deliveries are switched on and off, or asks whether the cafe is open. Never assume or invent operating status. It does not give waiting times: only tell the caller how long their order will take once create_order has placed it.",
     "parameters": {
       "type": "object",
       "properties": {},
