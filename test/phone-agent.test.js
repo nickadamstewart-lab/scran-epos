@@ -350,3 +350,26 @@ test('webhook secrets work with or without the whsec_ prefix, and with stray quo
   assert.equal(verifyWebhook(body, h(`v1,AAAA ${sign(Buffer.from('k'.repeat(32)))}`), whsec), true);
   assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from('wrong'))}`), whsec), false);
 });
+
+
+test('the Phone line log says why a call ended, or why the backend model failed', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} },
+    fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_5', sip_headers: [] } }, 'wh_5');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const steps = () => db.prepare('SELECT step, detail FROM phone_line_log ORDER BY id').all();
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', event: { type: 'response.done', response: { status: 'failed', status_details: { error: { code: 'model_not_found' } } } } })));
+  assert.match(steps().at(-1).step, /backend model could not answer/); assert.match(steps().at(-1).detail, /model_not_found/);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.delegation.failed', error: { code: 'x', message: 'nope' } })));
+  assert.match(steps().at(-1).detail, /nope/);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.speech_started' })));
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.speech_started' })));
+  ws.emit('close', 1006, Buffer.from(''));
+  const all = steps();
+  assert.ok(all.some((r) => /lost its connection/.test(r.step)));
+  const sum = all.find((r) => r.step === 'What happened during the call').detail;
+  assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.done/);
+  assert.equal(bridge.calls.size, 0);
+});
