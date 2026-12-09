@@ -40,7 +40,18 @@ export function verifyWebhook(rawBody, headers, secret, nowSec = Math.floor(Date
 }
 
 /** The secret as pasted into .env: without stray spaces or the quotes people sometimes put round it. */
-export const cleanSecret = (v) => String(v ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+// Describes the secret without revealing it: its first 6 characters are always the public "whsec_" label.
+export const secretShape = (v) => {
+  const raw = String(v ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  const start = raw.startsWith('whsec_') ? 'starts with whsec_' : raw.startsWith('hsec_') ? 'starts with hsec_, the w was lost and has been put back' : "doesn't start with whsec_";
+  return `${start}, ${raw.length} characters; OpenAI's are 50`;
+};
+export const cleanSecret = (v) => {
+  const s = String(v ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  // A paste into nano over ssh can drop the first character, leaving "hsec_…". OpenAI's secrets always start
+  // with "whsec_", so put the lost "w" back. The HMAC still has to match, so this accepts nothing extra.
+  return s.startsWith('hsec_') ? `w${s}` : s;
+};
 
 /** +447700900123 from a SIP From header such as "sip:+447700900123@sip.twilio.com" or "<sip:07700...@...>" */
 export function callerFrom(sipHeaders = []) {
@@ -178,7 +189,7 @@ export function createPhoneBridge(db, {
       const ts = Number(headers['webhook-timestamp']);
       note(false, 'A call came in but its signature did not match',
         !headers['webhook-signature'] ? 'no signature on the request' : Math.abs(Date.now() / 1000 - ts) > 300 ? "the request's clock is more than 5 minutes out"
-          : `check OPENAI_WEBHOOK_SECRET is the signing secret of this exact webhook in OpenAI (the one on the server ${cleanSecret(env.OPENAI_WEBHOOK_SECRET).startsWith('whsec_') ? 'starts with whsec_' : "doesn't start with whsec_"}, ${cleanSecret(env.OPENAI_WEBHOOK_SECRET).length} characters)`);
+          : `check OPENAI_WEBHOOK_SECRET is the signing secret of this exact webhook in OpenAI (the one on the server ${secretShape(env.OPENAI_WEBHOOK_SECRET)})`);
       return 401;
     }
     if (seen.has(headers['webhook-id'])) return 200;

@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { openDb, importMenu, getMenu, updateSettings, getSettings } from '../server/db.js';
 import { initPhone } from '../server/phone.js';
 import { initPhoneAgent, runPhoneFunction, PHONE_FUNCTION_NAMES, hoursOn, phoneDashboard } from '../server/phone-agent.js';
-import { createPhoneBridge, verifyWebhook, callerFrom, sessionConfig, PHONE_FUNCTIONS } from '../server/phone-bridge.js';
+import { createPhoneBridge, verifyWebhook, secretShape, callerFrom, sessionConfig, PHONE_FUNCTIONS } from '../server/phone-bridge.js';
 import { createApp } from '../server/app.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
@@ -349,4 +349,8 @@ test('webhook secrets work with or without the whsec_ prefix, and with stray quo
   const whsec = 'whsec_' + Buffer.from('k'.repeat(32)).toString('base64');
   assert.equal(verifyWebhook(body, h(`v1,AAAA ${sign(Buffer.from('k'.repeat(32)))}`), whsec), true);
   assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from('wrong'))}`), whsec), false);
+  // A paste that lost the leading "w" still works, and the hint says so without showing the secret
+  assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from('k'.repeat(32)))}`), whsec.slice(1)), true);
+  assert.match(secretShape(whsec.slice(1)), /hsec_.*49 characters/);
+  assert.ok(!secretShape(whsec.slice(1)).includes(whsec.slice(8)));
 });
