@@ -166,14 +166,13 @@ function waitFor(db, type, itemCount, now) {
   const st = storeStatus(db, now);
   const base = type === 'delivery' ? st.estimated_delivery_minutes : st.estimated_collection_minutes;
   if (base == null) return { available: false, reason: st.temporary_restrictions.join(' ') || 'Not taking this kind of order right now.', st };
-  const min = Math.ceil((base + Math.max(0, itemCount - 4)) / 5) * 5;
+  const min = getSettings(db).phone_sandbox ? base : Math.ceil((base + Math.max(0, itemCount - 4)) / 5) * 5;
   const max = min + (type === 'delivery' ? 10 : 5);
   return { available: true, min, max, ready_at: new Date(now.getTime() + max * 60000).toISOString(), st };
 }
 
 function calculateOrder(db, a, ctx) {
   const b = priceBasket(db, a);
-  const wait = waitFor(db, b.type, b.itemCount, ctx.now);
   const valid = b.errors.length === 0;
   let ref = null;
   if (valid) {
@@ -185,7 +184,7 @@ function calculateOrder(db, a, ctx) {
     valid, order_type: b.type, items: b.out,
     subtotal_pence: b.subtotal, discount_pence: 0, delivery_charge_pence: b.type === 'delivery' ? b.charge : 0,
     total_pence: b.subtotal + b.charge, total_spoken: pounds(b.subtotal + b.charge),
-    minimum_order_met: b.minimumMet, estimated_completion_minutes: wait.available ? wait.max : null,
+    minimum_order_met: b.minimumMet, // no wait time here: it's only given once the order is placed
     basket_reference: ref, errors: b.errors, warnings: b.warnings,
   };
 }
@@ -607,7 +606,8 @@ function cancelBooking(db, a, ctx) {
 
 const FUNCTIONS = {
   get_store_status: (db, a, ctx) => {
-    const st = storeStatus(db, ctx.now);
+    // Leave the wait times out: the caller only hears how long once the order is placed
+    const { estimated_collection_minutes, estimated_collection_range, estimated_delivery_minutes, estimated_delivery_range, average_completion_minutes, ...st } = storeStatus(db, ctx.now);
     return { ...st, sandbox_mode: getSettings(db).phone_sandbox, table_bookings_enabled: getSettings(db).ai_capabilities.bookings };
   },
   get_menu: (db) => getMenuFn(db),
