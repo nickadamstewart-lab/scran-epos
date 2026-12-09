@@ -358,6 +358,19 @@ async function loadBookings() {
   phoneDesk.bookings = (await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`)).bookings;
 }
 
+// Call length as 4:05 (or 1:02:10 for anything over an hour)
+function callLength(ms) {
+  const t = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+function callDuration(c, live) {
+  if (live) return `<span class="call-len" data-since="${esc(c.started_at)}">${callLength(Date.now() - new Date(c.started_at))}</span>`;
+  if (!c.ended_at) return '';
+  return `<span class="call-len">${callLength(new Date(c.ended_at) - new Date(c.started_at))}</span>`;
+}
+// Live calls count up every second
+setInterval(() => { document.querySelectorAll('.call-len[data-since]').forEach((el) => { el.textContent = callLength(Date.now() - new Date(el.dataset.since)); }); }, 1000);
+
 // One card per call: when, who, what it came to (✓ sorted / ! not sorted / LIVE), tap for the conversation
 phoneDesk.openCalls = new Set();
 function callCard(c) {
@@ -368,7 +381,7 @@ function callCard(c) {
   if (st.live) phoneDesk.openCalls.add(c.call_id);
   return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
-      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''}</span>${pill}
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
     </button>
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
     <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
