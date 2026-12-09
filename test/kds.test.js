@@ -173,3 +173,27 @@ test('an amended item loses its tick and can be ticked again', () => {
   setLinesDone(db, o.id, [food.id], true);
   assert.equal(withDone(db, fake).lines[0].done, true);
 });
+
+test('test mode: demo orders start off, and every open order can be cleared', async () => {
+  const { mountDemo, makeDemoOrder } = await import('../server/demo.js');
+  const db = fresh();
+  const routes = {};
+  const app = { get: (p, h) => { routes[`GET ${p}`] = h; }, put: (p, h) => { routes[`PUT ${p}`] = h; }, post: (p, h) => { routes[`POST ${p}`] = h; } };
+  const before = process.env.TEST_MODE; const every = process.env.DEMO_ORDERS_EVERY;
+  process.env.TEST_MODE = '1'; delete process.env.DEMO_ORDERS_EVERY;
+  try {
+    const events = [];
+    const runner = mountDemo(app, db, (t) => events.push(t));
+    assert.equal(runner.state.enabled, false, 'no pretend orders until someone switches them on');
+    const open = [createOrder(db, makeDemoOrder(db)), createOrder(db, makeDemoOrder(db))];
+    const done = createOrder(db, makeDemoOrder(db)); setOrderStatus(db, done.id, 'collected');
+    let out; routes['POST /api/demo/clear']({}, { json: (b) => { out = b; } });
+    assert.equal(out.cleared, 2);
+    for (const o of open) assert.equal(getOrder(db, o.id).status, 'cancelled');
+    assert.equal(getOrder(db, done.id).status, 'collected');
+    assert.deepEqual(events, ['order.updated', 'order.updated']);
+  } finally {
+    if (before === undefined) delete process.env.TEST_MODE; else process.env.TEST_MODE = before;
+    if (every !== undefined) process.env.DEMO_ORDERS_EVERY = every;
+  }
+});
