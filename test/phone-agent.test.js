@@ -466,3 +466,23 @@ test('the call starts knowing whether phone orders are being taken', () => {
   assert.match(text({ telephone_orders_enabled: true, delivery_enabled: false, temporary_restrictions: [] }), /ARE taking phone orders/);
   assert.match(text({ telephone_orders_enabled: false, delivery_enabled: false, temporary_restrictions: ['Closed right now.'] }), /NOT taking phone orders: Closed right now\. .*before taking any items/);
 });
+
+test('staff can send a live call to the Scran phone from the till', async () => {
+  const { callStatus } = await import('../server/phone-agent.js');
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
+  await assert.rejects(bridge.sendToStaff('nope'), /already ended/);
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_9', sip_headers: [] } });
+  await bridge.handleWebhook(raw, headers);
+  await assert.rejects(bridge.sendToStaff('live_9'), /Scran phone number/);
+  updateSettings(db, { staff_phone_number: '01709 123456' });
+  assert.deepEqual(await bridge.sendToStaff('live_9'), { ok: true });
+  assert.match(posts.at(-1)[0], /\/live\/sessions\/live_9\/refer$/);
+  assert.equal(posts.at(-1)[1].target_uri, 'tel:+441709123456');
+  assert.equal((await bridge.sendToStaff('live_9')).already, true, 'a second tap does nothing');
+  db.prepare('UPDATE phone_calls SET ended_at = ? WHERE call_id = ?').run(NOW.toISOString(), 'live_9');
+  const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('live_9');
+  assert.equal(callStatus(db, c, NOW).label, 'Sent to the Scran phone');
+});

@@ -383,6 +383,7 @@ function callCard(c) {
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
       <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
     </button>
+    ${st.live ? `<button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
     <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
@@ -525,6 +526,13 @@ $('#phoneBody').addEventListener('click', async (e) => {
     const id = b.dataset.callToggle; const box = b.closest('.call-card').querySelector('.call-transcript');
     box.hidden = !box.hidden;
     if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
+    return;
+  }
+  if (b?.dataset.sendStaff) { // staff take over a live call: the AI puts it straight through to the Scran phone
+    if (!confirm('Put this caller through to the Scran phone now? The AI will stop and your phone will ring.')) return;
+    showPhoneError(''); b.disabled = true; b.textContent = 'Putting through…';
+    try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.sendStaff)}/send-to-staff`, { method: 'POST' }); b.textContent = '✓ Ringing the Scran phone'; }
+    catch (err) { b.disabled = false; b.textContent = '📞 Send to Scran phone'; showPhoneError(err.message); }
     return;
   }
   if (!b || !(b.dataset.cbDone || b.dataset.fbDone || b.dataset.bk || b.dataset.bday)) return; // e.g. a form's submit button

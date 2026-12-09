@@ -344,7 +344,7 @@ function paymentLink(db, a) {
 
 function transferToStaff(db, a, ctx) {
   const s = getSettings(db);
-  const open = openNow(s.opening_hours, ctx.now).is_open;
+  const open = s.ignore_opening_hours || openNow(s.opening_hours, ctx.now).is_open;
   const available = !!s.staff_phone_number && open;
   const status = !available ? 'unavailable' : ctx.transfer ? 'initiated' : 'pending_telephony';
   const { lastInsertRowid } = db.prepare('INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES (?, ?, ?, ?, ?)')
@@ -721,6 +721,7 @@ export function callStatus(db, c, now = new Date()) {
   }
   if (c.booking_id) return { label: 'Table booked', complete: true };
   if (c.sandbox && fns.has('create_order')) return { label: 'Test order (nothing placed)', complete: true };
+  if (db.prepare("SELECT 1 FROM phone_transfers WHERE call_id = ? AND reason = 'staff_takeover'").get(c.call_id)) return { label: 'Sent to the Scran phone', complete: true };
   if (fns.has('transfer_to_staff')) return { label: 'Put through to staff', complete: true };
   if (fns.has('request_callback')) return { label: 'Callback requested', complete: true };
   if (c.outcome && c.outcome !== 'caller_hung_up' && OUTCOME_LABEL[c.outcome]) {
