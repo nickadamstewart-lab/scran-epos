@@ -104,6 +104,8 @@ export function sessionConfig(settings, env = process.env) {
     instructions: (settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting),
     audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
+    // Without this the voice waits for the caller to speak first
+    input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `The call has just connected. Greet the caller now with exactly: "${greeting}"` }] }],
   };
 }
 
@@ -166,11 +168,13 @@ export function createPhoneBridge(db, {
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
       // The backend model failing is otherwise silent: the voice says its first line, then nothing more happens
-      if (ev.type === 'response.done' && ev.response && ['failed', 'incomplete', 'cancelled'].includes(ev.response.status)) {
+      if (/^response\.(completed|done|incomplete|failed)$/.test(ev.type) && ev.response && ['failed', 'incomplete', 'cancelled'].includes(ev.response.status)) {
         note(false, 'The backend model could not answer', JSON.stringify(ev.response.status_details || ev.response.error || ev.response.status).slice(0, 300));
       }
       if (ev.type === 'response.output_item.done' && ev.item?.type === 'function_call') call.pending.push(ev.item);
-      if (ev.type === 'response.done' && call.pending.length) {
+      // OpenAI forwards the backend's lifecycle as response.completed (not response.done). Only one function call
+      // comes per backend reply (parallel_tool_calls is off), so answer it straight away rather than waiting.
+      if (call.pending.length && (ev.type === 'response.output_item.done' || /^response\.(completed|done|incomplete|failed)$/.test(ev.type))) {
         const items = call.pending.splice(0);
         for (const item of items) {
           let args = {}; try { args = JSON.parse(item.arguments || '{}'); } catch { /* bad JSON: the function says what's missing */ }

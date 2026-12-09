@@ -219,6 +219,7 @@ test('session config carries the greeting, prompts and all 20 functions', () => 
   assert.equal(cfg.delegation.responses.tools[0].type, 'function');
   assert.equal(cfg.delegation.responses.model, 'gpt-6-luna', 'OpenAI requires a backend model');
   assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_BACKEND_MODEL: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
+  assert.equal(cfg.input[0].role, 'developer'); assert.match(cfg.input[0].content[0].text, /Greet the caller now with exactly: "Hello, Scran\?"/);
   assert.equal(cfg.type, 'live'); assert.equal(cfg.model, 'gpt-live-1'); assert.equal(cfg.audio.format, undefined);
 });
 
@@ -245,15 +246,15 @@ test('a call: accepted, a function runs, its output goes back, then the call han
 
   const ev = (event) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', delegation_id: 'd1', event })));
   ev({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fc_1', name: 'get_scran_slam_information', arguments: JSON.stringify({ challenge_type: 'scran_slam', topic: 'booking_requirements', question: 'book?' }) } });
-  assert.equal(ws.sent.length, 0, 'waits for the response to finish');
-  ev({ type: 'response.done' });
+  // Answered straight away: OpenAI's lifecycle event is response.completed, and the till mustn't wait for a response.done
   assert.equal(ws.sent[0].type, 'response.item.create');
   assert.equal(ws.sent[0].item.call_id, 'fc_1');
   assert.match(JSON.parse(ws.sent[0].item.output).answer, /don't need to book/);
   assert.equal(ws.sent[1].type, 'response.create');
 
   ev({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fc_2', name: 'end_call', arguments: JSON.stringify({ call_outcome: 'enquiry_resolved', summary: 'slam question', order_id: null, booking_id: null, callback_id: null }) } });
-  ev({ type: 'response.done' });
+  ev({ type: 'response.completed', response: { status: 'completed', output: [] } });
+  assert.equal(ws.sent.filter((m) => m.type === 'response.create').length, 2, 'one response.create per function call, none extra');
   await new Promise((r) => setTimeout(r, 5));
   assert.match(posts.at(-1)[0], /\/live\/sessions\/live_123\/hangup$/);
   ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed' })));
@@ -360,7 +361,7 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   await bridge.handleWebhook(raw, headers);
   const ws = FakeWs.last;
   const steps = () => db.prepare('SELECT step, detail FROM phone_line_log ORDER BY id').all();
-  ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', event: { type: 'response.done', response: { status: 'failed', status_details: { error: { code: 'model_not_found' } } } } })));
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', event: { type: 'response.completed', response: { status: 'failed', status_details: { error: { code: 'model_not_found' } } } } })));
   assert.match(steps().at(-1).step, /backend model could not answer/); assert.match(steps().at(-1).detail, /model_not_found/);
   ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.delegation.failed', error: { code: 'x', message: 'nope' } })));
   assert.match(steps().at(-1).detail, /nope/);
@@ -370,6 +371,6 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   const all = steps();
   assert.ok(all.some((r) => /lost its connection/.test(r.step)));
   const sum = all.find((r) => r.step === 'What happened during the call').detail;
-  assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.done/);
+  assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.completed/);
   assert.equal(bridge.calls.size, 0);
 });
