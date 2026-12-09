@@ -139,6 +139,8 @@ export function createPhoneBridge(db, {
     out.call(log, `Phone line: ${step}${detail ? ` (${String(detail).slice(0, 400)})` : ''}`);
   };
   const seen = new Set(); // webhook ids already handled (OpenAI retries)
+  // Transcripts are kept for 30 days, then deleted
+  try { db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now().getTime() - 30 * 86400000).toISOString()); } catch { /* table made by initPhoneAgent */ }
 
   const post = async (path, body) => {
     const res = await fetchImpl(`${base}${path}`, { method: 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -182,6 +184,15 @@ export function createPhoneBridge(db, {
         }
       }
       if (msg.type === 'session.input_transcript.delta' && call.byeTimer) { clearTimeout(call.byeTimer); call.byeTimer = null; call.said = ''; }
+      // Keep the conversation for the till's Phone screen: one line per turn, shown live while the call is on
+      if (/^session\.(input|output)_transcript\.delta$/.test(msg.type) && typeof msg.delta === 'string' && msg.delta) {
+        const who = msg.type.includes('input') ? 'caller' : 'ai';
+        try {
+          if (call.line?.who === who) db.prepare('UPDATE phone_transcript SET text = text || ? WHERE id = ?').run(msg.delta, call.line.id);
+          else call.line = { who, id: Number(db.prepare('INSERT INTO phone_transcript (call_id, who, text, at) VALUES (?, ?, ?, ?)').run(sessionId, who, msg.delta, now().toISOString()).lastInsertRowid) };
+          broadcast('phone.transcript', { call_id: sessionId, line_id: call.line.id, who, delta: msg.delta });
+        } catch (e) { log.error('Phone transcript', e.message); }
+      }
       if (msg.type === 'error' || msg.event?.type === 'error') step(`error ${(msg.error || msg.event?.error || {}).code || ''}`.trim());
       if (msg.type === 'error' || /\.failed$/.test(msg.type || '') || msg.event?.type === 'error') {
         const err = msg.error || msg.event?.error || {};
@@ -192,6 +203,7 @@ export function createPhoneBridge(db, {
         note(true, call.ending ? 'The call ended after the goodbye' : 'The call ended', why ? (typeof why === 'string' ? why : JSON.stringify(why)) : 'OpenAI closed the session (caller hung up, or the line dropped)');
         call.summarise(); clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
+        broadcast('phone.call', { ended: true, call_id: sessionId });
         ws.close(); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;

@@ -16,6 +16,9 @@ export function initPhoneAgent(db) {
     CREATE TABLE IF NOT EXISTS phone_calls (
       call_id TEXT PRIMARY KEY, caller TEXT, started_at TEXT NOT NULL, ended_at TEXT,
       outcome TEXT, summary TEXT, order_id INTEGER, booking_id INTEGER, sandbox INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS phone_transcript (
+      id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_phone_transcript_call ON phone_transcript(call_id, id);
     CREATE TABLE IF NOT EXISTS phone_actions (
       id INTEGER PRIMARY KEY, call_id TEXT, fn TEXT NOT NULL, ok INTEGER NOT NULL, note TEXT, at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_phone_actions_call ON phone_actions(call_id);
@@ -701,14 +704,46 @@ export function runPhoneFunction(db, name, args = {}, ctx = {}) {
 
 // ---------- What the till's Phone screen shows ----------
 
+// What each call came to, in words the café uses, and whether the caller got what they rang for
+const OUTCOME_LABEL = {
+  order_placed: 'Order placed', reservation_created: 'Table booked', reservation_amended: 'Booking changed', reservation_cancelled: 'Booking cancelled',
+  enquiry_resolved: 'Question answered', order_status_provided: 'Told them how their order is doing', callback_requested: 'Callback requested',
+  feedback_recorded: 'Feedback taken', customer_requested_end: 'Caller finished', no_order_placed: 'No order placed', unresolved: 'Not sorted',
+  not_answered: 'Not answered', other: 'Other',
+};
+export function callStatus(db, c, now = new Date()) {
+  // No end recorded: live, unless it started hours ago (the server restarted mid-call)
+  if (!c.ended_at && now - new Date(c.started_at) < 2 * 3600000) return { live: true, label: 'Live', complete: null };
+  const fns = new Set(db.prepare('SELECT fn FROM phone_actions WHERE call_id = ? AND ok = 1').all(c.call_id).map((r) => r.fn));
+  if (c.order_id) {
+    const o = db.prepare('SELECT number, total_pence FROM orders WHERE id = ?').get(c.order_id);
+    return { label: o ? `Order placed · #${o.number} · £${(o.total_pence / 100).toFixed(2)}` : 'Order placed', complete: true };
+  }
+  if (c.booking_id) return { label: 'Table booked', complete: true };
+  if (c.sandbox && fns.has('create_order')) return { label: 'Test order (nothing placed)', complete: true };
+  if (fns.has('transfer_to_staff')) return { label: 'Put through to staff', complete: true };
+  if (fns.has('request_callback')) return { label: 'Callback requested', complete: true };
+  if (c.outcome && c.outcome !== 'caller_hung_up' && OUTCOME_LABEL[c.outcome]) {
+    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'other'].includes(c.outcome) };
+  }
+  if (fns.has('calculate_order')) return { label: 'Hung up before ordering', complete: false };
+  if (fns.has('get_cafe_information') || fns.has('get_scran_slam_information') || fns.has('get_order_status')) return { label: 'Question answered', complete: true };
+  return { label: 'Hung up', complete: false };
+}
+
+export function callTranscript(db, callId) {
+  return db.prepare('SELECT id, who, text, at FROM phone_transcript WHERE call_id = ? ORDER BY id').all(String(callId));
+}
+
 export function phoneDashboard(db, now = new Date()) {
   const today = londonDay(now);
   return {
     bookings: db.prepare("SELECT * FROM bookings WHERE date >= ? AND date <= ? AND status != 'cancelled' ORDER BY date, time").all(today, addDays(today, 6)),
     callbacks: db.prepare("SELECT * FROM phone_callbacks WHERE status = 'open' OR done_at > ? ORDER BY id DESC LIMIT 50").all(new Date(now.getTime() - 86400000).toISOString()),
     feedback: db.prepare("SELECT * FROM phone_feedback ORDER BY (status = 'open') DESC, id DESC LIMIT 50").all(),
-    calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions
-      FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all(),
+    calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions,
+      (SELECT COUNT(*) FROM phone_transcript t WHERE t.call_id = c.call_id) AS transcript_lines
+      FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all().map((c) => ({ ...c, status: callStatus(db, c, now) })),
     transfers_today: db.prepare('SELECT COUNT(*) AS n FROM phone_transfers WHERE at >= ?').get(`${today}T00:00:00`).n,
     line_log: (() => { try { return db.prepare('SELECT * FROM phone_line_log ORDER BY id DESC LIMIT 8').all(); } catch { return []; } })(),
     // Which server settings are present (never their values)

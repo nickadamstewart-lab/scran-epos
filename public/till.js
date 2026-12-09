@@ -127,6 +127,7 @@ function connect() {
     if (type === 'cash.updated' && $('#cashDialog').open && !Object.keys(cash.counts).length) loadCash().catch(() => {});
     if (type === 'phone.transfer') toast(`Phone: a caller is being put through to you${data?.reason ? ` (${String(data.reason).replace(/_/g, ' ')})` : ''}${data?.summary ? `: ${data.summary}` : ''}`);
     if (type === 'phone.alert') { toast(`URGENT from the phone: ${data?.summary || ''}`); loadPhoneDesk().catch(() => {}); }
+    if (type === 'phone.transcript') addTranscript(data);
     if (type === 'phone.callback' || type === 'phone.call') loadPhoneDesk().then(() => { if ($('#phoneDialog').open && phoneDesk.tab === 'today') renderPhoneDesk(); }).catch(() => {});
     if (type === 'bookings.updated' && $('#phoneDialog').open) Promise.all([loadBookings(), loadPhoneDesk()]).then(renderPhoneDesk).catch(() => {});
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; readPhoneSettings(data); renderBasket(); }
@@ -357,6 +358,42 @@ async function loadBookings() {
   phoneDesk.bookings = (await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`)).bookings;
 }
 
+// One card per call: when, who, what it came to (✓ sorted / ! not sorted / LIVE), tap for the conversation
+phoneDesk.openCalls = new Set();
+function callCard(c) {
+  const st = c.status || {};
+  const pill = st.live ? '<span class="call-pill live">● LIVE</span>'
+    : `<span class="call-pill ${st.complete ? 'ok' : 'warn'}">${st.complete ? '✓' : '!'} ${esc(st.label || '')}</span>`;
+  const open = st.live || phoneDesk.openCalls.has(c.call_id);
+  if (st.live) phoneDesk.openCalls.add(c.call_id);
+  return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
+    <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''}</span>${pill}
+    </button>
+    ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
+    <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript for this call.</p>'}</div>
+  </div>`;
+}
+function transcriptHtml(lines) {
+  return lines.map((l) => `<p class="tline ${l.who}" data-line="${l.id}"><b>${l.who === 'ai' ? 'Scran' : 'Caller'}</b> <span>${esc(l.text)}</span></p>`).join('') || '<p class="muted">Nothing said yet.</p>';
+}
+async function loadTranscript(id) {
+  const box = document.querySelector(`.call-card[data-call="${CSS.escape(id)}"] .call-transcript`);
+  if (!box) return;
+  try { const { lines } = await api(`api/phone-admin/calls/${encodeURIComponent(id)}/transcript`); box.innerHTML = transcriptHtml(lines); box.scrollTop = box.scrollHeight; } catch { /* stays as it was */ }
+}
+function addTranscript({ call_id, line_id, who, delta }) {
+  const box = document.querySelector(`.call-card[data-call="${CSS.escape(call_id)}"] .call-transcript`);
+  if (!box || box.hidden) return;
+  let line = box.querySelector(`[data-line="${line_id}"] span`);
+  if (!line) {
+    box.querySelector('p.muted')?.remove();
+    box.insertAdjacentHTML('beforeend', transcriptHtml([{ id: line_id, who, text: '' }]));
+    line = box.querySelector(`[data-line="${line_id}"] span`);
+  }
+  line.textContent += delta; box.scrollTop = box.scrollHeight;
+}
+
 function renderPhoneDesk() {
   const p = state.phone || {}; const d = phoneDesk.data; const body = $('#phoneBody');
   const sw = (key, label, on, hint = '') => `<label class="phone-switch"><input type="checkbox" data-set="${key}" ${on ? 'checked' : ''}><span><b>${esc(label)}</b>${hint ? `<small>${esc(hint)}</small>` : ''}</span></label>`;
@@ -373,16 +410,18 @@ function renderPhoneDesk() {
         ${sw('deliveries_enabled', 'Deliveries', p.deliveries_enabled)}
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(f.customer_phone || '')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
-      <h3 class="phone-h">Phone line</h3>
-      ${d.line ? `<p class="muted">Server: OpenAI key ${d.line.api_key ? '✓' : '<b>missing</b>'} · webhook secret ${d.line.webhook_secret ? '✓' : '<b>missing</b>'} · ${esc(d.line.voice)} · ${esc(d.line.model)}</p>` : ''}
-      ${(d.line_log || []).slice(0, 6).map((l) => `<div class="phone-row${l.ok ? '' : ' urgent'}"><div><b>${niceTime(l.at)}</b> ${esc(l.step)}${l.detail ? `<small>${esc(l.detail)}</small>` : ''}</div></div>`).join('') || '<p class="muted">No calls have reached the till yet. If you have rung, the call is not getting from OpenAI to the till: check the webhook URL in OpenAI.</p>'}
+      <h3 class="phone-h">Calls</h3>
+      ${d.calls.slice(0, 15).map(callCard).join('') || '<p class="muted">No calls yet.</p>'}
       <h3 class="phone-h">Ring back</h3>
       ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(c.customer_phone)}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
       <h3 class="phone-h">Booked in today</h3>
       ${bookings.map(bookingRow).join('') || '<p class="muted">No bookings today.</p>'}
-      <h3 class="phone-h">Recent calls</h3>
-      ${d.calls.slice(0, 10).map((c) => `<div class="phone-row"><div><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld')} · ${esc(topicLabel(c.outcome || (c.ended_at ? 'ended' : 'on the line')))}${c.sandbox ? ' · test' : ''}<small>${esc(c.summary || '')}</small></div></div>`).join('') || '<p class="muted">No calls yet.</p>'}
-      ${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').length ? `<h3 class="phone-h">Feedback</h3>${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').map((f) => `<div class="phone-row"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Read</button></div>`).join('')}` : ''}`;
+      ${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').length ? `<h3 class="phone-h">Feedback</h3>${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').map((f) => `<div class="phone-row"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Read</button></div>`).join('')}` : ''}
+      <details class="phone-diag"${(d.line_log || []).slice(0, 3).some((l) => !l.ok) ? ' open' : ''}><summary>Phone line diagnostics</summary>
+        ${d.line ? `<p class="muted">Server: OpenAI key ${d.line.api_key ? '✓' : '<b>missing</b>'} · webhook secret ${d.line.webhook_secret ? '✓' : '<b>missing</b>'} · ${esc(d.line.voice)} · ${esc(d.line.model)}</p>` : ''}
+        ${(d.line_log || []).slice(0, 6).map((l) => `<div class="phone-row${l.ok ? '' : ' urgent'}"><div><b>${niceTime(l.at)}</b> ${esc(l.step)}${l.detail ? `<small>${esc(l.detail)}</small>` : ''}</div></div>`).join('') || '<p class="muted">No calls have reached the till yet. If you have rung, the call is not getting from OpenAI to the till: check the webhook URL in OpenAI.</p>'}
+      </details>`;
+    for (const id of phoneDesk.openCalls) loadTranscript(id);
   } else if (phoneDesk.tab === 'bookings') {
     body.innerHTML = `
       <div class="phone-datebar"><button type="button" class="ghost" data-bday="-1">‹</button><input type="date" id="bkDate" value="${phoneDesk.bookingsDate}"><button type="button" class="ghost" data-bday="1">›</button>
@@ -468,6 +507,12 @@ $('#phoneBody').addEventListener('change', async (e) => {
 });
 $('#phoneBody').addEventListener('click', async (e) => {
   const b = e.target.closest('button');
+  if (b?.dataset.callToggle) { // open or close a call's conversation
+    const id = b.dataset.callToggle; const box = b.closest('.call-card').querySelector('.call-transcript');
+    box.hidden = !box.hidden;
+    if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
+    return;
+  }
   if (!b || !(b.dataset.cbDone || b.dataset.fbDone || b.dataset.bk || b.dataset.bday)) return; // e.g. a form's submit button
   showPhoneError('');
   try {

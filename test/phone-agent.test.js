@@ -423,3 +423,30 @@ test('a function call is answered even if its output_item.done never arrives, an
   assert.match(sum.step, /from \+447700900123/);
   assert.match(sum.detail, /get_menu \(answered from its arguments\).*till answered get_menu/);
 });
+
+test('calls show what they came to, and the conversation is kept turn by turn', async () => {
+  const { callStatus } = await import('../server/phone-agent.js');
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
+    log: { error() {}, log() {} }, fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_t', sip_headers: [{ name: 'From', value: 'sip:+447700900123@x' }] } }, 'wh_t');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const say = (type, delta) => ws.emit('message', Buffer.from(JSON.stringify({ type, delta })));
+  let dash = phoneDashboard(db, NOW);
+  assert.equal(dash.calls[0].status.live, true);
+  say('session.output_transcript.delta', 'Hello, '); say('session.output_transcript.delta', 'Scran?');
+  say('session.input_transcript.delta', 'A bacon sandwich please');
+  say('session.output_transcript.delta', 'Is that a large?');
+  const lines = db.prepare("SELECT who, text FROM phone_transcript WHERE call_id = 'live_t' ORDER BY id").all().map((r) => ({ ...r }));
+  assert.deepEqual(lines, [{ who: 'ai', text: 'Hello, Scran?' }, { who: 'caller', text: 'A bacon sandwich please' }, { who: 'ai', text: 'Is that a large?' }]);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed', reason: 'remote_hangup' })));
+  dash = phoneDashboard(db, NOW);
+  assert.deepEqual(dash.calls[0].status, { label: 'Hung up', complete: false });
+  assert.equal(dash.calls[0].transcript_lines, 3);
+  // What other calls came to
+  const call = (extra) => ({ call_id: 'x', started_at: NOW.toISOString(), ended_at: NOW.toISOString(), sandbox: 0, ...extra });
+  assert.deepEqual(callStatus(db, call({ outcome: 'enquiry_resolved' }), NOW), { label: 'Question answered', complete: true });
+  assert.deepEqual(callStatus(db, call({ booking_id: 3 }), NOW), { label: 'Table booked', complete: true });
+  assert.equal(callStatus(db, call({ ended_at: null, started_at: '2026-12-09T05:00:00Z' }), NOW).live, undefined, 'an hours-old call without an end is not live');
+});
