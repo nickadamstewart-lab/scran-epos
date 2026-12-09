@@ -11,6 +11,7 @@ import { mountCash } from './cashup.js';
 import { mountMenuEdit } from './menu-edit.js';
 import { mountPhone } from './phone.js';
 import { mountPhoneBridge } from './phone-bridge.js';
+import { mountBookApi } from './book-api.js';
 import { receiptHtml } from './receipt.js';
 import { mountTracker, trackToken } from './tracker.js';
 import { createSms } from './sms.js';
@@ -399,6 +400,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   mountManagement(app, db, options.management);
   mountPhoneBridge(app, db, { broadcast, ...options.phoneBridge });
   mountPhone(app, db, { broadcast, ...options.phone });
+  mountBookApi(app, db, { broadcast, ...options.book });
 
   // Card reader set-up, behind the manager sign-in (mountManagement checks it for everything under /management/api)
   app.get('/management/api/card-reader', async (_req, res) => {

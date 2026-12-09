@@ -88,7 +88,7 @@ export function storeStatus(db, now = new Date()) {
   };
 }
 
-function keyMatches(given, expected) {
+export function keyMatches(given, expected) {
   const a = createHash('sha256').update(String(given)).digest();
   const b = createHash('sha256').update(String(expected)).digest();
   return timingSafeEqual(a, b);

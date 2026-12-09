@@ -45,17 +45,40 @@ const shim = `
   // Phone desk: pretend bookings, a callback and a call so the screen isn't empty
   const pToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
   const pBookings = [
-    { id: 1, ref: 'SCR-7KQ2', date: pToday, time: '11:30', party_size: 4, purpose: 'scran_slam', customer_name: 'Dave', customer_phone: '07700 900321', requirements: null, notes: null, status: 'confirmed', source: 'ai_telephone' },
-    { id: 2, ref: 'SCR-M3XP', date: pToday, time: '12:30', party_size: 2, purpose: 'general_visit', customer_name: 'Jo', customer_phone: '07700 900654', requirements: 'Highchair', notes: null, status: 'confirmed', source: 'till' },
+    { id: 1, ref: 'SCRAN-7KQ2MX', date: pToday, time: '11:30', ends_time: '12:30', party_size: 4, tables: [1], purpose: 'scran_slam', slam_count: 2, customer_name: 'Dave', customer_phone: '07700 900321', requirements: null, notes: null, status: 'confirmed', source: 'ai_telephone' },
+    { id: 2, ref: 'SCRAN-M3XPQ7', date: pToday, time: '12:00', ends_time: '13:00', party_size: 5, tables: [2, 3], purpose: 'general_visit', customer_name: 'Priya Shah', customer_phone: '+447700900654', allergy_notes: 'Coeliac', requirements: null, notes: 'Birthday', status: 'confirmed', source: 'online' },
+    { id: 3, ref: 'SCRAN-9TRW4H', date: pToday, time: '12:30', ends_time: '13:30', party_size: 2, tables: [4], purpose: 'general_visit', customer_name: 'Jo', customer_phone: '07700 900111', requirements: 'Highchair', notes: null, status: 'confirmed', source: 'till' },
   ];
+  const pBlocks = [];
+  // The diary's sums, simplified: 7 tables of 4, 60 minute bookings, every 30 minutes from opening to an hour before close
+  const pDay = (d) => {
+    const h = settings.special_hours[d] ?? settings.opening_hours[['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date(d + 'T12:00:00Z').getUTCDay()]] ?? '';
+    const m = (t) => +t.slice(0, 2) * 60 + +t.slice(3, 5); const hm = (x) => String(Math.floor(x / 60)).padStart(2, '0') + ':' + String(x % 60).padStart(2, '0');
+    const times = []; if (h) for (let t = m(h.split('-')[0]); t <= m(h.split('-')[1]) - 60; t += 30) times.push(hm(t));
+    const blocks = pBlocks.filter(k => k.date === d);
+    const slots = times.map(time => {
+      const f = m(time), to = f + 60;
+      if (blocks.some(k => f < (k.to_time === '24:00' ? 1440 : m(k.to_time)) && to > m(k.from_time))) return { time, tables_free: 0, available: false };
+      const used = pBookings.filter(b => b.date === d && b.status !== 'cancelled' && f < m(b.ends_time) && to > m(b.time)).reduce((n, b) => n + b.tables.length, 0);
+      return { time, tables_free: 7 - used, available: used < 7 };
+    });
+    const closed = !times.length || (slots.length && slots.every(x => !x.available && blocks.length));
+    return { date: d, bookings: pBookings.filter(b => b.date === d).sort((a, b) => a.time.localeCompare(b.time)), blocks, times, slots, tables: 7, closed_dates: closed ? [d] : [] };
+  };
   const pCallbacks = [{ id: 1, customer_name: 'Sam', customer_phone: '07700 900987', reason: 'large_order', summary: 'Wants 20 breakfast sandwiches for an office on Friday', preferred_time: 'after 2pm', status: 'open', created_at: new Date().toISOString() }];
   const pFeedback = [];
   const pCalls = [{ call_id: 'c1', caller: '+447700900321', started_at: new Date(Date.now() - 1800000).toISOString(), ended_at: new Date(Date.now() - 1700000).toISOString(), outcome: 'reservation_created', summary: 'Booked a table for 4 for the Scran Slam', sandbox: 0 }];
   const phoneAdmin = (url, method, body) => {
     if (url === '/api/phone-admin') return { bookings: pBookings.filter(b => b.status !== 'cancelled'), callbacks: pCallbacks, feedback: pFeedback, calls: pCalls, transfers_today: 0 };
-    if (url.startsWith('/api/phone-admin/bookings?')) { const d = new URL('http://x' + url).searchParams.get('date'); return { date: d, bookings: pBookings.filter(b => b.date === d).sort((a, b) => a.time.localeCompare(b.time)) }; }
-    if (url === '/api/phone-admin/bookings' && method === 'POST') { const b = { id: pBookings.length + 1, ref: 'SCR-' + Math.random().toString(36).slice(2, 6).toUpperCase(), status: 'confirmed', source: 'till', purpose: 'general_visit', notes: null, ...body }; pBookings.push(b); return b; }
+    if (url.startsWith('/api/phone-admin/bookings?')) return pDay(new URL('http://x' + url).searchParams.get('date'));
+    if (url === '/api/phone-admin/bookings' && method === 'POST') {
+      const end = (+body.time.slice(0, 2) + 1).toString().padStart(2, '0') + body.time.slice(2);
+      const b = { id: pBookings.length + 1, ref: 'SCRAN-' + Math.random().toString(36).slice(2, 8).toUpperCase(), status: 'confirmed', source: 'till', purpose: 'general_visit', notes: null, ends_time: end, tables: [5], ...body };
+      pBookings.push(b); return b;
+    }
+    if (url === '/api/phone-admin/blocks' && method === 'POST') { const k = { id: pBlocks.length + 1, from_time: body.from_time || '00:00', to_time: body.to_time || '24:00', ...body }; pBlocks.push(k); return { block: k, bookings_in_place: 0 }; }
     const parts = url.split('/'); // ['', 'api', 'phone-admin', kind, id, action]
+    if (parts[3] === 'blocks' && method === 'DELETE') { pBlocks.splice(pBlocks.findIndex(k => k.id === Number(parts[4])), 1); return { ok: true }; }
     if (parts[3] === 'bookings' && parts[4]) { const b = pBookings.find(x => x.id === Number(parts[4])); b.status = body.status; return b; }
     if (parts[3] === 'callbacks' && parts[5] === 'done') { pCallbacks.find(x => x.id === Number(parts[4])).status = 'done'; return { ok: true }; }
     if (parts[3] === 'feedback' && parts[5] === 'done') { pFeedback.find(x => x.id === Number(parts[4])).status = 'done'; return { ok: true }; }

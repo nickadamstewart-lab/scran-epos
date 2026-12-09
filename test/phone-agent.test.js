@@ -108,29 +108,30 @@ test('order status needs the name and the phone number to match', () => {
   assert.equal(r.verified, true); assert.equal(r.order_status, 'new'); assert.equal(r.payment_status, 'unpaid');
 });
 
-test('bookings: availability, booking, seat limits and nearest times', () => {
+test('bookings: availability, booking, table limits and nearest times', () => {
   const db = fresh();
-  updateSettings(db, { booking_seats: 8 });
+  updateSettings(db, { booking_tables: 2 }); // two tables of 4
   const a = run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: '12:00', party_size: 6, booking_purpose: 'scran_slam', special_requirements: null });
   assert.equal(a.requested_time_available, true);
   const slot = a.available_slots.find((s) => s.time === '12:00').slot_id;
   const b = run(db, 'book_table', { slot_id: slot, customer_name: 'Sue', customer_phone: '07700 900111', party_size: 6, booking_purpose: 'scran_slam', special_requirements: 'highchair', booking_notes: null, customer_confirmed: true });
-  assert.equal(b.success, true); assert.match(b.booking_reference, /^SCR-/);
-  // 6 of 8 seats used 12:00-13:30, so 4 people can't come at 12:30 but can at 13:30
-  const c = run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: '12:30', party_size: 4, booking_purpose: 'general_visit', special_requirements: null });
+  assert.equal(b.success, true); assert.match(b.booking_reference, /^SCRAN-[A-Z2-9]{6}$/);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT table_ids FROM bookings').get().table_ids), [1, 2]);
+  // 6 people take both tables 12:00-13:00, so 2 people can't come at 12:30 but can at 13:00
+  const c = run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: '12:30', party_size: 2, booking_purpose: 'general_visit', special_requirements: null });
   assert.equal(c.requested_time_available, false);
-  assert.ok(c.available_slots.some((s) => s.time === '13:30'));
-  assert.ok(!c.available_slots.some((s) => s.time === '12:00' || s.time === '13:00'));
-  // Someone else grabbing the 12:00 slot for 4 is refused
-  const grab = run(db, 'book_table', { slot_id: 'slot_2026-12-10_1200_4', customer_name: 'Al', customer_phone: '07700900222', party_size: 4, booking_purpose: 'general_visit', special_requirements: null, booking_notes: null, customer_confirmed: true });
+  assert.ok(c.available_slots.some((s) => s.time === '13:00'));
+  assert.ok(!c.available_slots.some((s) => s.time === '12:00' || s.time === '11:30'));
+  // Someone else grabbing the 12:00 slot is refused
+  const grab = run(db, 'book_table', { slot_id: 'slot_2026-12-10_1200_2', customer_name: 'Al', customer_phone: '07700900222', party_size: 2, booking_purpose: 'general_visit', special_requirements: null, booking_notes: null, customer_confirmed: true });
   assert.equal(grab.error, 'slot_unavailable');
-  // Closed on Sunday, too big a party, a date in the past
+  // Closed on Sunday, too big a party (over 6 needs staff), a date in the past
   assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-13', requested_time: null, party_size: 2, booking_purpose: 'general_visit', special_requirements: null }).available, false);
-  assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: null, party_size: 40, booking_purpose: 'general_visit', special_requirements: null }).error, 'party_too_large');
+  assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-10', requested_time: null, party_size: 7, booking_purpose: 'general_visit', special_requirements: null }).error, 'party_too_large');
   assert.equal(run(db, 'check_table_availability', { requested_date: '2026-12-01', requested_time: null, party_size: 2, booking_purpose: 'general_visit', special_requirements: null }).error, 'date_in_past');
-  // Today: no times in the past
+  // Today: no times already gone
   const today = run(db, 'check_table_availability', { requested_date: '2026-12-09', requested_time: null, party_size: 2, booking_purpose: 'general_visit', special_requirements: null });
-  assert.ok(today.available_slots.every((s) => s.time >= '11:15'));
+  assert.ok(today.available_slots.length && today.available_slots.every((s) => s.time > '11:00'));
 });
 
 test('bookings: look up, change and cancel need verification', () => {

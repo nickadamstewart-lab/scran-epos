@@ -8,10 +8,12 @@
 import { randomBytes } from 'node:crypto';
 import { getSettings, londonDay, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, OrderError } from './db.js';
 import { storeStatus, openNow, londonClock, recentPrepMinutes, checkDelivery } from './phone.js';
+import { initBookings, BookingError, slotsOn, checkRequest, createBooking, changeBooking, setBookingStatus, normaliseRef, bookingHoursOn, staffView } from './bookings.js';
 
 // ---------- Storage ----------
 
 export function initPhoneAgent(db) {
+  initBookings(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS phone_calls (
       call_id TEXT PRIMARY KEY, caller TEXT, started_at TEXT NOT NULL, ended_at TEXT,
@@ -24,12 +26,6 @@ export function initPhoneAgent(db) {
       total_pence INTEGER NOT NULL, item_count INTEGER NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS phone_order_keys (
       key TEXT PRIMARY KEY, order_id INTEGER NOT NULL, created_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS bookings (
-      id INTEGER PRIMARY KEY, ref TEXT NOT NULL UNIQUE, date TEXT NOT NULL, time TEXT NOT NULL,
-      party_size INTEGER NOT NULL, purpose TEXT, customer_name TEXT NOT NULL, customer_phone TEXT NOT NULL,
-      requirements TEXT, notes TEXT, status TEXT NOT NULL DEFAULT 'confirmed', -- confirmed | cancelled | arrived | no_show
-      source TEXT NOT NULL DEFAULT 'ai_telephone', call_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS idx_bookings_date ON bookings(date);
     CREATE TABLE IF NOT EXISTS booking_verifications (
       ref TEXT PRIMARY KEY, booking_id INTEGER NOT NULL, expires_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS phone_callbacks (
@@ -428,7 +424,7 @@ function slamInfo(db, a) {
       additional_information: "The till has no approved answer for this. Don't guess: offer staff or a callback." };
 }
 
-// ---------- Table bookings ----------
+// ---------- Table bookings (server/bookings.js keeps the diary; these are the phone's view of it) ----------
 
 const PURPOSES = ['general_visit', 'scran_slam', 'mini_scran_slam', 'special_occasion', 'other'];
 const slotId = (date, time, party) => `slot_${date}_${time.replace(':', '')}_${party}`;
@@ -438,51 +434,37 @@ function parseSlot(id) {
   return { date: m[1], time: `${m[2]}:${m[3]}`, party: Number(m[4]) };
 }
 
-/** Every start time on a date with the seats it has free, leaving out one booking (when amending it). */
-function slotsOn(db, s, date, ctx, ignoreId = null) {
-  const h = hoursOn(s, date);
-  if (h == null) throw new PhoneError('hours_not_set', 'Opening hours are not set on the till, so bookings cannot be checked. Offer a callback.');
-  if (h === 'closed') return { closed: true, slots: [] };
-  const [from, to] = h.split('-').map(toMin);
-  const last = to - s.booking_last_minutes;
-  const today = londonDay(ctx.now); const nowMin = toMin(londonClock(ctx.now).time);
-  const bookings = db.prepare("SELECT id, time, party_size FROM bookings WHERE date = ? AND status IN ('confirmed', 'arrived')").all(date)
-    .filter((b) => b.id !== ignoreId);
-  const slots = [];
-  for (let t = from; t <= last; t += Math.max(5, s.booking_slot_minutes)) {
-    if (date === today && t < nowMin + 15) continue;
-    const used = bookings.filter((b) => { const bt = toMin(b.time); return bt < t + s.booking_duration_minutes && t < bt + s.booking_duration_minutes; })
-      .reduce((n, b) => n + b.party_size, 0);
-    slots.push({ time: toHHMM(t), free: s.booking_seats - used });
-  }
-  return { closed: false, slots };
-}
+// What to tell the model to do when the diary says no
+const BOOKING_HINTS = {
+  party_too_large: ' Offer a transfer or callback.',
+  slot_unavailable: ' Check availability again and offer another time.',
+  closed: ' Offer another day.',
+};
+const fromBookingError = (err) => new PhoneError(err.code, err.message + (BOOKING_HINTS[err.code] || ''));
 
-function checkBookingRequest(s, date, party, ctx) {
-  if (!isDate(date)) throw new PhoneError('invalid_date', 'Dates look like 2026-12-24.');
-  const today = londonDay(ctx.now);
-  if (date < today) throw new PhoneError('date_in_past', 'That date has passed.');
-  if (daysBetween(today, date) > s.booking_days_ahead) throw new PhoneError('too_far_ahead', `We only take bookings up to ${s.booking_days_ahead} days ahead.`);
-  if (!Number.isInteger(party) || party < 1) throw new PhoneError('invalid_party_size', 'Ask how many people, including children.');
-  if (party > s.booking_max_party) throw new PhoneError('party_too_large', `Bookings over ${s.booking_max_party} people need a member of staff. Offer a transfer or callback.`);
+/** Bookable times on a date for this party, leaving out the booking being amended. */
+function freeSlots(db, date, party, ctx, ignoreId = null) {
+  return slotsOn(db, date, party, { now: ctx.now, ignoreId }).filter((x) => x.available).map((x) => x.time);
 }
 
 function availability(db, a, ctx) {
   const s = getSettings(db);
   const date = a.requested_date; const party = Number(a.party_size);
-  checkBookingRequest(s, date, party, ctx);
-  const { closed, slots } = slotsOn(db, s, date, ctx);
   const base = { reservations_enabled: true, requested_date: date, requested_time: a.requested_time ?? null, party_size: party, timezone: 'Europe/London' };
-  if (closed) return { ...base, available: false, requested_time_available: false, available_slots: [], reason: `We're closed on ${date}.`, next_open_dates: nextOpen(db, s, date, party, ctx) };
-  const ok = slots.filter((x) => x.free >= party);
+  try { checkRequest(db, { date, time: '00:00', party }, { now: ctx.now }); } catch (err) {
+    if (!(err instanceof BookingError)) throw err;
+    if (err.code === 'closed') return { ...base, available: false, requested_time_available: false, available_slots: [], reason: `We're closed for bookings on ${date}.`, next_open_dates: nextOpen(db, s, date, party, ctx) };
+    if (err.code !== 'invalid_time') throw fromBookingError(err);
+  }
+  const ok = freeSlots(db, date, party, ctx);
   const want = a.requested_time && /^\d{2}:\d{2}$/.test(a.requested_time) ? a.requested_time : null;
-  const exact = want ? ok.find((x) => x.time === want) : null;
+  const exact = want && ok.includes(want) ? want : null;
   // Nearest free times to what they asked for, else the first few of the day
-  const sorted = want ? [...ok].sort((x, y) => Math.abs(toMin(x.time) - toMin(want)) - Math.abs(toMin(y.time) - toMin(want))) : ok;
-  const offer = (exact ? [exact] : []).concat(sorted.filter((x) => x !== exact)).slice(0, 6).sort((x, y) => x.time.localeCompare(y.time));
+  const sorted = want ? [...ok].sort((x, y) => Math.abs(toMin(x) - toMin(want)) - Math.abs(toMin(y) - toMin(want))) : ok;
+  const offer = (exact ? [exact] : []).concat(sorted.filter((x) => x !== exact)).slice(0, 6).sort();
   return {
     ...base, available: ok.length > 0, requested_time_available: !!exact,
-    available_slots: offer.map((x) => ({ slot_id: slotId(date, x.time, party), time: x.time })),
+    available_slots: offer.map((t) => ({ slot_id: slotId(date, t, party), time: t })),
     booking_duration_minutes: s.booking_duration_minutes,
     reason: !ok.length ? 'We are fully booked that day for that many people.' : want && !exact ? `${want} is not available; these are the nearest times.` : null,
     ...(ok.length ? {} : { next_open_dates: nextOpen(db, s, date, party, ctx) }),
@@ -494,23 +476,9 @@ function nextOpen(db, s, date, party, ctx) {
   for (let i = 1; i <= 14 && out.length < 3; i++) {
     const d = addDays(date, i);
     if (daysBetween(londonDay(ctx.now), d) > s.booking_days_ahead) break;
-    try { const r = slotsOn(db, s, d, ctx); if (r.slots.some((x) => x.free >= party)) out.push(d); } catch { break; }
+    if (bookingHoursOn(s, d) !== 'closed' && freeSlots(db, d, party, ctx).length) out.push(d);
   }
   return out;
-}
-
-function seatsFree(db, s, date, time, party, ctx, ignoreId = null) {
-  const { closed, slots } = slotsOn(db, s, date, ctx, ignoreId);
-  const slot = !closed && slots.find((x) => x.time === time);
-  return !!slot && slot.free >= party;
-}
-
-function newRef(db) {
-  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  for (;;) {
-    const ref = 'SCR-' + Array.from(randomBytes(4), (b) => A[b % A.length]).join('');
-    if (!db.prepare('SELECT 1 FROM bookings WHERE ref = ?').get(ref)) return ref;
-  }
 }
 
 const bookingOut = (b) => ({ booking_id: `bkg_${b.id}`, booking_reference: b.ref, date: b.date, time: b.time, party_size: b.party_size,
@@ -521,34 +489,30 @@ function bookTable(db, a, ctx) {
   if (a.customer_confirmed !== true) throw new PhoneError('not_confirmed', 'Read the booking back and get a clear yes first.');
   const slot = parseSlot(a.slot_id);
   const party = Number(a.party_size ?? slot.party);
-  checkBookingRequest(s, slot.date, party, ctx);
   const name = clip(a.customer_name, 60); const phone = clip(a.customer_phone, 30) || clip(ctx.callerPhone, 30);
   if (!name) throw new PhoneError('name_required', "Ask for the name for the booking.");
   if (phoneDigits(phone).length < 10) throw new PhoneError('phone_required', 'Ask for a contact phone number.');
   const dup = db.prepare("SELECT * FROM bookings WHERE status = 'confirmed' AND date = ? AND time = ? AND customer_phone = ?").get(slot.date, slot.time, phone);
   if (dup) return { success: true, duplicate_booking: true, ...bookingOut(dup) };
-  if (!seatsFree(db, s, slot.date, slot.time, party, ctx)) {
-    throw new PhoneError('slot_unavailable', 'That time has just gone. Check availability again and offer another time.');
-  }
   const purpose = PURPOSES.includes(a.booking_purpose) ? a.booking_purpose : 'general_visit';
-  if (s.phone_sandbox) {
-    return { success: true, sandbox: true, duplicate_booking: false, booking_id: null, booking_reference: 'TEST', date: slot.date, time: slot.time,
-      party_size: party, booking_purpose: purpose, customer_name: name, status: 'simulated', message: 'Test mode: no real booking was made. Tell the caller this was a test.' };
-  }
-  const ts = ctx.now.toISOString();
-  const { lastInsertRowid } = db.prepare(`INSERT INTO bookings (ref, date, time, party_size, purpose, customer_name, customer_phone, requirements, notes, call_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(newRef(db), slot.date, slot.time, party, purpose, name, phone,
-    clip(a.special_requirements, 300), clip(a.booking_notes, 300), ctx.callId, ts, ts);
-  const b = db.prepare('SELECT * FROM bookings WHERE id = ?').get(Number(lastInsertRowid));
-  if (ctx.callId) db.prepare('UPDATE phone_calls SET booking_id = ? WHERE call_id = ?').run(b.id, ctx.callId);
-  ctx.broadcast('bookings.updated', { date: b.date });
-  return { success: true, sandbox: false, duplicate_booking: false, ...bookingOut(b), booking_duration_minutes: s.booking_duration_minutes };
+  try {
+    if (s.phone_sandbox) {
+      checkRequest(db, { date: slot.date, time: slot.time, party }, { now: ctx.now });
+      if (!freeSlots(db, slot.date, party, ctx).includes(slot.time)) throw new BookingError('slot_unavailable', 'That time has just gone.');
+      return { success: true, sandbox: true, duplicate_booking: false, booking_id: null, booking_reference: 'TEST', date: slot.date, time: slot.time,
+        party_size: party, booking_purpose: purpose, customer_name: name, status: 'simulated', message: 'Test mode: no real booking was made. Tell the caller this was a test.' };
+    }
+    const { booking: b } = createBooking(db, { date: slot.date, time: slot.time, party_size: party, purpose, customer_name: name, customer_phone: phone,
+      requirements: a.special_requirements, notes: a.booking_notes, source: 'ai_telephone', call_id: ctx.callId }, { now: ctx.now, broadcast: ctx.broadcast });
+    if (ctx.callId) db.prepare('UPDATE phone_calls SET booking_id = ? WHERE call_id = ?').run(b.id, ctx.callId);
+    return { success: true, sandbox: false, duplicate_booking: false, ...bookingOut(b), booking_duration_minutes: s.booking_duration_minutes };
+  } catch (err) { throw err instanceof BookingError ? fromBookingError(err) : err; }
 }
 
 function findBooking(db, a, ctx) {
   const phone = a.customer_phone || ctx.callerPhone;
   let rows;
-  if (a.booking_reference) rows = db.prepare('SELECT * FROM bookings WHERE ref = ?').all(String(a.booking_reference).toUpperCase().replace(/^SCR-?/, 'SCR-').replace(/\s/g, ''));
+  if (a.booking_reference) rows = db.prepare('SELECT * FROM bookings WHERE ref = ?').all(normaliseRef(a.booking_reference));
   else rows = db.prepare("SELECT * FROM bookings WHERE date >= ? AND status = 'confirmed' ORDER BY date, time").all(londonDay(ctx.now)).filter((b) => samePhone(b.customer_phone, phone));
   if (a.booking_date && isDate(a.booking_date)) rows = rows.filter((b) => b.date === a.booking_date);
   // The name must match, and the phone must too unless they gave the booking reference
@@ -579,27 +543,26 @@ function amendBooking(db, a, ctx) {
   const b = verified(db, a, ctx);
   const slot = a.new_slot_id ? parseSlot(a.new_slot_id) : { date: b.date, time: b.time };
   const party = a.new_party_size != null ? Number(a.new_party_size) : b.party_size;
-  checkBookingRequest(s, slot.date, party, ctx);
-  if (!seatsFree(db, s, slot.date, slot.time, party, ctx, b.id)) {
-    throw new PhoneError('slot_unavailable', 'That change will not fit. The original booking is unchanged. Check availability again.');
-  }
   const requirements = a.new_special_requirements != null ? clip(a.new_special_requirements, 300) : b.requirements;
   const notes = [b.notes, a.amendment_notes ? `Changed by phone: ${clip(a.amendment_notes, 200)}` : null].filter(Boolean).join('. ') || null;
-  if (s.phone_sandbox) return { success: true, sandbox: true, ...bookingOut({ ...b, date: slot.date, time: slot.time, party_size: party, requirements }), message: 'Test mode: nothing was changed.' };
-  db.prepare('UPDATE bookings SET date = ?, time = ?, party_size = ?, requirements = ?, notes = ?, updated_at = ? WHERE id = ?')
-    .run(slot.date, slot.time, party, requirements, notes, ctx.now.toISOString(), b.id);
-  ctx.broadcast('bookings.updated', { date: slot.date });
-  return { success: true, sandbox: false, ...bookingOut(db.prepare('SELECT * FROM bookings WHERE id = ?').get(b.id)) };
+  try {
+    if (s.phone_sandbox) {
+      checkRequest(db, { date: slot.date, time: slot.time, party }, { now: ctx.now });
+      if (!freeSlots(db, slot.date, party, ctx, b.id).includes(slot.time)) throw new BookingError('slot_unavailable', "That change won't fit. The booking is unchanged.");
+      return { success: true, sandbox: true, ...bookingOut({ ...b, date: slot.date, time: slot.time, party_size: party, requirements }), message: 'Test mode: nothing was changed.' };
+    }
+    const nb = changeBooking(db, b.id, { date: slot.date, time: slot.time, party_size: party, requirements, notes }, { now: ctx.now, broadcast: ctx.broadcast });
+    return { success: true, sandbox: false, ...bookingOut(nb) };
+  } catch (err) { throw err instanceof BookingError ? fromBookingError(err) : err; }
 }
 
 function cancelBooking(db, a, ctx) {
   if (a.customer_confirmed !== true) throw new PhoneError('not_confirmed', 'Check they want to cancel and get a clear yes first.');
   const b = verified(db, a, ctx);
   if (getSettings(db).phone_sandbox) return { success: true, sandbox: true, booking_id: `bkg_${b.id}`, status: 'simulated', message: 'Test mode: nothing was cancelled.' };
-  db.prepare("UPDATE bookings SET status = 'cancelled', notes = ?, updated_at = ? WHERE id = ?")
-    .run([b.notes, `Cancelled by phone${a.cancellation_reason ? `: ${clip(a.cancellation_reason, 200)}` : ''}`].filter(Boolean).join('. '), ctx.now.toISOString(), b.id);
+  setBookingStatus(db, b.id, 'cancelled', { by: 'phone', now: ctx.now, broadcast: ctx.broadcast,
+    note: `Cancelled by phone${a.cancellation_reason ? `: ${clip(a.cancellation_reason, 200)}` : ''}` });
   db.prepare('DELETE FROM booking_verifications WHERE booking_id = ?').run(b.id);
-  ctx.broadcast('bookings.updated', { date: b.date });
   return { success: true, sandbox: false, booking_id: `bkg_${b.id}`, booking_reference: b.ref, status: 'cancelled' };
 }
 
@@ -676,6 +639,7 @@ export function runPhoneFunction(db, name, args = {}, ctx = {}) {
         result = fn(db, args && typeof args === 'object' ? args : {}, c);
       } catch (err) {
         if (err instanceof PhoneError) result = { success: false, error: err.code, message: err.message, ...err.extra };
+        else if (err instanceof BookingError) result = { success: false, error: err.code, message: err.message };
         else if (err instanceof OrderError) result = { success: false, error: 'invalid_request', message: err.message };
         else { console.error(`Phone function ${name}`, err); result = { success: false, error: 'system_error', message: 'Something went wrong on the till. Offer staff or a callback.' }; }
       }
@@ -692,7 +656,7 @@ export function runPhoneFunction(db, name, args = {}, ctx = {}) {
 export function phoneDashboard(db, now = new Date()) {
   const today = londonDay(now);
   return {
-    bookings: db.prepare("SELECT * FROM bookings WHERE date >= ? AND date <= ? AND status != 'cancelled' ORDER BY date, time").all(today, addDays(today, 6)),
+    bookings: db.prepare("SELECT * FROM bookings WHERE date >= ? AND date <= ? AND status != 'cancelled' ORDER BY date, time").all(today, addDays(today, 6)).map(staffView),
     callbacks: db.prepare("SELECT * FROM phone_callbacks WHERE status = 'open' OR done_at > ? ORDER BY id DESC LIMIT 50").all(new Date(now.getTime() - 86400000).toISOString()),
     feedback: db.prepare("SELECT * FROM phone_feedback ORDER BY (status = 'open') DESC, id DESC LIMIT 50").all(),
     calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions
@@ -701,6 +665,4 @@ export function phoneDashboard(db, now = new Date()) {
   };
 }
 
-export function bookingsOn(db, date) {
-  return db.prepare('SELECT * FROM bookings WHERE date = ? ORDER BY time, id').all(date);
-}
+export { bookingsOn } from './bookings.js';

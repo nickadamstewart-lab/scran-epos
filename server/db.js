@@ -1466,9 +1466,11 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
     price: '', challenge_contents: '', challenge_rules: '', time_limit: '', prizes: '', eligibility: '', age_restrictions: '',
     leaderboard: '', current_record: '', filming: '', championship: '', availability: '', general: '',
   },
-  // Table bookings: seats that can be booked at once, biggest party, how long a booking holds its seats,
-  // slot spacing, no bookings in the last N minutes before close, how far ahead.
-  booking_seats: 20, booking_max_party: 10, booking_duration_minutes: 90, booking_slot_minutes: 30,
+  // Table bookings (server/bookings.js, the one booking diary for the phone, the till and scran.cafe/book):
+  // how many tables can be booked and seats at each, biggest party taken without staff, how long a booking
+  // holds its tables, slot spacing, last start this many minutes before close, how far ahead.
+  // These match what scran.cafe/book enforced on its own: 7 tables of 4, parties of 1 to 6, 60 minutes.
+  booking_tables: 7, booking_table_seats: 4, booking_max_party: 6, booking_duration_minutes: 60, booking_slot_minutes: 30,
   booking_last_minutes: 60, booking_days_ahead: 60,
   // What the phone agent says first, and its two prompts ('' = the built-in ones in server/phone-bridge.js)
   phone_greeting: 'Hello, Scran?', phone_voice_prompt: '', phone_backend_prompt: '' };
