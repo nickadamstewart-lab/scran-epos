@@ -339,7 +339,7 @@ function ticketHtml(o) {
     o.table_ref && `Table ${esc(o.table_ref)}`,
     groupOf(o).length && `<span class="link">🔗 ${o.table_ref ? 'Same table as' : 'Linked with'} ${groupOf(o).map((x) => esc(x.customer_name || `order ${x.number}`)).join(', ')}</span>`,
     o.delivery_address && `📍 ${esc(o.delivery_address)}`,
-    o.customer_phone && `☎ ${esc(o.customer_phone)}`,
+    o.customer_phone && `☎ ${esc(ukPhone(o.customer_phone))}`,
     o.due_at && `Due ${esc(new Date(o.due_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' }))}`,
   ].filter(Boolean);
   const allMine = state.screen === 'all';
@@ -508,6 +508,14 @@ $('#stations').addEventListener('click', (e) => {
   selectScreen(b.dataset.st); render();
 });
 
+// UK numbers on screen start with 0, not +44: "+447700900123" → "07700 900123". Stored numbers are left as they are.
+function ukPhone(p) {
+  if (!p) return p || '';
+  const t = String(p).replace(/[\s()-]/g, '');
+  const local = /^(\+44|0044)\d{9,10}$/.test(t) ? '0' + t.replace(/^(\+44|0044)/, '').replace(/^0/, '') : t;
+  return /^0\d{10}$/.test(local) ? `${local.slice(0, 5)} ${local.slice(5)}` : String(p);
+}
+
 // ---------- Deliveries on/off (shared with the till) ----------
 let shop = null; let pillConfirm = false;
 async function loadSettings() { try { renderDelivery(await api('api/settings')); } catch { /* older server */ } }
@@ -516,7 +524,7 @@ function renderDelivery(settings) {
   if (!shop || !('deliveries_enabled' in shop)) { b.hidden = true; return; }
   b.hidden = false;
   b.classList.toggle('off', !shop.deliveries_enabled); b.classList.toggle('confirm', pillConfirm);
-  b.innerHTML = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `🛵 <span class="lbl">Deliveries </span>${shop.deliveries_enabled ? 'on' : 'off'}`;
+  b.innerHTML = pillConfirm ? `Tap again: turn ${shop.deliveries_enabled ? 'off' : 'on'}` : `<span class="lbl">Deliveries </span>${shop.deliveries_enabled ? 'on' : 'off'}`;
 }
 $('#deliveryPill').onclick = async () => {
   if (!pillConfirm) { pillConfirm = true; renderDelivery(shop); setTimeout(() => { pillConfirm = false; renderDelivery(shop); }, 3000); return; }

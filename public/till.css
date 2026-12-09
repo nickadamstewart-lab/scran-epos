@@ -129,9 +129,9 @@ dialog.card-wait footer { justify-content: center; flex-wrap: wrap; }
 .status.pending_payment { background: #6b21a8; }
 
 .order-type button.off { opacity: .35; text-decoration: line-through; }
-.delivery-toggle b { color: var(--ok); }
-.delivery-toggle.off { background: #4a1a14; }
-.delivery-toggle.off b { color: #ff8a7a; }
+#deliveryToggle { background: #14532d; color: #dcfce7; border: 1px solid var(--ok); } /* green when deliveries are on */
+.delivery-toggle b { color: #fff; }
+#deliveryToggle.off { background: #7f1d1d; color: #fee2e2; border-color: var(--bad); } /* red when off */
 .order-card .addr { color: var(--text); font-size: 14px; margin-top: 4px; }
 .kitchen-link { text-decoration: none; display: inline-flex; align-items: center; border-radius: var(--radius); font-weight: 600; color: var(--text); }
 
