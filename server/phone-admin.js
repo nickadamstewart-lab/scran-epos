@@ -1,12 +1,13 @@
 // Staff side of the AI phone receptionist, used by the till's Phone screen (behind the till's own sign-in,
 // not the phone agent's key): what the agent has done, table bookings, callbacks to make, feedback to read.
 import { londonDay, OrderError, getSettings } from './db.js';
-import { phoneDashboard, phoneDigits } from './phone-agent.js';
+import { phoneDashboard, phoneDigits, callTranscript } from './phone-agent.js';
 import { bookingsOn, createBooking, changeBooking, setBookingStatus, staffView, slotsOn, blocksOn, addBlock, removeBlock, startTimes, closedDates, BookingError } from './bookings.js';
 const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null);
 
 export function mountPhoneAdmin(app, db, { now = () => new Date(), broadcast = () => {} } = {}) {
   app.get('/api/phone-admin', (_req, res) => res.json(phoneDashboard(db, now())));
+  app.get('/api/phone-admin/calls/:id/transcript', (req, res) => res.json({ lines: callTranscript(db, req.params.id) }));
 
   // A booking problem becomes a 400 (or 404/409) with its message, like every other till error
   const fail = (err) => { throw err instanceof BookingError ? Object.assign(new OrderError(err.message), { status: err.status }) : err; };

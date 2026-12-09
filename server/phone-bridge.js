@@ -8,8 +8,8 @@
 //   transfer_to_staff → POST /refer to the staff number; end_call → POST /hangup after the goodbye.
 //
 // Needs OPENAI_API_KEY and OPENAI_WEBHOOK_SECRET. Optional: OPENAI_LIVE_MODEL (default gpt-live-1),
-// OPENAI_VOICE (your custom voice id, default marin), OPENAI_BACKEND_MODEL (the delegated model; the
-// session default if unset), OPENAI_API_BASE. Prompts and the greeting are till settings, editable on the Phone screen.
+// OPENAI_VOICE (a built-in voice like marin, the default, or your custom voice's id), OPENAI_BACKEND_MODEL
+// (the model that runs the functions; OpenAI requires one, default gpt-6-luna), OPENAI_API_BASE. Prompts and the greeting are till settings, editable on the Phone screen.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import WebSocketLib from 'ws';
@@ -18,21 +18,29 @@ import { runPhoneFunction, startCall } from './phone-agent.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
-/** Standard Webhooks signature check: HMAC-SHA256 of "<id>.<timestamp>.<body>" with the whsec_ secret. */
+/**
+ * OpenAI's webhook signature check, done exactly as OpenAI's own SDK does it (openai/lib/webhook-signature.js):
+ * HMAC-SHA256 of "<id>.<timestamp>.<body>". The key is the base64 after "whsec_" when the secret starts with that,
+ * otherwise the secret's own text. Signatures are space separated, each "v1,<base64>" or bare base64.
+ */
 export function verifyWebhook(rawBody, headers, secret, nowSec = Math.floor(Date.now() / 1000)) {
+  secret = cleanSecret(secret);
   if (!secret) return false;
   const id = headers['webhook-id']; const ts = headers['webhook-timestamp']; const sigs = headers['webhook-signature'];
   if (!id || !ts || !sigs) return false;
-  if (Math.abs(nowSec - Number(ts)) > 300) return false; // replayed or badly delayed
-  const key = Buffer.from(String(secret).replace(/^whsec_/, ''), 'base64');
+  const tsNum = Number.parseInt(ts, 10);
+  if (Number.isNaN(tsNum) || Math.abs(nowSec - tsNum) > 300) return false; // replayed or badly delayed
+  const key = secret.startsWith('whsec_') ? Buffer.from(secret.slice(6), 'base64') : Buffer.from(secret, 'utf8');
   const expected = createHmac('sha256', key).update(`${id}.${ts}.${rawBody.toString('utf8')}`).digest();
   return String(sigs).split(' ').some((part) => {
-    const [ver, sig] = part.split(',');
-    if (ver !== 'v1' || !sig) return false;
+    const sig = part.startsWith('v1,') ? part.slice(3) : part;
     const got = Buffer.from(sig, 'base64');
     return got.length === expected.length && timingSafeEqual(got, expected);
   });
 }
+
+/** The secret as pasted into .env: without stray spaces or the quotes people sometimes put round it. */
+export const cleanSecret = (v) => String(v ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
 
 /** +447700900123 from a SIP From header such as "sip:+447700900123@sip.twilio.com" or "<sip:07700...@...>" */
 export function callerFrom(sipHeaders = []) {
@@ -47,18 +55,22 @@ export const DEFAULT_GREETING = 'Hello, Scran?';
 export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
 Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
 Answer every call with exactly: "{greeting}"
-Before taking an order or a booking, let the caller know this is an automated service. Never pretend to be a person.
-Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.`;
+Don't announce that this is an automated service. If a caller asks whether they're talking to a real person, answer honestly that you're Scran's automated phone assistant and offer to put them through to staff. Never claim to be a person.
+Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.
+When the caller has finished, ask your backend to end the call, then say a short goodbye. Never leave the line open after saying goodbye.`;
 
 export const DEFAULT_BACKEND_PROMPT = `You are the backend intelligence for Scran's phone line, an independent café in Herringthorpe, Rotherham, South Yorkshire, England.
 The till (EPOS) is the only source of truth. Use the functions for everything; never invent menu items, prices, availability, times, opening hours, booking slots or café information.
 
 ORDERS
-Call get_store_status at the start of an order and before confirming it. If phone orders are off, offer a callback or staff.
-Use get_menu for products and choices, and calculate_order every time the basket changes. If calculate_order lists errors, deal with them one question at a time.
+Collection orders are always available, so don't check before taking one. Only call get_store_status when the caller wants a delivery (deliveries get switched on and off) or asks whether we're open. If it says phone orders or deliveries are off, offer collection, a callback or staff.
+Call get_menu once per call and reuse it; don't look things up again. Use calculate_order every time the basket changes.
+Take each item like a member of staff would at the counter: go through its choice groups from get_menu one question at a time, in menu order (for a bacon sandwich: "Is that a large?", "Butter on it?", "Any sauce?"). Ask every required group, and the optional ones such as butter and sauce, unless the caller has already said. calculate_order lists any optional choices not yet picked in still_to_ask: ask each one the caller hasn't already answered before reading the order back.
+If they haven't added any extras, offer the extras from its groups once, for example "Do you want to add anything to it, like cheese or a hash brown?". Don't push if they say no. If calculate_order lists errors, deal with them one question at a time.
 Read the whole order back with the total, then call create_order only after a clear yes, with customer_confirmed true and confirmed_total_pence equal to the total the customer agreed.
 If create_order says price_changed, tell the customer the new total and get a fresh yes. Never say an order is placed unless create_order returns success true.
-Phone orders are paid on collection, or to the driver on delivery. Never take card details.
+Phone orders are paid on collection, or to the driver on delivery, so never ask how they'll pay, and never take card details.
+Don't tell the caller how long their order will take until create_order has placed it; then tell them, using the estimated wait it returns. If they ask before then, use get_estimated_wait_time.
 If sandbox is true in a result, tell the caller it was only a test and nothing was placed or booked.
 
 BOOKINGS
@@ -76,6 +88,9 @@ STYLE
 Natural British English and South Yorkshire vocabulary. Breadcake, not bread roll or bun. Takeaway, not takeout. Pounds and pence.
 Short replies, one question at a time, let the caller lead.`;
 
+// OpenAI's own voices are plain names; a custom voice goes as { id }. Custom voice ids aren't plain lower-case words.
+const voiceFor = (v) => (!v ? 'marin' : /^[a-z]+$/.test(v.trim()) ? v.trim() : { id: v.trim() });
+
 /** The session the till asks OpenAI to run for one call. */
 export function sessionConfig(settings, env = process.env) {
   const greeting = settings.phone_greeting || DEFAULT_GREETING;
@@ -85,24 +100,47 @@ export function sessionConfig(settings, env = process.env) {
     tool_choice: 'auto',
     parallel_tool_calls: false,
   };
-  if (env.OPENAI_BACKEND_MODEL) responses.model = env.OPENAI_BACKEND_MODEL;
+  // OpenAI refuses a Responses delegation without a backend model; gpt-6-luna is the one its guide starts with
+  responses.model = env.OPENAI_BACKEND_MODEL || 'gpt-6-luna';
+  // Speed: low reasoning is plenty for a café order (OpenAI: use lower effort when it does the job reliably).
+  // OPENAI_SERVICE_TIER=priority buys faster replies at a higher price, if the project has it.
+  responses.reasoning = { effort: env.OPENAI_BACKEND_REASONING || 'low' };
+  if (env.OPENAI_SERVICE_TIER) responses.service_tier = env.OPENAI_SERVICE_TIER;
   return {
     type: 'live',
     model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
     instructions: (settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting),
-    audio: { output: { voice: env.OPENAI_VOICE || 'marin' } },
+    audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
+    // Without this the voice waits for the caller to speak first
+    input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `The call has just connected. Greet the caller now with exactly: "${greeting}"` }] }],
   };
 }
 
+// The end of a goodbye in what the voice said: "bye", "goodbye", "ta-ra", "see you soon", "take care"
+const GOODBYE = /\b(good)?bye( now| then| for now)?\b|\bta[- ]?ra\b|\bsee (you|ya)( soon| later| then)?\b|\btake care\b/i;
+
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
-  hangupDelayMs = 6000, transferDelayMs = 4000, log = console,
+  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, log = console,
 } = {}) {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
   const calls = new Map(); // session id → { ws, pending }
+  // What happened to each call attempt, for the till's Phone screen (no keys, no caller audio; just the step and why)
+  db.exec(`CREATE TABLE IF NOT EXISTS phone_line_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, ok INTEGER NOT NULL, step TEXT NOT NULL, detail TEXT)`);
+  const note = (ok, step, detail = null) => {
+    try {
+      db.prepare('INSERT INTO phone_line_log (at, ok, step, detail) VALUES (?, ?, ?, ?)').run(now().toISOString(), ok ? 1 : 0, step, detail ? String(detail).slice(0, 1500) : null);
+      db.prepare('DELETE FROM phone_line_log WHERE id <= (SELECT MAX(id) - 100 FROM phone_line_log)').run();
+      broadcast('phone.call', { line: true });
+    } catch (e) { log.error('Phone line log', e.message); }
+    const out = (ok ? log.log : log.error) || (() => {});
+    out.call(log, `Phone line: ${step}${detail ? ` (${String(detail).slice(0, 400)})` : ''}`);
+  };
   const seen = new Set(); // webhook ids already handled (OpenAI retries)
+  // Transcripts are kept for 30 days, then deleted
+  try { db.prepare('DELETE FROM phone_transcript WHERE at < ?').run(new Date(now().getTime() - 30 * 86400000).toISOString()); } catch { /* table made by initPhoneAgent */ }
 
   const post = async (path, body) => {
     const res = await fetchImpl(`${base}${path}`, { method: 'POST', headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -111,41 +149,127 @@ export function createPhoneBridge(db, {
 
   function attach(sessionId, caller) {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
-    const call = { ws, pending: [], ending: false, n: 0 };
+    const call = { ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
     calls.set(sessionId, call);
     const send = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ event_id: `till_${sessionId}_${++call.n}`, ...msg }));
     const ctx = {
       callId: sessionId, callerPhone: caller, broadcast,
       transfer: (number) => setTimeout(() => post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(number)}` })
         .catch((e) => log.error('Phone transfer failed', e.message)), transferDelayMs),
-      hangup: () => { call.ending = true; setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).catch((e) => log.error('Phone hangup failed', e.message)), hangupDelayMs); },
+      hangup: (why = 'after the goodbye') => {
+        if (call.ending) return;
+        call.ending = true;
+        call.hangupTimer = setTimeout(() => post(`/live/sessions/${sessionId}/hangup`).then(() => note(true, `The till hung up ${why}`))
+          .catch((e) => { note(false, "The till couldn't hang up, so it closed the session instead", e.message); send({ type: 'session.close' }); }), hangupDelayMs);
+      },
     };
+    // Which kinds of event OpenAI sent during the call (names only, never what was said), so a silent call shows
+    // whether the caller was heard, whether the backend was asked, and whether it answered
+    const seenTypes = new Map();
+    const summary = () => `${trail.length ? `Backend: ${trail.join(' · ')}. ` : ''}Events: ${[...seenTypes].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ') || 'none'}`;
+    call.summarise = () => { if (!call.summarised) { call.summarised = true; note(true, `What happened during the call from ${caller || 'a withheld number'}`, summary()); } };
+    // Each backend item in order, e.g. "function_call get_store_status → sent", so a stall shows exactly where it stopped
+    const trail = [];
+    const step = (s) => { if (trail.length < 40) trail.push(s); };
     ws.on('message', (data) => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
+      const t = msg.type === 'response.event' && msg.event?.type ? `backend:${msg.event.type}` : msg.type;
+      if (t && !/transcript\.delta$/.test(t)) seenTypes.set(t, (seenTypes.get(t) || 0) + 1);
+      // The voice often says goodbye without asking the backend to end the call. Listen to its own transcript:
+      // once it says bye, hang up a few seconds later, unless the caller starts talking again.
+      if (msg.type === 'session.output_transcript.delta' && typeof msg.delta === 'string') {
+        call.said = (call.said + msg.delta).slice(-200);
+        if (!call.ending && !call.byeTimer && GOODBYE.test(call.said)) {
+          call.byeTimer = setTimeout(() => { call.byeTimer = null; ctx.hangup('after the goodbye'); }, byeHangupDelayMs);
+        }
+      }
+      if (msg.type === 'session.input_transcript.delta' && call.byeTimer) { clearTimeout(call.byeTimer); call.byeTimer = null; call.said = ''; }
+      // Keep the conversation for the till's Phone screen: one line per turn, shown live while the call is on
+      if (/^session\.(input|output)_transcript\.delta$/.test(msg.type) && typeof msg.delta === 'string' && msg.delta) {
+        const who = msg.type.includes('input') ? 'caller' : 'ai';
+        try {
+          if (call.line?.who === who) db.prepare('UPDATE phone_transcript SET text = text || ? WHERE id = ?').run(msg.delta, call.line.id);
+          else call.line = { who, id: Number(db.prepare('INSERT INTO phone_transcript (call_id, who, text, at) VALUES (?, ?, ?, ?)').run(sessionId, who, msg.delta, now().toISOString()).lastInsertRowid) };
+          broadcast('phone.transcript', { call_id: sessionId, line_id: call.line.id, who, delta: msg.delta });
+        } catch (e) { log.error('Phone transcript', e.message); }
+      }
+      if (msg.type === 'error' || msg.event?.type === 'error') step(`error ${(msg.error || msg.event?.error || {}).code || ''}`.trim());
+      if (msg.type === 'error' || /\.failed$/.test(msg.type || '') || msg.event?.type === 'error') {
+        const err = msg.error || msg.event?.error || {};
+        note(false, msg.type === 'transport.failed' ? 'The call dropped' : 'OpenAI reported a problem during the call', [err.code, err.message].filter(Boolean).join(': ') || JSON.stringify(msg).slice(0, 300));
+      }
       if (msg.type === 'session.closed') {
+        const why = msg.reason || msg.session?.status_details || msg.status_details || msg.details;
+        note(true, call.ending ? 'The call ended after the goodbye' : 'The call ended', why ? (typeof why === 'string' ? why : JSON.stringify(why)) : 'OpenAI closed the session (caller hung up, or the line dropped)');
+        call.summarise(); clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
+        broadcast('phone.call', { ended: true, call_id: sessionId });
         ws.close(); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
-      if (ev.type === 'response.output_item.done' && ev.item?.type === 'function_call') call.pending.push(ev.item);
-      if (ev.type === 'response.done' && call.pending.length) {
-        const items = call.pending.splice(0);
+      // The backend model failing is otherwise silent: the voice says its first line, then nothing more happens
+      if (/^response\.(completed|done|incomplete|failed)$/.test(ev.type) && ev.response && ['failed', 'incomplete', 'cancelled'].includes(ev.response.status)) {
+        note(false, 'The backend model could not answer', JSON.stringify(ev.response.status_details || ev.response.error || ev.response.status).slice(0, 300));
+      }
+      if (ev.type === 'response.output_item.done') {
+        step(`${ev.item?.type || '?'}${ev.item?.name ? ` ${ev.item.name}` : ''}${ev.item?.status && ev.item.status !== 'completed' ? ` (${ev.item.status})` : ''}`);
+        if (ev.item?.type === 'function_call' && !call.answered.has(ev.item.call_id)) call.pending.push(ev.item);
+      }
+      // Safety net: if a function call's arguments finish but its output_item.done never comes, answer it anyway
+      if (ev.type === 'response.output_item.added' && ev.item?.type === 'function_call') call.started.set(ev.item.id, { ...ev.item });
+      if (ev.type === 'response.function_call_arguments.done') {
+        const it = call.started.get(ev.item_id);
+        if (it) {
+          it.arguments = ev.arguments ?? it.arguments; it.name = ev.name || it.name;
+          setTimeout(() => {
+            if (call.answered.has(it.call_id) || call.pending.some((p) => p.call_id === it.call_id)) return;
+            step(`function_call ${it.name} (answered from its arguments)`);
+            call.pending.push(it); flush();
+          }, argsGraceMs);
+        } else step(`arguments for an unknown call ${ev.item_id || ''}`.trim());
+      }
+      if (/^response\.(created|completed|done|incomplete|failed)$/.test(ev.type)) step(ev.type.replace('response.', 'reply ') + (ev.response?.status && ev.type !== 'response.created' ? ` ${ev.response.status}` : ''));
+      // OpenAI forwards the backend's lifecycle as response.completed (not response.done). Only one function call
+      // comes per backend reply (parallel_tool_calls is off), so answer it straight away rather than waiting.
+      if (call.pending.length && (ev.type === 'response.output_item.done' || /^response\.(completed|done|incomplete|failed)$/.test(ev.type))) flush();
+    });
+    function flush() {
+      {
+        const items = call.pending.splice(0).filter((it) => !call.answered.has(it.call_id));
+        if (!items.length) return;
         for (const item of items) {
+          call.answered.add(item.call_id);
+          seenTypes.set(`fn:${item.name}`, (seenTypes.get(`fn:${item.name}`) || 0) + 1);
           let args = {}; try { args = JSON.parse(item.arguments || '{}'); } catch { /* bad JSON: the function says what's missing */ }
           const result = runPhoneFunction(db, item.name, args, { ...ctx, now: now() });
           send({ type: 'response.item.create', item: { type: 'function_call_output', call_id: item.call_id, output: JSON.stringify(result) } });
+          step(`→ till answered ${item.name}${result?.success === false ? ` (${result.error})` : ''}`);
         }
         send({ type: 'response.create' });
       }
+    }
+    ws.on('open', () => note(true, 'Connected to the call; the till is answering its questions'));
+    ws.on('close', (code, reason) => {
+      if (calls.get(sessionId) !== call) return; // closed normally after session.closed
+      calls.delete(sessionId);
+      call.summarise();
+      note(false, 'The till lost its connection to the call', `code ${code}${reason?.length ? `: ${reason.toString().slice(0, 200)}` : ''}`);
     });
-    ws.on('error', (e) => log.error('Phone call connection', e.message));
+    ws.on('error', (e) => note(false, "Couldn't connect to the call to answer its questions", e.message));
     return call;
   }
 
   /** Handle one webhook delivery. Returns the HTTP status to answer with. */
   async function handleWebhook(rawBody, headers) {
-    if (!verifyWebhook(rawBody, headers, env.OPENAI_WEBHOOK_SECRET)) return 401;
+    if (!env.OPENAI_WEBHOOK_SECRET) { note(false, 'A call came in but OPENAI_WEBHOOK_SECRET is not set on the server'); return 401; }
+    if (!verifyWebhook(rawBody, headers, env.OPENAI_WEBHOOK_SECRET)) {
+      const ts = Number(headers['webhook-timestamp']);
+      note(false, 'A call came in but its signature did not match',
+        !headers['webhook-signature'] ? 'no signature on the request' : Math.abs(Date.now() / 1000 - ts) > 300 ? "the request's clock is more than 5 minutes out"
+          : `check OPENAI_WEBHOOK_SECRET is the signing secret of this exact webhook in OpenAI (the one on the server ${cleanSecret(env.OPENAI_WEBHOOK_SECRET).startsWith('whsec_') ? 'starts with whsec_' : "doesn't start with whsec_"}, ${cleanSecret(env.OPENAI_WEBHOOK_SECRET).length} characters)`);
+      return 401;
+    }
     if (seen.has(headers['webhook-id'])) return 200;
     seen.add(headers['webhook-id']); if (seen.size > 1000) seen.delete(seen.values().next().value);
     let event; try { event = JSON.parse(rawBody.toString('utf8')); } catch { return 400; }
@@ -153,18 +277,21 @@ export function createPhoneBridge(db, {
     const sessionId = event.data.session_id;
     const s = getSettings(db);
     if (!s.phone_agent_enabled || !env.OPENAI_API_KEY) {
+      note(false, 'A call came in and was turned away', !s.phone_agent_enabled ? '"Answer the phone" is off on the till' : 'OPENAI_API_KEY is not set on the server');
       // Busy tone: the phone provider can fail over to the cafe's own phone
       await post(`/live/sessions/${sessionId}/reject`, { status_code: 486 }).catch((e) => log.error('Phone reject failed', e.message));
       return 200;
     }
     const caller = callerFrom(event.data.sip_headers);
     startCall(db, sessionId, caller, now());
+    note(true, `Call from ${caller || 'a withheld number'} reached the till`);
     try {
       await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env) });
+      note(true, 'OpenAI answered the call');
       attach(sessionId, caller);
       broadcast('phone.call', { started: true });
     } catch (e) {
-      log.error('Phone accept failed', e.message);
+      note(false, 'OpenAI would not answer the call', e.message);
       db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = 'not_answered' WHERE call_id = ?").run(now().toISOString(), sessionId);
     }
     return 200;

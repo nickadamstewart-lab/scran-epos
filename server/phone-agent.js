@@ -18,6 +18,9 @@ export function initPhoneAgent(db) {
     CREATE TABLE IF NOT EXISTS phone_calls (
       call_id TEXT PRIMARY KEY, caller TEXT, started_at TEXT NOT NULL, ended_at TEXT,
       outcome TEXT, summary TEXT, order_id INTEGER, booking_id INTEGER, sandbox INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS phone_transcript (
+      id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS idx_phone_transcript_call ON phone_transcript(call_id, id);
     CREATE TABLE IF NOT EXISTS phone_actions (
       id INTEGER PRIMARY KEY, call_id TEXT, fn TEXT NOT NULL, ok INTEGER NOT NULL, note TEXT, at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS idx_phone_actions_call ON phone_actions(call_id);
@@ -79,27 +82,31 @@ const NEEDS = {
 // ---------- Ordering: menu and basket ----------
 
 function getMenuFn(db) {
+  const groups = new Map();
   const categories = getMenu(db).categories.map((c) => ({
     category: c.name,
+    // Kept short so the backend model reads it quickly: empty or default fields are left out.
+    // Sizes are choices in a modifier group (e.g. Large Breadcake), so variation_id is always null.
     products: c.items.map((i) => ({
       product_id: String(i.id),
       name: i.name,
-      description: i.description || null,
       price_pence: i.price_pence,
-      available: !i.sold_out,
-      remaining_stock: i.stock_count ?? null,
-      variations: [], // sizes are choices in a modifier group (e.g. Large Breadcake), so variation_id is always null
-      modifier_groups: i.modifier_groups.map((g) => ({
-        group_id: String(g.id), name: g.name, required: g.min_select > 0, min_select: g.min_select, max_select: g.max_select,
-        modifiers: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })),
-      })),
+      ...(i.description ? { description: i.description } : {}),
+      ...(i.sold_out ? { available: false } : {}),
+      ...(i.stock_count != null ? { remaining_stock: i.stock_count } : {}),
+      // Choice groups are shared by many products, so each is listed once in choice_groups and named here by id
+      ...(i.modifier_groups.length ? { choice_group_ids: i.modifier_groups.map((g) => { groups.set(String(g.id), g); return String(g.id); }) } : {}),
     })),
   }));
   return {
     categories,
+    choice_groups: Object.fromEntries([...groups].map(([id, g]) => [id, {
+      name: g.name, ...(g.min_select > 0 ? { required: true } : {}), max_select: g.max_select,
+      modifiers: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, ...(m.price_pence ? { price_pence: m.price_pence } : {}) })),
+    }])),
     collection_available: true,
     delivery_available: getSettings(db).deliveries_enabled,
-    notes: 'Prices include VAT. Sizes such as Large Breadcake are choices in a modifier group. Only offer products with available true.',
+    notes: 'Prices in pence include VAT. Choices with no price_pence are free. Each product lists its choice_group_ids, in the order to ask them; the groups and their modifiers are in choice_groups. Sizes such as Large Breadcake are choices in a group. Products marked available false are sold out. variation_id is always null.',
   };
 }
 
@@ -120,7 +127,7 @@ function priceBasket(db, { order_type, postcode, items }) {
   const type = order_type === 'delivery' ? 'delivery' : 'collection';
   const lines = toLines(items);
   const menu = new Map(getMenu(db).categories.flatMap((c) => c.items).map((i) => [i.id, i]));
-  const errors = []; const warnings = []; const out = []; const priced = [];
+  const errors = []; const warnings = []; const out = []; const priced = []; const toAsk = [];
   lines.forEach((l, n) => {
     const item = menu.get(l.item_id);
     if (!item) { errors.push({ code: 'unknown_product', line: n + 1, message: `Product ${items[n].product_id} is not on the menu.` }); return; }
@@ -130,6 +137,12 @@ function priceBasket(db, { order_type, postcode, items }) {
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     if (missing.length) return;
+    // Optional choices with nothing picked (butter, sauce, extras): the agent must ask these, like staff at the counter
+    for (const g of item.modifier_groups) {
+      if (g.min_select > 0 || l.modifier_ids.some((id) => g.modifiers.some((m) => m.id === id))) continue;
+      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: g.name,
+        options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
+    }
     try {
       const p = priceLine(db, l);
       priced.push(p);
@@ -155,21 +168,20 @@ function priceBasket(db, { order_type, postcode, items }) {
     if (!postcode) errors.push({ code: 'postcode_required', message: 'Ask for the delivery postcode.' });
     else { const area = checkDelivery(db, { postcode }); if (!area.deliverable) errors.push({ code: 'outside_delivery_area', message: area.message }); }
   }
-  return { type, lines, out, errors, warnings, subtotal, charge, minimumMet, itemCount: priced.reduce((t, p) => t + p.qty, 0) };
+  return { type, lines, out, errors, warnings, toAsk, subtotal, charge, minimumMet, itemCount: priced.reduce((t, p) => t + p.qty, 0) };
 }
 
 function waitFor(db, type, itemCount, now) {
   const st = storeStatus(db, now);
   const base = type === 'delivery' ? st.estimated_delivery_minutes : st.estimated_collection_minutes;
   if (base == null) return { available: false, reason: st.temporary_restrictions.join(' ') || 'Not taking this kind of order right now.', st };
-  const min = Math.ceil((base + Math.max(0, itemCount - 4)) / 5) * 5;
+  const min = getSettings(db).phone_sandbox ? base : Math.ceil((base + Math.max(0, itemCount - 4)) / 5) * 5;
   const max = min + (type === 'delivery' ? 10 : 5);
   return { available: true, min, max, ready_at: new Date(now.getTime() + max * 60000).toISOString(), st };
 }
 
 function calculateOrder(db, a, ctx) {
   const b = priceBasket(db, a);
-  const wait = waitFor(db, b.type, b.itemCount, ctx.now);
   const valid = b.errors.length === 0;
   let ref = null;
   if (valid) {
@@ -181,8 +193,10 @@ function calculateOrder(db, a, ctx) {
     valid, order_type: b.type, items: b.out,
     subtotal_pence: b.subtotal, discount_pence: 0, delivery_charge_pence: b.type === 'delivery' ? b.charge : 0,
     total_pence: b.subtotal + b.charge, total_spoken: pounds(b.subtotal + b.charge),
-    minimum_order_met: b.minimumMet, estimated_completion_minutes: wait.available ? wait.max : null,
+    minimum_order_met: b.minimumMet, // no wait time here: it's only given once the order is placed
     basket_reference: ref, errors: b.errors, warnings: b.warnings,
+    still_to_ask: b.toAsk,
+    still_to_ask_note: b.toAsk.length ? "Ask each of these, one at a time, unless the caller has already answered it (an answer of no counts). Add what they choose with calculate_order again." : null,
   };
 }
 
@@ -570,7 +584,8 @@ function cancelBooking(db, a, ctx) {
 
 const FUNCTIONS = {
   get_store_status: (db, a, ctx) => {
-    const st = storeStatus(db, ctx.now);
+    // Leave the wait times out: the caller only hears how long once the order is placed
+    const { estimated_collection_minutes, estimated_collection_range, estimated_delivery_minutes, estimated_delivery_range, average_completion_minutes, ...st } = storeStatus(db, ctx.now);
     return { ...st, sandbox_mode: getSettings(db).phone_sandbox, table_bookings_enabled: getSettings(db).ai_capabilities.bookings };
   },
   get_menu: (db) => getMenuFn(db),
@@ -653,15 +668,52 @@ export function runPhoneFunction(db, name, args = {}, ctx = {}) {
 
 // ---------- What the till's Phone screen shows ----------
 
+// What each call came to, in words the café uses, and whether the caller got what they rang for
+const OUTCOME_LABEL = {
+  order_placed: 'Order placed', reservation_created: 'Table booked', reservation_amended: 'Booking changed', reservation_cancelled: 'Booking cancelled',
+  enquiry_resolved: 'Question answered', order_status_provided: 'Told them how their order is doing', callback_requested: 'Callback requested',
+  feedback_recorded: 'Feedback taken', customer_requested_end: 'Caller finished', no_order_placed: 'No order placed', unresolved: 'Not sorted',
+  not_answered: 'Not answered', other: 'Other',
+};
+export function callStatus(db, c, now = new Date()) {
+  // No end recorded: live, unless it started hours ago (the server restarted mid-call)
+  if (!c.ended_at && now - new Date(c.started_at) < 2 * 3600000) return { live: true, label: 'Live', complete: null };
+  const fns = new Set(db.prepare('SELECT fn FROM phone_actions WHERE call_id = ? AND ok = 1').all(c.call_id).map((r) => r.fn));
+  if (c.order_id) {
+    const o = db.prepare('SELECT number, total_pence FROM orders WHERE id = ?').get(c.order_id);
+    return { label: o ? `Order placed · #${o.number} · £${(o.total_pence / 100).toFixed(2)}` : 'Order placed', complete: true };
+  }
+  if (c.booking_id) return { label: 'Table booked', complete: true };
+  if (c.sandbox && fns.has('create_order')) return { label: 'Test order (nothing placed)', complete: true };
+  if (fns.has('transfer_to_staff')) return { label: 'Put through to staff', complete: true };
+  if (fns.has('request_callback')) return { label: 'Callback requested', complete: true };
+  if (c.outcome && c.outcome !== 'caller_hung_up' && OUTCOME_LABEL[c.outcome]) {
+    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'other'].includes(c.outcome) };
+  }
+  if (fns.has('calculate_order')) return { label: 'Hung up before ordering', complete: false };
+  if (fns.has('get_cafe_information') || fns.has('get_scran_slam_information') || fns.has('get_order_status')) return { label: 'Question answered', complete: true };
+  return { label: 'Hung up', complete: false };
+}
+
+export function callTranscript(db, callId) {
+  return db.prepare('SELECT id, who, text, at FROM phone_transcript WHERE call_id = ? ORDER BY id').all(String(callId));
+}
+
 export function phoneDashboard(db, now = new Date()) {
   const today = londonDay(now);
   return {
     bookings: db.prepare("SELECT * FROM bookings WHERE date >= ? AND date <= ? AND status != 'cancelled' ORDER BY date, time").all(today, addDays(today, 6)).map(staffView),
     callbacks: db.prepare("SELECT * FROM phone_callbacks WHERE status = 'open' OR done_at > ? ORDER BY id DESC LIMIT 50").all(new Date(now.getTime() - 86400000).toISOString()),
     feedback: db.prepare("SELECT * FROM phone_feedback ORDER BY (status = 'open') DESC, id DESC LIMIT 50").all(),
-    calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions
-      FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all(),
+    calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions,
+      (SELECT COUNT(*) FROM phone_transcript t WHERE t.call_id = c.call_id) AS transcript_lines
+      FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all().map((c) => ({ ...c, status: callStatus(db, c, now) })),
     transfers_today: db.prepare('SELECT COUNT(*) AS n FROM phone_transfers WHERE at >= ?').get(`${today}T00:00:00`).n,
+    line_log: (() => { try { return db.prepare('SELECT * FROM phone_line_log ORDER BY id DESC LIMIT 8').all(); } catch { return []; } })(),
+    // Which server settings are present (never their values)
+    line: { api_key: !!process.env.OPENAI_API_KEY, webhook_secret: !!process.env.OPENAI_WEBHOOK_SECRET,
+      voice: process.env.OPENAI_VOICE ? (/^[a-z]+$/.test(process.env.OPENAI_VOICE.trim()) ? process.env.OPENAI_VOICE.trim() : 'custom voice') : 'marin (default)',
+      model: process.env.OPENAI_LIVE_MODEL || 'gpt-live-1' },
   };
 }
 

@@ -5,7 +5,7 @@ import { createHmac } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { openDb, importMenu, getMenu, updateSettings, getSettings } from '../server/db.js';
 import { initPhone } from '../server/phone.js';
-import { initPhoneAgent, runPhoneFunction, PHONE_FUNCTION_NAMES, hoursOn } from '../server/phone-agent.js';
+import { initPhoneAgent, runPhoneFunction, PHONE_FUNCTION_NAMES, hoursOn, phoneDashboard } from '../server/phone-agent.js';
 import { createPhoneBridge, verifyWebhook, callerFrom, sessionConfig, PHONE_FUNCTIONS } from '../server/phone-bridge.js';
 import { createApp } from '../server/app.js';
 
@@ -43,7 +43,9 @@ test('menu uses string ids and shows choices', () => {
   const m = run(fresh(), 'get_menu', {});
   const b = m.categories.flatMap((c) => c.products).find((p) => p.name === 'Bacon Sandwich');
   assert.equal(typeof b.product_id, 'string');
-  assert.equal(b.modifier_groups[0].required, true);
+  assert.equal(m.choice_groups[b.choice_group_ids[0]].required, true, 'bread is a required choice');
+  assert.ok(m.choice_groups[b.choice_group_ids[0]].modifiers.length > 1);
+  assert.ok(JSON.stringify(m).length < 30000, 'kept short so the backend model reads it quickly');
   assert.equal(b.price_pence, 395);
 });
 
@@ -55,6 +57,11 @@ test('calculate order: asks for missing choices, then gives a basket reference',
   const ok = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] });
   assert.equal(ok.valid, true); assert.equal(ok.total_pence, 790); assert.match(ok.basket_reference, /^basket_/);
   assert.equal(ok.items[0].line_total_pence, 790);
+  // Optional choices nobody has picked yet (butter, sauce, extras) come back to be asked
+  const asks = ok.still_to_ask.map((q) => q.question);
+  assert.ok(asks.some((q) => /sauce/i.test(q)) && asks.some((q) => /add anything/i.test(q)), JSON.stringify(asks));
+  assert.ok(!asks.some((q) => /butter/i.test(q)), 'butter was already chosen');
+  assert.match(ok.still_to_ask_note, /one at a time/);
 });
 
 test('create order: needs confirmation and the agreed total, never doubles up, and goes to the kitchen', () => {
@@ -212,11 +219,16 @@ test('webhook signatures are checked', () => {
 test('session config carries the greeting, prompts and all 20 functions', () => {
   const cfg = sessionConfig({ ...getSettings(fresh()), phone_greeting: 'Hello, Scran?' }, { OPENAI_VOICE: 'voice_abc' });
   assert.match(cfg.instructions, /"Hello, Scran\?"/);
-  assert.equal(cfg.audio.output.voice, 'voice_abc');
+  assert.deepEqual(cfg.audio.output.voice, { id: 'voice_abc' }, 'a custom voice goes as { id }');
+  assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_VOICE: 'cedar' }).audio.output.voice, 'cedar');
+  assert.equal(sessionConfig(getSettings(fresh()), {}).audio.output.voice, 'marin');
   assert.equal(cfg.delegation.type, 'responses');
   assert.equal(cfg.delegation.responses.tools.length, 20);
   assert.equal(cfg.delegation.responses.tools[0].type, 'function');
-  assert.equal(cfg.delegation.responses.model, undefined, 'no backend model unless set');
+  assert.equal(cfg.delegation.responses.model, 'gpt-6-luna', 'OpenAI requires a backend model');
+  assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_BACKEND_MODEL: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
+  assert.equal(cfg.input[0].role, 'developer'); assert.match(cfg.input[0].content[0].text, /Greet the caller now with exactly: "Hello, Scran\?"/);
+  assert.equal(cfg.type, 'live'); assert.equal(cfg.model, 'gpt-live-1'); assert.equal(cfg.audio.format, undefined);
 });
 
 class FakeWs extends EventEmitter {
@@ -242,15 +254,15 @@ test('a call: accepted, a function runs, its output goes back, then the call han
 
   const ev = (event) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', delegation_id: 'd1', event })));
   ev({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fc_1', name: 'get_scran_slam_information', arguments: JSON.stringify({ challenge_type: 'scran_slam', topic: 'booking_requirements', question: 'book?' }) } });
-  assert.equal(ws.sent.length, 0, 'waits for the response to finish');
-  ev({ type: 'response.done' });
+  // Answered straight away: OpenAI's lifecycle event is response.completed, and the till mustn't wait for a response.done
   assert.equal(ws.sent[0].type, 'response.item.create');
   assert.equal(ws.sent[0].item.call_id, 'fc_1');
   assert.match(JSON.parse(ws.sent[0].item.output).answer, /don't need to book/);
   assert.equal(ws.sent[1].type, 'response.create');
 
   ev({ type: 'response.output_item.done', item: { type: 'function_call', call_id: 'fc_2', name: 'end_call', arguments: JSON.stringify({ call_outcome: 'enquiry_resolved', summary: 'slam question', order_id: null, booking_id: null, callback_id: null }) } });
-  ev({ type: 'response.done' });
+  ev({ type: 'response.completed', response: { status: 'completed', output: [] } });
+  assert.equal(ws.sent.filter((m) => m.type === 'response.create').length, 2, 'one response.create per function call, none extra');
   await new Promise((r) => setTimeout(r, 5));
   assert.match(posts.at(-1)[0], /\/live\/sessions\/live_123\/hangup$/);
   ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed' })));
@@ -305,4 +317,137 @@ test('settings: topic maps merge, unknown topics and bad special hours are refus
   assert.throws(() => updateSettings(db, { ai_capabilities: { bookings: 'yes' } }), /Bad value/);
   updateSettings(db, { phone_backend_prompt: 'x'.repeat(5000) });
   assert.equal(getSettings(db).phone_backend_prompt.length, 5000);
+});
+
+test('the Phone screen shows how far each call got and why it stopped', async () => {
+  const db = fresh();
+  const incoming = (id) => signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: id, sip_headers: [{ name: 'From', value: 'sip:+447700900123@x' }] } }, id);
+  const quiet = { error() {}, log() {} };
+  const refuse = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"Unknown voice"}}' });
+  const ok = async () => ({ ok: true, text: async () => '' });
+  const steps = () => db.prepare('SELECT ok, step, detail FROM phone_line_log ORDER BY id').all();
+
+  // Wrong signing secret
+  const wrong = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk', OPENAI_WEBHOOK_SECRET: 'whsec_' + Buffer.from('other').toString('base64') }, fetchImpl: ok, WebSocket: FakeWs, log: quiet });
+  const a = incoming('wh_a'); assert.equal(await wrong.handleWebhook(a.raw, a.headers), 401);
+  assert.match(steps().at(-1).step, /signature did not match/); assert.match(steps().at(-1).detail, /signing secret/);
+  // Answer the phone switched off
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl: refuse, WebSocket: FakeWs, log: quiet });
+  const b = incoming('wh_b'); await bridge.handleWebhook(b.raw, b.headers);
+  assert.equal(steps().at(-1).detail, '"Answer the phone" is off on the till');
+  // OpenAI refuses to answer: its reason is shown
+  updateSettings(db, { phone_agent_enabled: true });
+  const c = incoming('wh_c'); await bridge.handleWebhook(c.raw, c.headers);
+  assert.deepEqual(steps().slice(-2).map((x) => x.step), ['Call from +447700900123 reached the till', 'OpenAI would not answer the call']);
+  assert.match(steps().at(-1).detail, /Unknown voice/);
+  const dash = phoneDashboard(db);
+  assert.equal(dash.line_log[0].step, 'OpenAI would not answer the call');
+  assert.equal(typeof dash.line.api_key, 'boolean');
+});
+
+test('webhook secrets work with or without the whsec_ prefix, and with stray quotes or spaces', () => {
+  const body = Buffer.from('{"type":"live.transport.incoming"}');
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sign = (key) => createHmac('sha256', key).update(`wh_9.${ts}.${body}`).digest('base64');
+  const plain = 'plain-text-secret-123';
+  const h = (sig) => ({ 'webhook-id': 'wh_9', 'webhook-timestamp': ts, 'webhook-signature': sig });
+  // A secret without whsec_ is used as its own text, as OpenAI's SDK does
+  assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from(plain))}`), plain), true);
+  assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from(plain))}`), ` "${plain}" `), true);
+  // Several signatures, bare or v1-prefixed
+  const whsec = 'whsec_' + Buffer.from('k'.repeat(32)).toString('base64');
+  assert.equal(verifyWebhook(body, h(`v1,AAAA ${sign(Buffer.from('k'.repeat(32)))}`), whsec), true);
+  assert.equal(verifyWebhook(body, h(`v1,${sign(Buffer.from('wrong'))}`), whsec), false);
+});
+
+
+test('the Phone line log says why a call ended, or why the backend model failed', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} },
+    fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_5', sip_headers: [] } }, 'wh_5');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const steps = () => db.prepare('SELECT step, detail FROM phone_line_log ORDER BY id').all();
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', event: { type: 'response.completed', response: { status: 'failed', status_details: { error: { code: 'model_not_found' } } } } })));
+  assert.match(steps().at(-1).step, /backend model could not answer/); assert.match(steps().at(-1).detail, /model_not_found/);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.delegation.failed', error: { code: 'x', message: 'nope' } })));
+  assert.match(steps().at(-1).detail, /nope/);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.speech_started' })));
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.speech_started' })));
+  ws.emit('close', 1006, Buffer.from(''));
+  const all = steps();
+  assert.ok(all.some((r) => /lost its connection/.test(r.step)));
+  const sum = all.find((r) => r.step.startsWith('What happened during the call from a withheld number')).detail;
+  assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.completed/);
+  assert.equal(bridge.calls.size, 0);
+});
+
+test('the till hangs up a few seconds after the voice says goodbye, unless the caller carries on', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
+    hangupDelayMs: 0, byeHangupDelayMs: 5, log: { error() {}, log() {} },
+    fetchImpl: async (url) => { posts.push(url); return { ok: true, text: async () => '' }; } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_b', sip_headers: [] } }, 'wh_b');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const said = (delta) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.output_transcript.delta', delta })));
+  const heard = (delta) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.input_transcript.delta', delta })));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  said('Lovely, that will be ready in 10 to 15 minutes. Thanks, bye'); heard('oh wait');
+  await wait(20);
+  assert.ok(!posts.some((u) => /hangup$/.test(u)), 'the caller spoke again, so no hang-up');
+  said('No problem. Ta-ra then!');
+  await wait(20);
+  assert.equal(posts.filter((u) => /live_b\/hangup$/.test(u)).length, 1);
+  const log = db.prepare('SELECT step FROM phone_line_log ORDER BY id').all().map((r) => r.step);
+  assert.ok(log.includes('The till hung up after the goodbye'));
+});
+
+test('a function call is answered even if its output_item.done never arrives, and never twice', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
+    argsGraceMs: 5, log: { error() {}, log() {} }, fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_g', sip_headers: [{ name: 'From', value: 'sip:+447700900123@x' }] } }, 'wh_g');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const ev = (event) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'response.event', event })));
+  ev({ type: 'response.output_item.added', item: { id: 'fc_item', type: 'function_call', call_id: 'call_m', name: 'get_menu', arguments: '' } });
+  ev({ type: 'response.function_call_arguments.done', item_id: 'fc_item', arguments: '{}' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ws.sent.filter((m) => m.type === 'response.item.create' && m.item.call_id === 'call_m').length, 1);
+  ev({ type: 'response.output_item.done', item: { id: 'fc_item', type: 'function_call', call_id: 'call_m', name: 'get_menu', arguments: '{}' } });
+  assert.equal(ws.sent.filter((m) => m.type === 'response.item.create').length, 1, 'a late done event does not answer it again');
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed', reason: 'remote_hangup' })));
+  const sum = db.prepare("SELECT step, detail FROM phone_line_log WHERE step LIKE 'What happened%'").get();
+  assert.match(sum.step, /from \+447700900123/);
+  assert.match(sum.detail, /get_menu \(answered from its arguments\).*till answered get_menu/);
+});
+
+test('calls show what they came to, and the conversation is kept turn by turn', async () => {
+  const { callStatus } = await import('../server/phone-agent.js');
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
+    log: { error() {}, log() {} }, fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_t', sip_headers: [{ name: 'From', value: 'sip:+447700900123@x' }] } }, 'wh_t');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const say = (type, delta) => ws.emit('message', Buffer.from(JSON.stringify({ type, delta })));
+  let dash = phoneDashboard(db, NOW);
+  assert.equal(dash.calls[0].status.live, true);
+  say('session.output_transcript.delta', 'Hello, '); say('session.output_transcript.delta', 'Scran?');
+  say('session.input_transcript.delta', 'A bacon sandwich please');
+  say('session.output_transcript.delta', 'Is that a large?');
+  const lines = db.prepare("SELECT who, text FROM phone_transcript WHERE call_id = 'live_t' ORDER BY id").all().map((r) => ({ ...r }));
+  assert.deepEqual(lines, [{ who: 'ai', text: 'Hello, Scran?' }, { who: 'caller', text: 'A bacon sandwich please' }, { who: 'ai', text: 'Is that a large?' }]);
+  ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed', reason: 'remote_hangup' })));
+  dash = phoneDashboard(db, NOW);
+  assert.deepEqual(dash.calls[0].status, { label: 'Hung up', complete: false });
+  assert.equal(dash.calls[0].transcript_lines, 3);
+  // What other calls came to
+  const call = (extra) => ({ call_id: 'x', started_at: NOW.toISOString(), ended_at: NOW.toISOString(), sandbox: 0, ...extra });
+  assert.deepEqual(callStatus(db, call({ outcome: 'enquiry_resolved' }), NOW), { label: 'Question answered', complete: true });
+  assert.deepEqual(callStatus(db, call({ booking_id: 3 }), NOW), { label: 'Table booked', complete: true });
+  assert.equal(callStatus(db, call({ ended_at: null, started_at: '2026-12-09T05:00:00Z' }), NOW).live, undefined, 'an hours-old call without an end is not live');
 });

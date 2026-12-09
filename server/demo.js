@@ -1,5 +1,5 @@
-// Test mode demo orders: while the server runs with TEST_MODE=1, a random but realistic order lands every
-// 15 seconds (DEMO_ORDERS_EVERY=seconds to change, 0 to stop), just like the preview. Staff can then practise
+// Test mode demo orders: while the server runs with TEST_MODE=1, staff can switch on a random but realistic order
+// every 15 seconds from the kitchen screen's settings (off at start-up unless DEMO_ORDERS_EVERY=seconds is set). Staff can then practise
 // on the till, kitchen display and customer board. Never runs outside test mode.
 import { getMenu, getSettings, getTables, createOrder, getOrder, setOrderStatus } from './db.js';
 import { getStaff } from './kds.js';
@@ -104,7 +104,8 @@ export function mountDemo(app, db, broadcast) {
     app.get('/api/demo', (_req, res) => res.json({ available: false, enabled: false }));
     return null;
   }
-  const every = Number(process.env.DEMO_ORDERS_EVERY ?? 15);
+  // Off at start-up: Nick is testing real orders now, and pretend ones every 15 seconds bury them
+  const every = Number(process.env.DEMO_ORDERS_EVERY ?? 0);
   const runner = createDemoRunner(db, broadcast, { everySeconds: every || 15 });
   if (every > 0) { runner.start(every); console.log(`Test mode: a demo order every ${every} seconds`); }
   app.get('/api/demo', (_req, res) => res.json({ available: true, ...runner.state }));
@@ -113,6 +114,13 @@ export function mountDemo(app, db, broadcast) {
     const state = req.body?.enabled === false ? runner.stop() : runner.start(req.body?.every_seconds);
     broadcast('demo.updated', state);
     res.json({ available: true, ...state });
+  });
+  // Clear every open order off the till and kitchen screens (marked cancelled, so they stay in the history)
+  app.post('/api/demo/clear', (_req, res) => {
+    const open = db.prepare(`SELECT id FROM orders WHERE status IN ('pending_payment', 'new', 'preparing', 'ready')`).all();
+    // quiet: the kitchen screen takes them off without a STOP notice or announcement for each one
+    for (const { id } of open) broadcast('order.updated', { ...setOrderStatus(db, id, 'cancelled'), quiet: true });
+    res.json({ cleared: open.length });
   });
   return runner;
 }

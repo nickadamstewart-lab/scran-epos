@@ -67,8 +67,17 @@ const shim = `
   };
   const pCallbacks = [{ id: 1, customer_name: 'Sam', customer_phone: '07700 900987', reason: 'large_order', summary: 'Wants 20 breakfast sandwiches for an office on Friday', preferred_time: 'after 2pm', status: 'open', created_at: new Date().toISOString() }];
   const pFeedback = [];
-  const pCalls = [{ call_id: 'c1', caller: '+447700900321', started_at: new Date(Date.now() - 1800000).toISOString(), ended_at: new Date(Date.now() - 1700000).toISOString(), outcome: 'reservation_created', summary: 'Booked a table for 4 for the Scran Slam', sandbox: 0 }];
+  const pCalls = [
+    { call_id: 'c2', caller: '+447700900456', started_at: new Date(Date.now() - 60000).toISOString(), ended_at: null, outcome: null, summary: null, sandbox: 0, transcript_lines: 3, status: { live: true, label: 'Live', complete: null } },
+    { call_id: 'c1', caller: '+447700900321', started_at: new Date(Date.now() - 1800000).toISOString(), ended_at: new Date(Date.now() - 1700000).toISOString(), outcome: 'reservation_created', summary: 'Booked a table for 4 for the Scran Slam', sandbox: 0, transcript_lines: 4, status: { label: 'Table booked', complete: true } },
+    { call_id: 'c0', caller: '+447700900987', started_at: new Date(Date.now() - 3600000).toISOString(), ended_at: new Date(Date.now() - 3540000).toISOString(), outcome: 'caller_hung_up', summary: null, sandbox: 0, transcript_lines: 2, status: { label: 'Hung up before ordering', complete: false } }];
+  const pTranscripts = {
+    c2: [{ id: 1, who: 'ai', text: 'Hello, Scran?' }, { id: 2, who: 'caller', text: "Hiya, can I get a sausage sandwich for collection?" }, { id: 3, who: 'ai', text: 'Course you can. Is that a large?' }],
+    c1: [{ id: 4, who: 'ai', text: 'Hello, Scran?' }, { id: 5, who: 'caller', text: 'Can I book a table for four on Saturday for the Slam?' }, { id: 6, who: 'ai', text: "Twelve o'clock is free. Shall I book that?" }, { id: 7, who: 'caller', text: 'Yes please.' }],
+    c0: [{ id: 8, who: 'ai', text: 'Hello, Scran?' }, { id: 9, who: 'caller', text: 'How much is a bacon sandwich?' }],
+  };
   const phoneAdmin = (url, method, body) => {
+    if (url.startsWith('/api/phone-admin/calls/')) return { lines: pTranscripts[url.split('/')[4]] || [] };
     if (url === '/api/phone-admin') return { bookings: pBookings.filter(b => b.status !== 'cancelled'), callbacks: pCallbacks, feedback: pFeedback, calls: pCalls, transfers_today: 0 };
     if (url.startsWith('/api/phone-admin/bookings?')) return pDay(new URL('http://x' + url).searchParams.get('date'));
     if (url === '/api/phone-admin/bookings' && method === 'POST') {
