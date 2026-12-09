@@ -20,7 +20,7 @@
     <div class="topbar-right">
       <button class="ghost who" id="whoBtn" title="Who is taking orders on this till">On till: <b id="whoName">choose</b></button>
       <button class="ghost delivery-toggle" id="deliveryToggle" title="Switch deliveries on or off">Delivery: <b>On</b></button>
-      <button class="ghost delivery-toggle off" id="phoneToggle" title="Let the phone line take orders, or switch it off">Phone: <b>Off</b></button>
+      <button class="ghost delivery-toggle off" id="phoneToggle" title="Phone line: switches, bookings, callbacks">Phone: <b>Off</b> <span class="badge" id="phoneBadge" hidden>0</span></button>
       <button class="ghost" id="delayBtn" title="Add time to the waits quoted on the phone when the kitchen is busy">Delay: <b>none</b></button>
       <button class="ghost" id="soldOutBtn" title="Tap items to mark them sold out or back in stock">Sold out mode</button>
       <a class="ghost kitchen-link" href="kds.html">Kitchen</a>
@@ -286,6 +286,19 @@
     <footer><button type="button" class="ghost" id="stockCancel">Cancel</button></footer>
   </dialog>
   <!-- Admin: the cash and end-of-day jobs, kept off the main screen -->
+  <!-- Phone desk: the AI phone receptionist (switches, bookings, callbacks, feedback, calls, its answers and prompts) -->
+  <dialog id="phoneDialog" class="sheet wide phone-desk">
+    <header><h2>Phone</h2><div class="floor-head-btns"><button type="button" class="ghost" id="phoneClose">Close</button></div></header>
+    <div class="seg phone-tabs" id="phoneTabs">
+      <label><input type="radio" name="phoneTab" value="today" checked> Today</label>
+      <label><input type="radio" name="phoneTab" value="bookings"> Bookings</label>
+      <label><input type="radio" name="phoneTab" value="settings"> Settings</label>
+      <label><input type="radio" name="phoneTab" value="answers"> Answers</label>
+      <label><input type="radio" name="phoneTab" value="prompts"> Prompts</label>
+    </div>
+    <div id="phoneBody"></div>
+    <p class="error" id="phoneError" hidden></p>
+  </dialog>
   <dialog id="adminDialog" class="sheet">
     <header><h2>Admin</h2></header>
     <div class="admin-list">

@@ -3,6 +3,8 @@
 // Every call needs PHONE_API_KEY, sent as "Authorization: Bearer <key>" or "X-Api-Key: <key>".
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getSettings, londonDay, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, OrderError } from './db.js';
+import { initPhoneAgent, runPhoneFunction } from './phone-agent.js';
+import { mountPhoneAdmin } from './phone-admin.js';
 
 /** Weekday ('mon'..'sun') and time ('08:30') in Scran's time zone. */
 export function londonClock(date = new Date()) {
@@ -45,7 +47,9 @@ const roundUp5 = (m) => Math.ceil(m / 5) * 5;
 export function storeStatus(db, now = new Date()) {
   const s = getSettings(db);
   const day = londonDay(now);
-  const hours = openNow(s.opening_hours, now);
+  // Special hours for today (Christmas Eve, a closure) override the weekly hours
+  const special = s.special_hours?.[day];
+  const hours = special !== undefined ? openNow({ [londonClock(now).day]: special }, now) : openNow(s.opening_hours, now);
   const prep = recentPrepMinutes(db, day);
   const outstanding = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE business_day = ? AND status IN ('new', 'preparing')`).get(day).n;
 
@@ -337,6 +341,8 @@ export function transferToStaff(db, { reason } = {}) {
 
 export function mountPhone(app, db, { apiKey = process.env.PHONE_API_KEY, now = () => new Date(), broadcast = () => {} } = {}) {
   initPhone(db);
+  initPhoneAgent(db);
+  mountPhoneAdmin(app, db, { now, broadcast });
   app.use('/api/phone', requirePhoneKey(apiKey));
   // Voice platforms usually call tools with POST and a JSON body, so every function takes POST (and GET with a query).
   const args = (req) => ({ ...req.query, ...(req.body || {}) });
@@ -350,6 +356,13 @@ export function mountPhone(app, db, { apiKey = process.env.PHONE_API_KEY, now = 
     app.get(`/api/phone/${path}`, handler);
     app.post(`/api/phone/${path}`, handler);
   };
+  // The receptionist's 20 functions in the voice agent's own shapes: POST /api/phone/fn/<name> with the
+  // function arguments as the JSON body. X-Call-Id and X-Caller-Phone tie it to a call (optional).
+  app.post('/api/phone/fn/:name', (req, res) => {
+    res.json(runPhoneFunction(db, req.params.name, req.body || {}, {
+      callId: req.get('x-call-id') || null, callerPhone: req.get('x-caller-phone') || null, now: now(), broadcast,
+    }));
+  });
   fn('store-status', () => storeStatus(db, now()));
   fn('menu', (a) => phoneMenu(db, a));
   fn('check-delivery-address', (a) => checkDelivery(db, a));

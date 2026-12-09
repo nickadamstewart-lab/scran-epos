@@ -1,0 +1,62 @@
+// Staff side of the AI phone receptionist, used by the till's Phone screen (behind the till's own sign-in,
+// not the phone agent's key): what the agent has done, table bookings, callbacks to make, feedback to read.
+import { londonDay, OrderError } from './db.js';
+import { phoneDashboard, bookingsOn, phoneDigits } from './phone-agent.js';
+
+const BOOKING_STATUSES = ['confirmed', 'arrived', 'no_show', 'cancelled'];
+const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null);
+
+export function mountPhoneAdmin(app, db, { now = () => new Date(), broadcast = () => {} } = {}) {
+  app.get('/api/phone-admin', (_req, res) => res.json(phoneDashboard(db, now())));
+
+  app.get('/api/phone-admin/bookings', (req, res) => {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') ? req.query.date : londonDay(now());
+    res.json({ date, bookings: bookingsOn(db, date) });
+  });
+
+  // Staff take a booking themselves (someone at the counter, or a call they answered)
+  app.post('/api/phone-admin/bookings', (req, res) => {
+    const b = req.body || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(b.date || '') || !/^\d{2}:\d{2}$/.test(b.time || '')) throw new OrderError('Booking needs a date and a time');
+    const party = Number(b.party_size);
+    if (!Number.isInteger(party) || party < 1 || party > 100) throw new OrderError('How many people?');
+    if (!clip(b.customer_name, 60)) throw new OrderError('Booking needs a name');
+    const ts = now().toISOString();
+    const ref = 'SCR-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const { lastInsertRowid } = db.prepare(`INSERT INTO bookings (ref, date, time, party_size, purpose, customer_name, customer_phone, requirements, notes, source, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'till', ?, ?)`).run(ref, b.date, b.time, party, clip(b.purpose, 30) || 'general_visit', clip(b.customer_name, 60),
+      clip(b.customer_phone, 30) || '', clip(b.requirements, 300), clip(b.notes, 300), ts, ts);
+    broadcast('bookings.updated', { date: b.date });
+    res.json(db.prepare('SELECT * FROM bookings WHERE id = ?').get(Number(lastInsertRowid)));
+  });
+
+  app.patch('/api/phone-admin/bookings/:id', (req, res) => {
+    const b = db.prepare('SELECT * FROM bookings WHERE id = ?').get(Number(req.params.id));
+    if (!b) throw Object.assign(new OrderError('No such booking'), { status: 404 });
+    const { status } = req.body || {};
+    if (!BOOKING_STATUSES.includes(status)) throw new OrderError('Status must be confirmed, arrived, no_show or cancelled');
+    db.prepare('UPDATE bookings SET status = ?, updated_at = ? WHERE id = ?').run(status, now().toISOString(), b.id);
+    broadcast('bookings.updated', { date: b.date });
+    res.json(db.prepare('SELECT * FROM bookings WHERE id = ?').get(b.id));
+  });
+
+  app.post('/api/phone-admin/callbacks/:id/done', (req, res) => {
+    const r = db.prepare("UPDATE phone_callbacks SET status = 'done', done_at = ?, done_by = ? WHERE id = ?")
+      .run(now().toISOString(), clip(req.body?.done_by, 40), Number(req.params.id));
+    if (!r.changes) throw Object.assign(new OrderError('No such callback'), { status: 404 });
+    broadcast('phone.callback', { id: Number(req.params.id), done: true });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/phone-admin/feedback/:id/done', (req, res) => {
+    const r = db.prepare("UPDATE phone_feedback SET status = 'done', done_at = ? WHERE id = ?").run(now().toISOString(), Number(req.params.id));
+    if (!r.changes) throw Object.assign(new OrderError('No such feedback'), { status: 404 });
+    res.json({ ok: true });
+  });
+
+  // Which open callbacks are from this number: lets the till show "rang earlier" on an order (kept simple)
+  app.get('/api/phone-admin/callbacks/by-phone', (req, res) => {
+    const d = phoneDigits(req.query.phone);
+    res.json(db.prepare("SELECT * FROM phone_callbacks WHERE status = 'open'").all().filter((c) => phoneDigits(c.customer_phone) === d));
+  });
+}

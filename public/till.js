@@ -125,7 +125,10 @@ function connect() {
     if (type === 'kds.staff') { state.staff = data; renderWho(); renderOrders(); }
     if (type === 'tables.updated') { state.tables = data; if ($('#floorDialog').open && !floor.edit) renderFloor(); }
     if (type === 'cash.updated' && $('#cashDialog').open && !Object.keys(cash.counts).length) loadCash().catch(() => {});
-    if (type === 'phone.transfer') toast(`Phone: a caller is being put through to staff${data?.reason ? ` (${data.reason})` : ''}`);
+    if (type === 'phone.transfer') toast(`Phone: a caller is being put through to you${data?.reason ? ` (${String(data.reason).replace(/_/g, ' ')})` : ''}${data?.summary ? `: ${data.summary}` : ''}`);
+    if (type === 'phone.alert') { toast(`URGENT from the phone: ${data?.summary || ''}`); loadPhoneDesk().catch(() => {}); }
+    if (type === 'phone.callback' || type === 'phone.call') loadPhoneDesk().then(() => { if ($('#phoneDialog').open && phoneDesk.tab === 'today') renderPhoneDesk(); }).catch(() => {});
+    if (type === 'bookings.updated' && $('#phoneDialog').open) Promise.all([loadBookings(), loadPhoneDesk()]).then(renderPhoneDesk).catch(() => {});
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; readPhoneSettings(data); renderBasket(); }
     if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
     if (type === 'order.created' || type === 'order.updated') {
@@ -316,17 +319,197 @@ $('#deliveryToggle').onclick = async () => {
 // Phone line: on/off, and extra minutes the kitchen wants added to the waits the phone agent quotes
 const DELAY_STEPS = [0, 5, 10, 15, 20, 30];
 function readPhoneSettings(s) {
+  state.phone = { ...(state.phone || {}), ...s };
   if (typeof s.phone_orders_enabled === 'boolean') state.phoneOrders = s.phone_orders_enabled;
   if (Number.isInteger(s.kitchen_delay_minutes)) state.kitchenDelay = s.kitchen_delay_minutes;
-  $('#phoneToggle').classList.toggle('off', !state.phoneOrders);
-  $('#phoneToggle').innerHTML = `Phone: <b>${state.phoneOrders ? 'On' : 'Off'}</b>`;
+  const p = state.phone;
+  const label = !p.phone_agent_enabled ? 'Off' : p.phone_sandbox ? 'Test' : 'On';
+  $('#phoneToggle').classList.toggle('off', !p.phone_agent_enabled);
+  $('#phoneToggle').querySelector('b').textContent = label;
   $('#delayBtn').classList.toggle('on', state.kitchenDelay > 0);
   $('#delayBtn').innerHTML = `Delay: <b>${state.kitchenDelay ? `+${state.kitchenDelay} min` : 'none'}</b>`;
+  if ($('#phoneDialog').open && phoneDesk.tab !== 'answers' && phoneDesk.tab !== 'prompts') renderPhoneDesk();
 }
 async function patchSettings(patch) {
-  try { readPhoneSettings(await api('api/settings', { method: 'PATCH', body: JSON.stringify(patch) })); } catch (err) { console.error(err); }
+  try { readPhoneSettings(await api('api/settings', { method: 'PATCH', body: JSON.stringify(patch) })); return true; } catch (err) { showPhoneError(err.message); return false; }
 }
-$('#phoneToggle').onclick = () => patchSettings({ phone_orders_enabled: !state.phoneOrders });
+
+// ---------- Phone desk ----------
+const phoneDesk = { tab: 'today', data: null, bookingsDate: null, bookings: [] };
+const PHONE_CAPS = [['bookings', 'Table bookings'], ['transfers', 'Put callers through to staff'], ['callbacks', 'Take callback requests'],
+  ['feedback', 'Take feedback and complaints'], ['cafe_info', 'Answer café questions'], ['slam_info', 'Answer Scran Slam questions'], ['payment_links', 'Text payment links (not built yet)']];
+const CAFE_TOPICS = ['location', 'parking', 'accessibility', 'facilities', 'table_reservations', 'walk_ins', 'dogs', 'children', 'dietary_options', 'gift_cards', 'events', 'general'];
+const SLAM_TOPICS = ['booking_requirements', 'price', 'challenge_contents', 'challenge_rules', 'time_limit', 'prizes', 'eligibility', 'age_restrictions', 'leaderboard', 'current_record', 'filming', 'championship', 'availability', 'general'];
+const DAYS = [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']];
+const topicLabel = (t) => t.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+const localDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(d);
+const niceDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const niceTime = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+function showPhoneError(msg) { const e = $('#phoneError'); if (!e) return; e.textContent = msg || ''; e.hidden = !msg; }
+
+async function loadPhoneDesk() {
+  phoneDesk.data = await api('api/phone-admin');
+  const open = phoneDesk.data.callbacks.filter((c) => c.status === 'open').length + phoneDesk.data.feedback.filter((f) => f.status === 'open' && f.priority === 'urgent').length;
+  $('#phoneBadge').hidden = !open; $('#phoneBadge').textContent = open;
+}
+async function loadBookings() {
+  phoneDesk.bookingsDate ||= localDate();
+  phoneDesk.bookings = (await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`)).bookings;
+}
+
+function renderPhoneDesk() {
+  const p = state.phone || {}; const d = phoneDesk.data; const body = $('#phoneBody');
+  const sw = (key, label, on, hint = '') => `<label class="phone-switch"><input type="checkbox" data-set="${key}" ${on ? 'checked' : ''}><span><b>${esc(label)}</b>${hint ? `<small>${esc(hint)}</small>` : ''}</span></label>`;
+  if (phoneDesk.tab === 'today') {
+    if (!d) { body.innerHTML = '<p class="muted">Loading…</p>'; return; }
+    const today = localDate();
+    const bookings = d.bookings.filter((b) => b.date === today);
+    const urgent = d.feedback.filter((f) => f.status === 'open' && f.priority === 'urgent');
+    body.innerHTML = `
+      <div class="phone-quick">
+        ${sw('phone_agent_enabled', 'Answer the phone', p.phone_agent_enabled, 'The AI answers calls. Off = callers hear busy.')}
+        ${sw('phone_sandbox', 'Test mode', p.phone_sandbox, 'Nothing real is ordered or booked')}
+        ${sw('phone_orders_enabled', 'Take phone orders', p.phone_orders_enabled)}
+        ${sw('deliveries_enabled', 'Deliveries', p.deliveries_enabled)}
+      </div>
+      ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(f.customer_phone || '')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
+      <h3 class="phone-h">Ring back</h3>
+      ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(c.customer_phone)}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
+      <h3 class="phone-h">Booked in today</h3>
+      ${bookings.map(bookingRow).join('') || '<p class="muted">No bookings today.</p>'}
+      <h3 class="phone-h">Recent calls</h3>
+      ${d.calls.slice(0, 10).map((c) => `<div class="phone-row"><div><b>${niceTime(c.started_at)}</b> ${esc(c.caller || 'Withheld')} · ${esc(topicLabel(c.outcome || (c.ended_at ? 'ended' : 'on the line')))}${c.sandbox ? ' · test' : ''}<small>${esc(c.summary || '')}</small></div></div>`).join('') || '<p class="muted">No calls yet.</p>'}
+      ${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').length ? `<h3 class="phone-h">Feedback</h3>${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').map((f) => `<div class="phone-row"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Read</button></div>`).join('')}` : ''}`;
+  } else if (phoneDesk.tab === 'bookings') {
+    body.innerHTML = `
+      <div class="phone-datebar"><button type="button" class="ghost" data-bday="-1">‹</button><input type="date" id="bkDate" value="${phoneDesk.bookingsDate}"><button type="button" class="ghost" data-bday="1">›</button>
+        <span class="muted">${phoneDesk.bookings.filter((b) => b.status !== 'cancelled').reduce((n, b) => n + b.party_size, 0)} people booked</span></div>
+      ${phoneDesk.bookings.map(bookingRow).join('') || '<p class="muted">No bookings this day.</p>'}
+      <h3 class="phone-h">Add a booking</h3>
+      <form id="bkForm" class="phone-form">
+        <input name="time" type="time" required value="12:00"><input name="party_size" type="number" min="1" max="100" required placeholder="People" value="2">
+        <input name="customer_name" required placeholder="Name" maxlength="60"><input name="customer_phone" placeholder="Phone" maxlength="30">
+        <input name="requirements" placeholder="Highchair, wheelchair…" maxlength="300"><button type="submit" class="primary">Book</button>
+      </form>`;
+  } else if (phoneDesk.tab === 'settings') {
+    const caps = p.ai_capabilities || {}; const hrs = p.opening_hours || {};
+    body.innerHTML = `
+      <h3 class="phone-h">What the phone line can do</h3>
+      <div class="phone-quick">${PHONE_CAPS.map(([k, l]) => `<label class="phone-switch"><input type="checkbox" data-cap="${k}" ${caps[k] ? 'checked' : ''}><span><b>${esc(l)}</b></span></label>`).join('')}</div>
+      <form id="phoneSetForm" class="phone-grid">
+        <label>Staff number to put callers through to<input name="staff_phone_number" value="${esc(p.staff_phone_number || '')}" placeholder="01709 123456"></label>
+        <label>Greeting<input name="phone_greeting" value="${esc(p.phone_greeting || '')}" placeholder="Hello, Scran?"></label>
+        <h3 class="phone-h span">Opening hours <small class="muted">Like 08:00-15:00. Empty = closed.</small></h3>
+        ${DAYS.map(([k, l]) => `<label>${l}<input name="h_${k}" value="${esc(hrs[k] || '')}" placeholder="closed"></label>`).join('')}
+        <label class="span">Special days <small class="muted">One per line: 2026-12-25 closed, or 2026-12-24 09:00-12:00</small>
+          <textarea name="special_hours" rows="3">${esc(Object.entries(p.special_hours || {}).map(([dte, h]) => `${dte} ${h || 'closed'}`).join('\n'))}</textarea></label>
+        <h3 class="phone-h span">Table bookings</h3>
+        <label>Seats we can book at once<input name="booking_seats" type="number" min="1" value="${p.booking_seats}"></label>
+        <label>Biggest party the phone can book<input name="booking_max_party" type="number" min="1" value="${p.booking_max_party}"></label>
+        <label>A booking lasts (minutes)<input name="booking_duration_minutes" type="number" min="15" value="${p.booking_duration_minutes}"></label>
+        <label>Times every (minutes)<input name="booking_slot_minutes" type="number" min="5" value="${p.booking_slot_minutes}"></label>
+        <label>Last booking, minutes before close<input name="booking_last_minutes" type="number" min="0" value="${p.booking_last_minutes}"></label>
+        <label>Book up to (days ahead)<input name="booking_days_ahead" type="number" min="0" value="${p.booking_days_ahead}"></label>
+        <h3 class="phone-h span">Orders and delivery</h3>
+        <label>Shortest wait quoted (minutes)<input name="phone_min_wait_minutes" type="number" min="0" value="${p.phone_min_wait_minutes}"></label>
+        <label>Extra minutes per order in the kitchen<input name="phone_minutes_per_queued_order" type="number" min="0" value="${p.phone_minutes_per_queued_order}"></label>
+        <label>Delivery travel time (minutes)<input name="delivery_extra_minutes" type="number" min="0" value="${p.delivery_extra_minutes}"></label>
+        <label>Delivery postcodes<input name="delivery_postcodes" value="${esc(p.delivery_postcodes || '')}" placeholder="S65, S60 3"></label>
+        <label>Delivery charge (£)<input name="delivery_charge" inputmode="decimal" value="${((p.delivery_charge_pence || 0) / 100).toFixed(2)}"></label>
+        <label>Delivery minimum (£)<input name="delivery_min" inputmode="decimal" value="${((p.delivery_min_spend_pence || 0) / 100).toFixed(2)}"></label>
+        <footer class="span"><button type="submit" class="primary">Save settings</button></footer>
+      </form>`;
+  } else if (phoneDesk.tab === 'answers') {
+    const area = (group, t, v) => `<label>${esc(topicLabel(t))}<textarea data-${group}="${t}" rows="2" placeholder="Not set: the phone offers staff instead">${esc(v || '')}</textarea></label>`;
+    body.innerHTML = `<p class="muted">What the phone line may tell callers. Leave one empty and it says it'll get someone to help instead of guessing. Opening hours and payment come from Settings.</p>
+      <form id="answersForm" class="phone-grid one">
+        <h3 class="phone-h">Café</h3>${CAFE_TOPICS.map((t) => area('cafe', t, p.cafe_info?.[t])).join('')}
+        <h3 class="phone-h">Scran Slam</h3>${SLAM_TOPICS.map((t) => area('slam', t, p.slam_info?.[t])).join('')}
+        <footer><button type="submit" class="primary">Save answers</button></footer></form>`;
+  } else {
+    body.innerHTML = `<p class="muted">Leave a prompt empty to use the built-in one. Changes apply from the next call.</p>
+      <form id="promptsForm" class="phone-grid one">
+        <label>Voice (how it speaks; {greeting} is replaced by the greeting)<textarea name="phone_voice_prompt" rows="8">${esc(p.phone_voice_prompt || '')}</textarea></label>
+        <label>Backend (how it handles orders, bookings and questions)<textarea name="phone_backend_prompt" rows="14">${esc(p.phone_backend_prompt || '')}</textarea></label>
+        <footer><button type="submit" class="primary">Save prompts</button></footer></form>`;
+  }
+}
+
+function bookingRow(b) {
+  const st = { confirmed: '', arrived: 'Arrived', no_show: 'No show', cancelled: 'Cancelled' }[b.status];
+  return `<div class="phone-row booking ${esc(b.status)}"><div><b>${esc(b.time)}</b> ${esc(b.customer_name)} · ${b.party_size} ${b.party_size === 1 ? 'person' : 'people'}${b.purpose && b.purpose !== 'general_visit' ? ` · ${esc(topicLabel(b.purpose))}` : ''}${st ? ` · <i>${st}</i>` : ''}
+    <small>${esc(b.ref)}${b.date !== localDate() ? ` · ${niceDate(b.date)}` : ''}${b.customer_phone ? ` · ${esc(b.customer_phone)}` : ''}${b.requirements ? ` · ${esc(b.requirements)}` : ''}${b.notes ? ` · ${esc(b.notes)}` : ''}${b.source === 'ai_telephone' ? ' · booked by phone' : ''}</small></div>
+    ${b.status === 'confirmed' ? `<span class="phone-acts"><button type="button" class="ghost" data-bk="${b.id}" data-st="arrived">Arrived</button><button type="button" class="ghost" data-bk="${b.id}" data-st="no_show">No show</button><button type="button" class="ghost" data-bk="${b.id}" data-st="cancelled">Cancel</button></span>`
+      : `<span class="phone-acts"><button type="button" class="ghost" data-bk="${b.id}" data-st="confirmed">Undo</button></span>`}</div>`;
+}
+
+const pence = (v) => Math.round(Number(String(v).replace(/[£,\s]/g, '')) * 100);
+async function openPhoneDesk() {
+  showPhoneError('');
+  $('#phoneDialog').showModal();
+  renderPhoneDesk();
+  try { await Promise.all([loadPhoneDesk(), loadBookings(), api('api/settings').then((s) => { state.phone = { ...(state.phone || {}), ...s }; })]); renderPhoneDesk(); }
+  catch (err) { showPhoneError(err.message); }
+}
+$('#phoneToggle').onclick = openPhoneDesk;
+$('#phoneClose').onclick = () => $('#phoneDialog').close();
+$('#phoneTabs').addEventListener('change', async (e) => {
+  phoneDesk.tab = e.target.value; showPhoneError(''); renderPhoneDesk();
+  if (phoneDesk.tab === 'bookings') { await loadBookings().catch((err) => showPhoneError(err.message)); renderPhoneDesk(); }
+});
+$('#phoneBody').addEventListener('change', async (e) => {
+  const t = e.target;
+  if (t.dataset.set) patchSettings({ [t.dataset.set]: t.checked });
+  if (t.dataset.cap) patchSettings({ ai_capabilities: { [t.dataset.cap]: t.checked } });
+  if (t.id === 'bkDate' && t.value) { phoneDesk.bookingsDate = t.value; await loadBookings().catch((err) => showPhoneError(err.message)); renderPhoneDesk(); }
+});
+$('#phoneBody').addEventListener('click', async (e) => {
+  const b = e.target.closest('button');
+  if (!b || !(b.dataset.cbDone || b.dataset.fbDone || b.dataset.bk || b.dataset.bday)) return; // e.g. a form's submit button
+  showPhoneError('');
+  try {
+    if (b.dataset.cbDone) { await api(`api/phone-admin/callbacks/${b.dataset.cbDone}/done`, { method: 'POST', body: JSON.stringify({ done_by: state.takenBy || null }) }); await loadPhoneDesk(); }
+    if (b.dataset.fbDone) { await api(`api/phone-admin/feedback/${b.dataset.fbDone}/done`, { method: 'POST', body: '{}' }); await loadPhoneDesk(); }
+    if (b.dataset.bk) { await api(`api/phone-admin/bookings/${b.dataset.bk}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.st }) }); await Promise.all([loadBookings(), loadPhoneDesk()]); }
+    if (b.dataset.bday) {
+      const d = new Date(`${phoneDesk.bookingsDate}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + Number(b.dataset.bday));
+      phoneDesk.bookingsDate = d.toISOString().slice(0, 10); await loadBookings();
+    }
+    renderPhoneDesk();
+  } catch (err) { showPhoneError(err.message); }
+});
+$('#phoneBody').addEventListener('submit', async (e) => {
+  e.preventDefault(); showPhoneError('');
+  const f = new FormData(e.target);
+  try {
+    if (e.target.id === 'bkForm') {
+      await api('api/phone-admin/bookings', { method: 'POST', body: JSON.stringify({ date: phoneDesk.bookingsDate, time: f.get('time'), party_size: Number(f.get('party_size')),
+        customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'), requirements: f.get('requirements') }) });
+      await loadBookings(); renderPhoneDesk(); toast('Booked');
+    }
+    if (e.target.id === 'phoneSetForm') {
+      const special = {};
+      for (const line of String(f.get('special_hours') || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
+        const [dte, h = ''] = line.split(/\s+/); special[dte] = /^closed$/i.test(h) ? '' : h;
+      }
+      const nums = ['booking_seats', 'booking_max_party', 'booking_duration_minutes', 'booking_slot_minutes', 'booking_last_minutes', 'booking_days_ahead', 'phone_min_wait_minutes', 'phone_minutes_per_queued_order', 'delivery_extra_minutes'];
+      const ok = await patchSettings({
+        staff_phone_number: f.get('staff_phone_number'), phone_greeting: f.get('phone_greeting'), delivery_postcodes: f.get('delivery_postcodes'),
+        opening_hours: Object.fromEntries(DAYS.map(([k]) => [k, String(f.get(`h_${k}`) || '').trim()])), special_hours: special,
+        ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
+        delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
+      });
+      if (ok) toast('Phone settings saved');
+    }
+    if (e.target.id === 'answersForm') {
+      const pick = (g) => Object.fromEntries([...e.target.querySelectorAll(`[data-${g}]`)].map((t) => [t.dataset[g], t.value]));
+      if (await patchSettings({ cafe_info: pick('cafe'), slam_info: pick('slam') })) toast('Answers saved');
+    }
+    if (e.target.id === 'promptsForm') {
+      if (await patchSettings({ phone_voice_prompt: f.get('phone_voice_prompt'), phone_backend_prompt: f.get('phone_backend_prompt') })) toast('Prompts saved');
+    }
+  } catch (err) { showPhoneError(err.message); }
+});
 $('#delayBtn').onclick = () => {
   const next = DELAY_STEPS.find((m) => m > state.kitchenDelay) ?? 0;
   patchSettings({ kitchen_delay_minutes: next });
@@ -2023,7 +2206,7 @@ api('api/kds/staff').then((st) => { state.staff = st; renderWho(); renderOrders(
 api('api/tables').then((t) => { state.tables = t; }).catch(() => {});
 api('api/config').then((c) => {
   if (c.loyalty) state.loyalty = c.loyalty;
-  state.cardMode = c.card_mode; state.cardProvider = c.card_provider || null; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; readPhoneSettings(c); renderBasket();
+  state.cardMode = c.card_mode; state.cardProvider = c.card_provider || null; state.squareAppId = c.square_application_id; state.deliveriesEnabled = c.deliveries_enabled !== false; readPhoneSettings(c); renderBasket(); loadPhoneDesk().catch(() => {});
 }).catch(() => {});
 
 // Back from the Square app: show the order number, or the retry/cash/cancel options

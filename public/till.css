@@ -395,3 +395,36 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #222; color: #fff; border: 1px solid var(--line); padding: 12px 18px; border-radius: 12px; font-size: 16px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 50; }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 .sub-head.drop { background: color-mix(in srgb, var(--c, var(--accent)) 25%, transparent); border-radius: 8px 8px 0 0; }
+
+/* Phone desk */
+.phone-tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; background: var(--panel2); border-radius: 12px; padding: 4px; }
+.phone-tabs label { flex: 1; text-align: center; padding: 10px 12px; border-radius: 9px; font-weight: 600; cursor: pointer; min-width: 90px; }
+.phone-tabs input { position: absolute; opacity: 0; pointer-events: none; }
+.phone-tabs label:has(input:checked) { background: var(--accent); color: var(--on-accent); }
+.phone-tabs label:has(input:focus-visible) { outline: 2px solid var(--text); }
+.phone-quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+.phone-switch { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel2); cursor: pointer; }
+.phone-switch input { width: 24px; height: 24px; margin: 2px 0 0; accent-color: var(--ok); flex: none; }
+.phone-switch span { display: flex; flex-direction: column; gap: 2px; }
+.phone-switch small, .phone-row small { color: var(--muted); font-size: 13px; display: block; margin-top: 2px; }
+.phone-h { margin: 18px 0 8px; font-size: 17px; }
+.phone-h small { font-weight: 400; font-size: 13px; }
+.phone-h.urgent, .phone-row.urgent b { color: #ff8a7a; }
+.phone-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; background: var(--panel2); }
+.phone-row.urgent { border-color: #ff8a7a; }
+.phone-row.booking.cancelled, .phone-row.booking.no_show { opacity: .55; }
+.phone-row a { color: inherit; }
+.phone-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
+.phone-acts .ghost, .phone-row > .ghost { padding: 8px 12px; flex: none; }
+.phone-datebar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.phone-datebar input { width: auto; }
+.phone-datebar input, .phone-form input, .phone-grid input, .phone-grid textarea { font: inherit; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.phone-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.phone-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 14px; margin-top: 10px; }
+.phone-grid.one { grid-template-columns: 1fr; }
+.phone-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.phone-grid textarea { resize: vertical; width: 100%; }
+.phone-grid .span, .phone-grid .phone-h { grid-column: 1 / -1; }
+.phone-grid footer { justify-content: flex-start; }
+#phoneToggle .badge { margin-left: 4px; }
+.muted { color: var(--muted); }

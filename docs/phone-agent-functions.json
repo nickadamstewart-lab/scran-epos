@@ -1,337 +1,966 @@
 [
   {
     "name": "get_store_status",
-    "endpoint": "POST https://scran.cafe/till/api/phone/store-status",
-    "definition": {
-      "name": "get_store_status",
-      "description": "Retrieve the current live operating status of Scran from the EPOS: whether the cafe is open, taking phone orders, collections and deliveries, the current wait for collection and delivery, payment options and any temporary restrictions. Call it at the start of every call, whenever a customer asks about waiting times or service availability, and again just before placing an order. Never assume or invent operating status or waiting times.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": false
-      }
+    "description": "Retrieve the current live operating status of Scran from the EPOS system, including whether the cafe is open, accepting telephone orders, accepting collections, accepting deliveries, current average order completion time, estimated collection and delivery times, scheduled ordering availability, payment options and any temporary service restrictions. Call this function before accepting an order, whenever a customer asks about waiting times or service availability, and before confirming an order. Never assume or invent operating status or waiting times.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+      "required": []
     }
   },
   {
     "name": "get_menu",
-    "endpoint": "POST https://scran.cafe/till/api/phone/menu",
-    "definition": {
-      "name": "get_menu",
-      "description": "Get the live Scran menu from the EPOS: items, prices, whether each is available or sold out, and the choices for each item (bread, butter, extras, sauces) with their ids and extra cost. Use search to look up what the customer asked for, e.g. \"bacon\". Only offer items and choices this returns.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "search": {
-            "type": "string",
-            "description": "A word from the item or category name to narrow the menu, e.g. \"bacon\" or \"drinks\". Empty string for the whole menu."
-          }
-        },
-        "required": [
-          "search"
-        ],
-        "additionalProperties": false
-      }
+    "description": "Retrieve the current live menu from the Scran EPOS, including product IDs, categories, product names, descriptions, prices, sizes, variations, extras, sauces, modifiers and current availability. Use this function when a customer wants to place an order or asks about menu items or prices. Only offer products and options that are currently available. Never invent products, prices or modifications.",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+      "required": []
     }
   },
   {
     "name": "check_delivery_address",
-    "endpoint": "POST https://scran.cafe/till/api/phone/check-delivery-address",
-    "definition": {
-      "name": "check_delivery_address",
-      "description": "Check whether Scran delivers to a postcode, and get the delivery charge and minimum spend. Call it as soon as a delivery customer gives their postcode.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "postcode": {
-            "type": "string",
-            "description": "The customer's full UK postcode, e.g. \"S65 2AB\""
-          }
+    "description": "Validate a customer's delivery address against the live Scran EPOS delivery settings. Check whether deliveries are currently enabled, whether the address is within the permitted delivery area, the applicable delivery charge, minimum order value and estimated delivery time. Never assume an address is eligible for delivery. If delivery is unavailable, offer collection where available.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "postcode": {
+          "type": "string",
+          "description": "The customer's full UK postcode."
         },
-        "required": [
-          "postcode"
-        ],
-        "additionalProperties": false
-      }
+        "address_line_1": {
+          "type": "string",
+          "description": "The customer's house number or building name and street."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "postcode",
+        "address_line_1"
+      ]
     }
   },
   {
     "name": "calculate_order",
-    "endpoint": "POST https://scran.cafe/till/api/phone/calculate-order",
-    "definition": {
-      "name": "calculate_order",
-      "description": "Check and price the order so far without placing it. Returns each line with its price, the total, and a problems list: missing choices to ask about (with the options), sold out items, or delivery limits. Call it every time the order changes and before reading the order back. Only place the order when ready_to_place is true.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "order_type": {
-            "type": "string",
-            "enum": [
-              "collection",
-              "delivery"
-            ],
-            "description": "Collection or delivery"
-          },
+    "description": "Validate the customer's complete basket against the live Scran EPOS menu and pricing rules. Check product availability, variations, modifiers, quantities, discounts, delivery charges and minimum order requirements. Return the validated basket, itemised pricing and final total. Call this function whenever the customer adds, removes or modifies an item, and before requesting final order confirmation. Never calculate prices independently.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "order_type": {
+          "type": "string",
+          "enum": [
+            "collection",
+            "delivery"
+          ]
+        },
+        "postcode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Validated delivery postcode, or null for collection."
+        },
+        "items": {
+          "type": "array",
           "items": {
-            "type": "array",
-            "description": "Every item on the order, using item_id and modifier_id values from get_menu.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "item_id": {
-                  "type": "integer",
-                  "description": "item_id from get_menu"
-                },
-                "quantity": {
-                  "type": "integer",
-                  "description": "How many of this item, with these exact choices"
-                },
-                "modifier_ids": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer"
+            "type": "object",
+            "properties": {
+              "product_id": {
+                "type": "string"
+              },
+              "variation_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "modifiers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "modifier_id": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
                   },
-                  "description": "modifier_id of every choice the customer made for this item (bread, butter, extras, sauces)"
-                },
-                "notes": {
-                  "type": "string",
-                  "description": "Any special request for this item that is not a listed choice, in a few words. Empty string if none."
+                  "required": [
+                    "modifier_id",
+                    "quantity"
+                  ],
+                  "additionalProperties": false
                 }
               },
-              "required": [
-                "item_id",
-                "quantity",
-                "modifier_ids",
-                "notes"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "postcode": {
-            "type": "string",
-            "description": "Delivery postcode, or empty string for collection"
+              "special_instructions": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "product_id",
+              "variation_id",
+              "quantity",
+              "modifiers",
+              "special_instructions"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "order_type",
-          "items",
-          "postcode"
-        ],
-        "additionalProperties": false
-      }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "order_type",
+        "postcode",
+        "items"
+      ]
     }
   },
   {
     "name": "get_estimated_wait_time",
-    "endpoint": "POST https://scran.cafe/till/api/phone/wait-time",
-    "definition": {
-      "name": "get_estimated_wait_time",
-      "description": "Get the live wait for this order, as minutes, a range to say to the customer and the clock time it should be ready. Bigger orders take a little longer.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "order_type": {
-            "type": "string",
-            "enum": [
-              "collection",
-              "delivery"
-            ],
-            "description": "Collection or delivery"
-          },
-          "item_count": {
-            "type": "integer",
-            "description": "Total number of items on the order (item_count from calculate_order)"
-          }
+    "description": "Retrieve the current estimated completion time for a collection or delivery order using live Scran EPOS data. Consider recent average order completion times, outstanding orders, kitchen capacity, basket complexity, manually configured delays and delivery capacity. Call this function whenever a customer asks how long an order will take and immediately before final order confirmation. Never invent or guarantee completion times. If the requested service is unavailable, offer an available alternative.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "order_type": {
+          "type": "string",
+          "enum": [
+            "collection",
+            "delivery"
+          ]
         },
-        "required": [
-          "order_type",
-          "item_count"
-        ],
-        "additionalProperties": false
-      }
+        "basket_reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The basket reference returned by calculate_order, or null for a general waiting time enquiry."
+        },
+        "postcode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The validated delivery postcode, or null for collection."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "order_type",
+        "basket_reference",
+        "postcode"
+      ]
     }
   },
   {
     "name": "get_available_time_slots",
-    "endpoint": "POST https://scran.cafe/till/api/phone/time-slots",
-    "definition": {
-      "name": "get_available_time_slots",
-      "description": "Check whether the customer can order for a later time or another day. Call it when they ask to order for later.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "additionalProperties": false
-      }
+    "description": "Retrieve available collection or delivery time slots from the live Scran EPOS. Check whether scheduled ordering is enabled, opening hours, kitchen capacity, existing scheduled orders, service availability and scheduling restrictions. Use this function whenever a customer requests an order for a specific time or future date. Never offer unavailable time slots or promise a scheduled order without EPOS validation.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "order_type": {
+          "type": "string",
+          "enum": [
+            "collection",
+            "delivery"
+          ]
+        },
+        "requested_date": {
+          "type": "string",
+          "description": "The requested date in YYYY-MM-DD format."
+        },
+        "requested_time": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The customer's preferred time in HH:mm format using UK local time, or null to retrieve available slots."
+        },
+        "basket_reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The basket reference returned by calculate_order, if available."
+        },
+        "postcode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The validated delivery postcode, or null for collection."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "order_type",
+        "requested_date",
+        "requested_time",
+        "basket_reference",
+        "postcode"
+      ]
     }
   },
   {
     "name": "create_order",
-    "endpoint": "POST https://scran.cafe/till/api/phone/create-order",
-    "definition": {
-      "name": "create_order",
-      "description": "Place the order on the EPOS so the kitchen starts it. Only call this after reading the whole order back and the customer has clearly said yes. Use the call id as request_id so the same order is never placed twice. If it returns an error, tell the customer the order has not been placed and deal with the problem. Never say an order is placed unless this returns placed: true.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "description": "The unique id of this phone call"
-          },
-          "order_type": {
-            "type": "string",
-            "enum": [
-              "collection",
-              "delivery"
-            ],
-            "description": "Collection or delivery"
-          },
-          "customer_name": {
-            "type": "string",
-            "description": "Name for the order"
-          },
-          "customer_phone": {
-            "type": "string",
-            "description": "Customer's phone number (the caller id if they confirm it)"
-          },
-          "delivery_address": {
-            "type": "string",
-            "description": "House number and street for delivery, or empty string for collection"
-          },
-          "postcode": {
-            "type": "string",
-            "description": "Delivery postcode, or empty string for collection"
-          },
-          "items": {
-            "type": "array",
-            "description": "Every item on the order, using item_id and modifier_id values from get_menu.",
-            "items": {
-              "type": "object",
-              "properties": {
-                "item_id": {
-                  "type": "integer",
-                  "description": "item_id from get_menu"
-                },
-                "quantity": {
-                  "type": "integer",
-                  "description": "How many of this item, with these exact choices"
-                },
-                "modifier_ids": {
-                  "type": "array",
-                  "items": {
-                    "type": "integer"
-                  },
-                  "description": "modifier_id of every choice the customer made for this item (bread, butter, extras, sauces)"
-                },
-                "notes": {
-                  "type": "string",
-                  "description": "Any special request for this item that is not a listed choice, in a few words. Empty string if none."
-                }
-              },
-              "required": [
-                "item_id",
-                "quantity",
-                "modifier_ids",
-                "notes"
-              ],
-              "additionalProperties": false
+    "description": "Submit a confirmed customer order to the live Scran EPOS. Only call this function after the complete basket has been validated, the final price and estimated waiting time have been communicated, and the customer has explicitly confirmed the order. Revalidate product availability, pricing, service availability, delivery eligibility and kitchen capacity before submission. Never create duplicate orders or claim an order has been placed unless the EPOS confirms successful creation.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "basket_reference": {
+          "type": "string",
+          "description": "The latest validated basket reference returned by calculate_order."
+        },
+        "customer_name": {
+          "type": "string",
+          "description": "The customer's name for the order."
+        },
+        "customer_phone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The customer's confirmed contact telephone number, if required."
+        },
+        "order_type": {
+          "type": "string",
+          "enum": [
+            "collection",
+            "delivery"
+          ]
+        },
+        "delivery_address": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "address_line_1": {
+              "type": "string"
+            },
+            "address_line_2": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "town": {
+              "type": "string"
+            },
+            "postcode": {
+              "type": "string"
+            },
+            "delivery_instructions": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
-          "notes": {
-            "type": "string",
-            "description": "Any note for the whole order, or empty string"
-          }
+          "required": [
+            "address_line_1",
+            "address_line_2",
+            "town",
+            "postcode",
+            "delivery_instructions"
+          ],
+          "additionalProperties": false
         },
-        "required": [
-          "request_id",
-          "order_type",
-          "customer_name",
-          "customer_phone",
-          "delivery_address",
-          "postcode",
-          "items",
-          "notes"
-        ],
-        "additionalProperties": false
-      }
+        "scheduled_slot_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Validated scheduled time slot ID, or null for an ASAP order."
+        },
+        "payment_method": {
+          "type": "string",
+          "description": "The customer-selected payment method supported by the current EPOS settings."
+        },
+        "confirmed_total_pence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The final order total explicitly agreed by the customer."
+        },
+        "order_notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customer_confirmed": {
+          "type": "boolean",
+          "description": "Must be true only when the customer has explicitly confirmed the complete order."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "basket_reference",
+        "customer_name",
+        "customer_phone",
+        "order_type",
+        "delivery_address",
+        "scheduled_slot_id",
+        "payment_method",
+        "confirmed_total_pence",
+        "order_notes",
+        "customer_confirmed"
+      ]
     }
   },
   {
     "name": "get_order_status",
-    "endpoint": "POST https://scran.cafe/till/api/phone/order-status",
-    "definition": {
-      "name": "get_order_status",
-      "description": "Check on an order placed today. Needs the order number and the phone number the order was placed with; it only answers if both match.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "order_number": {
-            "type": "integer",
-            "description": "The order number the customer was given"
-          },
-          "customer_phone": {
-            "type": "string",
-            "description": "The phone number on the order"
-          }
+    "description": "Retrieve the current status of an existing customer order from the live Scran EPOS. Verify the customer's identity before disclosing order information. Return the current preparation status, payment status, estimated remaining waiting time and collection or delivery status. Never invent order progress or completion times. If an order cannot be found or verified, offer to transfer the customer to a member of staff.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "order_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The customer's order number, if known."
         },
-        "required": [
-          "order_number",
-          "customer_phone"
-        ],
-        "additionalProperties": false
-      }
+        "customer_name": {
+          "type": "string",
+          "description": "The name associated with the order."
+        },
+        "customer_phone": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The customer's contact telephone number associated with the order."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "order_number",
+        "customer_name",
+        "customer_phone"
+      ]
     }
   },
   {
     "name": "send_payment_link",
-    "endpoint": "POST https://scran.cafe/till/api/phone/payment-link",
-    "definition": {
-      "name": "send_payment_link",
-      "description": "Send the customer a link to pay by card. Call it only if the customer asks to pay now.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "order_number": {
-            "type": "integer",
-            "description": "The order number"
-          }
+    "description": "Generate and send a secure payment link by SMS for an existing unpaid Scran order. Validate the order, outstanding balance, customer telephone number and current payment settings. Only send a payment link after the customer has agreed to pay using this method. Never request card numbers, expiry dates or security codes over the telephone. Never confirm payment has been received until the EPOS verifies successful payment.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "order_id": {
+          "type": "string",
+          "description": "The order ID returned by create_order."
         },
-        "required": [
-          "order_number"
-        ],
-        "additionalProperties": false
-      }
+        "customer_phone": {
+          "type": "string",
+          "description": "The customer's confirmed mobile telephone number, preferably in international E.164 format."
+        },
+        "customer_consent": {
+          "type": "boolean",
+          "description": "Whether the customer has explicitly agreed to receive a payment link by SMS."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "order_id",
+        "customer_phone",
+        "customer_consent"
+      ]
     }
   },
   {
     "name": "transfer_to_staff",
-    "endpoint": "POST https://scran.cafe/till/api/phone/transfer-to-staff",
-    "definition": {
-      "name": "transfer_to_staff",
-      "description": "Get the number to put the caller through to a member of staff. Use it for allergies, complaints, if you cannot understand the caller after two tries, or if they ask for a person.",
-      "strict": true,
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string",
-            "description": "Why, in a few words, e.g. \"allergy question\""
-          }
+    "description": "Transfer the current telephone call to an available member of Scran staff. Use this function when a customer requests to speak to a person, raises an allergy enquiry, makes a complaint, requests a refund or cancellation, has a complex order that cannot be handled accurately, or when an EPOS error prevents the AI from completing the request. Check staff availability before transferring. Never claim a transfer has succeeded unless confirmed by the telephone system.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "customer_request",
+            "allergy_enquiry",
+            "complaint",
+            "refund_request",
+            "order_cancellation",
+            "order_amendment",
+            "complex_order",
+            "payment_issue",
+            "communication_issue",
+            "system_error",
+            "other"
+          ]
         },
-        "required": [
-          "reason"
-        ],
-        "additionalProperties": false
-      }
+        "summary": {
+          "type": "string",
+          "description": "A concise summary of the conversation and why the customer needs assistance."
+        },
+        "basket_reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The current basket reference, if available."
+        },
+        "order_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The associated existing order ID, if available."
+        },
+        "customer_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "summary",
+        "basket_reference",
+        "order_id",
+        "customer_name"
+      ]
+    }
+  },
+  {
+    "name": "get_cafe_information",
+    "description": "Retrieve current approved information about Scran from the EPOS. Use this function to answer general customer enquiries about opening hours, location, parking, accessibility, facilities, table reservations, walk-ins, dogs, children, dietary options, payment methods, gift cards, events and other cafe policies. Never invent information. If the requested information is unavailable, offer to speak to a member of staff.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "topic": {
+          "type": "string",
+          "enum": [
+            "opening_hours",
+            "location",
+            "parking",
+            "accessibility",
+            "facilities",
+            "table_reservations",
+            "walk_ins",
+            "dogs",
+            "children",
+            "dietary_options",
+            "payment_methods",
+            "gift_cards",
+            "events",
+            "general"
+          ]
+        },
+        "question": {
+          "type": "string",
+          "description": "The customer's specific question."
+        },
+        "requested_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The date being enquired about in YYYY-MM-DD format, or null if not applicable."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "topic",
+        "question",
+        "requested_date"
+      ]
+    }
+  },
+  {
+    "name": "check_table_availability",
+    "description": "Check live table reservation availability at Scran for a specified date, time and party size. Respect opening hours, existing reservations, table capacity, booking durations, special events and current reservation settings. Return alternative available times if the requested time is unavailable. Never promise a reservation until successfully confirmed through book_table.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "requested_date": {
+          "type": "string",
+          "description": "Requested booking date in YYYY-MM-DD format."
+        },
+        "requested_time": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Preferred booking time in HH:mm UK local time, or null if flexible."
+        },
+        "party_size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Total number of guests, including children."
+        },
+        "booking_purpose": {
+          "type": "string",
+          "enum": [
+            "general_visit",
+            "scran_slam",
+            "mini_scran_slam",
+            "special_occasion",
+            "other"
+          ]
+        },
+        "special_requirements": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Accessibility requirements, highchairs or other seating requirements."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requested_date",
+        "requested_time",
+        "party_size",
+        "booking_purpose",
+        "special_requirements"
+      ]
+    }
+  },
+  {
+    "name": "book_table",
+    "description": "Create a confirmed table reservation at Scran using a previously validated available reservation slot. Obtain the customer's name, contact telephone number, party size and explicit confirmation before booking. Revalidate availability before committing the reservation. Never double-book tables or confirm a reservation unless the EPOS reports successful creation.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "slot_id": {
+          "type": "string",
+          "description": "The available reservation slot ID returned by check_table_availability."
+        },
+        "customer_name": {
+          "type": "string"
+        },
+        "customer_phone": {
+          "type": "string"
+        },
+        "party_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "booking_purpose": {
+          "type": "string",
+          "enum": [
+            "general_visit",
+            "scran_slam",
+            "mini_scran_slam",
+            "special_occasion",
+            "other"
+          ]
+        },
+        "special_requirements": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "booking_notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customer_confirmed": {
+          "type": "boolean",
+          "description": "True only after the customer has explicitly confirmed the booking details."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "slot_id",
+        "customer_name",
+        "customer_phone",
+        "party_size",
+        "booking_purpose",
+        "special_requirements",
+        "booking_notes",
+        "customer_confirmed"
+      ]
+    }
+  },
+  {
+    "name": "get_table_booking",
+    "description": "Retrieve an existing Scran table reservation. Verify the customer's identity using the EPOS verification process before disclosing any booking details. Return the verified reservation details, current booking status and a secure booking verification reference for subsequent amendments or cancellation. Never disclose another customer's personal information.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "booking_reference": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The customer's booking reference, if known."
+        },
+        "customer_name": {
+          "type": "string"
+        },
+        "customer_phone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "booking_date": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Expected booking date in YYYY-MM-DD format, if known."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "booking_reference",
+        "customer_name",
+        "customer_phone",
+        "booking_date"
+      ]
+    }
+  },
+  {
+    "name": "amend_table_booking",
+    "description": "Amend an existing verified Scran table reservation. Check availability for any requested changes to the date, time or party size before submitting the amendment. Obtain explicit customer confirmation. Preserve the original reservation if the amendment cannot be completed. Never claim a booking has been changed unless confirmed by the EPOS.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "booking_id": {
+          "type": "string"
+        },
+        "verification_reference": {
+          "type": "string",
+          "description": "Valid verification reference returned by get_table_booking."
+        },
+        "new_slot_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "New validated reservation slot ID, or null if the existing slot remains unchanged."
+        },
+        "new_party_size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "new_special_requirements": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "amendment_notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customer_confirmed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "booking_id",
+        "verification_reference",
+        "new_slot_id",
+        "new_party_size",
+        "new_special_requirements",
+        "amendment_notes",
+        "customer_confirmed"
+      ]
+    }
+  },
+  {
+    "name": "cancel_table_booking",
+    "description": "Cancel an existing verified Scran table reservation. Confirm the booking details with the customer and obtain explicit confirmation before cancelling. Respect current cancellation policies. Never cancel an unrelated reservation or claim cancellation has succeeded unless confirmed by the EPOS.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "booking_id": {
+          "type": "string"
+        },
+        "verification_reference": {
+          "type": "string",
+          "description": "Valid verification reference returned by get_table_booking."
+        },
+        "cancellation_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customer_confirmed": {
+          "type": "boolean",
+          "description": "True only when the customer has explicitly confirmed cancellation."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "booking_id",
+        "verification_reference",
+        "cancellation_reason",
+        "customer_confirmed"
+      ]
+    }
+  },
+  {
+    "name": "get_scran_slam_information",
+    "description": "Retrieve current approved information about the Scran Slam and Mini Scran Slam challenges. Answer questions about prices, food contents, challenge rules, time limits, prizes, eligibility, bookings, filming, leaderboards and championships. Customers do not need to book specifically for the Scran Slam, but Scran gets very busy, so recommend reserving a table. Offer to check table availability if the customer wishes to make a reservation. Never invent challenge rules, prices, prizes or leaderboard results.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "challenge_type": {
+          "type": "string",
+          "enum": [
+            "scran_slam",
+            "mini_scran_slam",
+            "championship",
+            "general"
+          ]
+        },
+        "topic": {
+          "type": "string",
+          "enum": [
+            "booking_requirements",
+            "price",
+            "challenge_contents",
+            "challenge_rules",
+            "time_limit",
+            "prizes",
+            "eligibility",
+            "age_restrictions",
+            "leaderboard",
+            "current_record",
+            "filming",
+            "championship",
+            "availability",
+            "general"
+          ]
+        },
+        "question": {
+          "type": "string",
+          "description": "The customer's specific question about the challenge."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "challenge_type",
+        "topic",
+        "question"
+      ]
+    }
+  },
+  {
+    "name": "request_callback",
+    "description": "Create a customer callback request for Scran staff when an enquiry cannot be resolved or a staff transfer is unavailable. Obtain the customer's name, confirmed telephone number, reason for requesting a callback and consent. Never guarantee a specific callback time unless confirmed by the EPOS.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "customer_name": {
+          "type": "string"
+        },
+        "customer_phone": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "general_enquiry",
+            "allergy_enquiry",
+            "complaint",
+            "refund_request",
+            "order_issue",
+            "booking_issue",
+            "large_order",
+            "business_enquiry",
+            "media_enquiry",
+            "supplier_enquiry",
+            "recruitment",
+            "other"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "description": "Concise summary of the customer's enquiry for staff."
+        },
+        "preferred_callback_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "booking_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customer_consent": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "customer_name",
+        "customer_phone",
+        "reason",
+        "summary",
+        "preferred_callback_time",
+        "order_id",
+        "booking_id",
+        "customer_consent"
+      ]
+    }
+  },
+  {
+    "name": "submit_customer_feedback",
+    "description": "Record customer feedback, complaints, compliments or suggestions within the Scran EPOS for management review. Listen respectfully, acknowledge the customer's concerns and accurately summarise the issue. Never argue with customers, admit legal liability, authorise refunds or promise compensation. Escalate food safety concerns, allergic reactions and serious complaints to staff immediately. Allow anonymous feedback where appropriate.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "feedback_type": {
+          "type": "string",
+          "enum": [
+            "complaint",
+            "compliment",
+            "suggestion",
+            "food_quality",
+            "food_safety",
+            "allergy_incident",
+            "customer_service",
+            "incorrect_order",
+            "missing_items",
+            "delivery_issue",
+            "waiting_time",
+            "other"
+          ]
+        },
+        "customer_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "customer_phone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "feedback_summary": {
+          "type": "string"
+        },
+        "requested_resolution": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": "string",
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "urgent"
+          ]
+        },
+        "callback_requested": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "feedback_type",
+        "customer_name",
+        "customer_phone",
+        "order_id",
+        "feedback_summary",
+        "requested_resolution",
+        "priority",
+        "callback_requested"
+      ]
+    }
+  },
+  {
+    "name": "end_call",
+    "description": "End the current telephone call after the customer's enquiry has been resolved, the customer has indicated they require no further assistance, or a natural conversation ending has been reached. Ensure any confirmed orders, reservations or callback requests have been successfully recorded. Deliver a short, friendly farewell and allow the audio to finish before disconnecting. Never end a call while the customer is still speaking, confirming an order or requesting assistance.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "call_outcome": {
+          "type": "string",
+          "enum": [
+            "order_placed",
+            "reservation_created",
+            "reservation_amended",
+            "reservation_cancelled",
+            "enquiry_resolved",
+            "order_status_provided",
+            "callback_requested",
+            "feedback_recorded",
+            "no_order_placed",
+            "customer_requested_end",
+            "unresolved",
+            "other"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "description": "Concise summary of the call outcome."
+        },
+        "order_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "booking_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "callback_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "call_outcome",
+        "summary",
+        "order_id",
+        "booking_id",
+        "callback_id"
+      ]
     }
   }
 ]
