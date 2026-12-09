@@ -8,8 +8,8 @@
 //   transfer_to_staff → POST /refer to the staff number; end_call → POST /hangup after the goodbye.
 //
 // Needs OPENAI_API_KEY and OPENAI_WEBHOOK_SECRET. Optional: OPENAI_LIVE_MODEL (default gpt-live-1),
-// OPENAI_VOICE (your custom voice id, default marin), OPENAI_BACKEND_MODEL (the delegated model; the
-// session default if unset), OPENAI_API_BASE. Prompts and the greeting are till settings, editable on the Phone screen.
+// OPENAI_VOICE (a built-in voice like marin, the default, or your custom voice's id), OPENAI_BACKEND_MODEL
+// (the model that runs the functions; OpenAI requires one, default gpt-6-luna), OPENAI_API_BASE. Prompts and the greeting are till settings, editable on the Phone screen.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import WebSocketLib from 'ws';
@@ -76,6 +76,9 @@ STYLE
 Natural British English and South Yorkshire vocabulary. Breadcake, not bread roll or bun. Takeaway, not takeout. Pounds and pence.
 Short replies, one question at a time, let the caller lead.`;
 
+// OpenAI's own voices are plain names; a custom voice goes as { id }. Custom voice ids aren't plain lower-case words.
+const voiceFor = (v) => (!v ? 'marin' : /^[a-z]+$/.test(v.trim()) ? v.trim() : { id: v.trim() });
+
 /** The session the till asks OpenAI to run for one call. */
 export function sessionConfig(settings, env = process.env) {
   const greeting = settings.phone_greeting || DEFAULT_GREETING;
@@ -85,12 +88,13 @@ export function sessionConfig(settings, env = process.env) {
     tool_choice: 'auto',
     parallel_tool_calls: false,
   };
-  if (env.OPENAI_BACKEND_MODEL) responses.model = env.OPENAI_BACKEND_MODEL;
+  // OpenAI refuses a Responses delegation without a backend model; gpt-6-luna is the one its guide starts with
+  responses.model = env.OPENAI_BACKEND_MODEL || 'gpt-6-luna';
   return {
     type: 'live',
     model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
     instructions: (settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting),
-    audio: { output: { voice: env.OPENAI_VOICE || 'marin' } },
+    audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
   };
 }
