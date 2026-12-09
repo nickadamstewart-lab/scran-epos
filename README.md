@@ -101,7 +101,7 @@ till  ⇄ wss …/live/sessions/<id>/attach    (function calls in, results out)
   `docs/phone-agent-functions.json`, exactly as they were set up in the OpenAI playground.
 - **Setup** (`.env`): `OPENAI_API_KEY`, `OPENAI_WEBHOOK_SECRET` (from the webhook you add in OpenAI's settings for
   `live.transport.incoming`, pointing at `<till address>/api/phone/openai/webhook`), `OPENAI_VOICE` (your custom voice
-  id), optionally `OPENAI_LIVE_MODEL` (default `gpt-live-1`) and `OPENAI_BACKEND_MODEL`. In Twilio, point an Elastic
+  id), optionally `OPENAI_LIVE_MODEL` (default `gpt-live-1`) and `OPENAI_BACKEND_MODEL` (default `gpt-6-luna`). In Twilio, point an Elastic
   SIP trunk's origination at `sip:<OpenAI project id>@sip.api.openai.com;transport=tls` and give it the number.
 - **On the till**, tap **Phone**: switches for answering the phone, **test mode** (on by default: nothing real is
   ordered or booked), phone orders and deliveries; who to ring back; today's bookings; recent calls; urgent

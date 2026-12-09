@@ -211,11 +211,15 @@ test('webhook signatures are checked', () => {
 test('session config carries the greeting, prompts and all 20 functions', () => {
   const cfg = sessionConfig({ ...getSettings(fresh()), phone_greeting: 'Hello, Scran?' }, { OPENAI_VOICE: 'voice_abc' });
   assert.match(cfg.instructions, /"Hello, Scran\?"/);
-  assert.equal(cfg.audio.output.voice, 'voice_abc');
+  assert.deepEqual(cfg.audio.output.voice, { id: 'voice_abc' }, 'a custom voice goes as { id }');
+  assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_VOICE: 'cedar' }).audio.output.voice, 'cedar');
+  assert.equal(sessionConfig(getSettings(fresh()), {}).audio.output.voice, 'marin');
   assert.equal(cfg.delegation.type, 'responses');
   assert.equal(cfg.delegation.responses.tools.length, 20);
   assert.equal(cfg.delegation.responses.tools[0].type, 'function');
-  assert.equal(cfg.delegation.responses.model, undefined, 'no backend model unless set');
+  assert.equal(cfg.delegation.responses.model, 'gpt-6-luna', 'OpenAI requires a backend model');
+  assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_BACKEND_MODEL: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
+  assert.equal(cfg.type, 'live'); assert.equal(cfg.model, 'gpt-live-1'); assert.equal(cfg.audio.format, undefined);
 });
 
 class FakeWs extends EventEmitter {
