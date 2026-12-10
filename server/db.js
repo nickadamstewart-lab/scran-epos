@@ -1456,6 +1456,10 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   // Spending caps (server/phone-limits.js), all over the last 24 hours, 0 = no limit. A call over a cap hears busy.
   // phone_cost_per_minute_pence is the estimate used for the spend cap (OpenAI voice + Twilio, per minute).
   phone_cap_calls_per_caller: 10, phone_cap_calls_per_day: 60, phone_cap_live_calls: 5, phone_cap_call_minutes: 10,
+  // Phone orders over this still go through, but a callback asks staff to confirm the order is genuine (0 = never)
+  phone_order_check_pence: 6000,
+  // Calls from withheld numbers go straight to the staff phone instead of the AI
+  phone_withheld_to_staff: true,
   phone_cap_spend_pence: 1500, phone_cost_per_minute_pence: 5,
   ai_capabilities: { bookings: true, transfers: true, callbacks: true, feedback: true, cafe_info: true, slam_info: true, payment_links: false },
   // special_hours: { '2026-12-25': '', '2026-12-24': '09:00-12:00' } overrides opening_hours on a date ('' = closed)

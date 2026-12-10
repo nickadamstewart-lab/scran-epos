@@ -370,13 +370,20 @@ async function loadBookings() {
   phoneDesk.bookings = phoneDesk.day.bookings;
 }
 
-// OpenAI's real spend this month (only when the server has an admin key)
+// The phone line's real bill this month (only when the server has OPENAI_ADMIN_KEY)
+// The phone line's real bill this month, in pounds, added to the 24-hour line (staff don't need to know who the supplier is)
 function spendText(s) {
-  return s.available ? `OpenAI's actual bill this month: $${s.month_usd.toFixed(2)} (since ${niceDate(s.since)}; updates every few minutes)`
-    : s.error ? `Couldn't read OpenAI's bill: ${esc(s.error)}` : "OpenAI's actual bill isn't linked: add OPENAI_ADMIN_KEY on the server to show it here";
+  return s?.available && s.month_gbp != null ? ` · this month £${s.month_gbp.toFixed(2)}` : '';
 }
 async function loadSpend() {
-  try { phoneDesk.spend = await api('api/phone-admin/openai-spend'); const el = document.getElementById('openaiSpend'); if (el) el.innerHTML = spendText(phoneDesk.spend); } catch { /* leave it */ }
+  try { phoneDesk.spend = await api('api/phone-admin/openai-spend'); const el = document.getElementById('monthSpend'); if (el) el.textContent = spendText(phoneDesk.spend); } catch { /* leave it */ }
+}
+// What a call cost: the real figure once it has ended, otherwise its length at the estimated rate per minute (~)
+function callCost(c, live) {
+  if (c.cost_pence != null) return ` <span class="call-cost" title="What this call cost">${pennies(c.cost_pence)}</span>`;
+  if (live || !c.ended_at) return '';
+  const est = ((new Date(c.ended_at) - new Date(c.started_at)) / 60000) * (state.phone?.phone_cost_per_minute_pence ?? 5);
+  return ` <span class="call-cost" title="Estimated from the call's length">~${pennies(Math.max(0, est))}</span>`;
 }
 const pennies = (p) => (p == null ? '' : p < 100 ? `${p < 10 ? p.toFixed(1) : Math.round(p)}p` : `£${(p / 100).toFixed(2)}`);
 
@@ -393,6 +400,8 @@ function callDuration(c, live) {
 // Live calls count up every second
 setInterval(() => { document.querySelectorAll('.call-len[data-since]').forEach((el) => { el.textContent = callLength(Date.now() - new Date(el.dataset.since)); }); }, 1000);
 
+const blockedSet = () => new Set((phoneDesk.data?.blocked || []).map((b) => b.number));
+
 // One card per call: when, who, what it came to (✓ sorted / ! not sorted / LIVE), tap for the conversation
 phoneDesk.openCalls = new Set();
 function callCard(c) {
@@ -403,10 +412,13 @@ function callCard(c) {
   if (st.live) phoneDesk.openCalls.add(c.call_id);
   return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
-      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}${c.cost_pence != null ? ` <span class="call-cost" title="What OpenAI and Twilio charged for this call, roughly">${pennies(c.cost_pence)}</span>` : ''}</span>${pill}
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}${callCost(c, st.live)}</span>${pill}
     </button>
     ${st.live ? `<div class="call-acts"><button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button><button type="button" class="call-end" data-end-call="${esc(c.call_id)}">✕ End call</button></div>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
+    ${!st.live && c.caller ? `<div class="call-block">${blockedSet().has(c.caller)
+      ? `<span class="muted">Blocked</span> <button type="button" class="ghost" data-unblock-number="${esc(c.caller)}">Unblock</button>`
+      : `<button type="button" class="ghost" data-block-number="${esc(c.caller)}" data-block-call="${esc(c.call_id)}">Block number</button>`}</div>` : ''}
     <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
 }
@@ -448,12 +460,11 @@ function renderPhoneDesk() {
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(ukPhone(f.customer_phone))} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
       <h3 class="phone-h">Calls</h3>
-      ${d.usage ? `<div class="phone-usage${d.usage.spend_cap_pence && d.usage.spend_pence >= d.usage.spend_cap_pence ? ' over' : ''}"><span class="muted">Last 24 hours: ${d.usage.calls}${d.usage.calls_cap ? ` of ${d.usage.calls_cap}` : ''} calls · ${d.usage.minutes} min · about £${(d.usage.spend_pence / 100).toFixed(2)}${d.usage.spend_cap_pence ? ` of £${(d.usage.spend_cap_pence / 100).toFixed(2)} cap` : ''}</span>
-        ${d.usage.spend_cap_pence ? '<button type="button" class="ghost" data-cap-plus="1000">+£10 to cap</button>' : ''}</div>
-        <p class="muted phone-usage" id="openaiSpend">${phoneDesk.spend ? spendText(phoneDesk.spend) : ''}</p>` : ''}
+      ${d.usage ? `<div class="phone-usage${d.usage.spend_cap_pence && d.usage.spend_pence >= d.usage.spend_cap_pence ? ' over' : ''}"><span class="muted">Last 24 hours: ${d.usage.calls}${d.usage.calls_cap ? ` of ${d.usage.calls_cap}` : ''} calls · ${d.usage.minutes} min · £${(d.usage.spend_pence / 100).toFixed(2)}${d.usage.spend_cap_pence ? ` of £${(d.usage.spend_cap_pence / 100).toFixed(2)} cap` : ''}<span id="monthSpend">${spendText(phoneDesk.spend)}</span></span>
+        ${d.usage.spend_cap_pence ? '<button type="button" class="ghost" data-cap-plus="1000">+£10 to cap</button>' : ''}</div>` : ''}
       ${d.calls.slice(0, 15).map(callCard).join('') || '<p class="muted">No calls yet.</p>'}
       <h3 class="phone-h">Ring back</h3>
-      ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(ukPhone(c.customer_phone))}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
+      ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row${c.reason === 'confirm_order' ? ' urgent' : ''}"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(ukPhone(c.customer_phone))}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
       <h3 class="phone-h">Booked in today</h3>
       ${bookings.map(bookingRow).join('') || '<p class="muted">No bookings today.</p>'}
       ${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').length ? `<h3 class="phone-h">Feedback</h3>${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').map((f) => `<div class="phone-row"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Read</button></div>`).join('')}` : ''}
@@ -500,6 +511,9 @@ function renderPhoneDesk() {
         <label>Longest call (minutes)<input name="phone_cap_call_minutes" type="number" min="0" value="${p.phone_cap_call_minutes}"></label>
         <label>Spend cap (£)<input name="phone_cap_spend" type="number" min="0" step="0.01" value="${(p.phone_cap_spend_pence / 100).toFixed(2)}"></label>
         <label>Cost per minute, estimate (p)<input name="phone_cost_per_minute_pence" type="number" min="0" value="${p.phone_cost_per_minute_pence}"></label>
+        <label>Orders over (£) get a check call<input name="phone_order_check" type="number" min="0" step="0.01" value="${((p.phone_order_check_pence ?? 6000) / 100).toFixed(2)}"></label>
+        <label class="phone-switch span"><input type="checkbox" data-set="phone_withheld_to_staff" ${p.phone_withheld_to_staff ? 'checked' : ''}><span><b>Withheld numbers go to the Scran phone</b><small>Instead of the AI. Needs the staff number above.</small></span></label>
+        ${(phoneDesk.data?.blocked || []).length ? `<div class="span"><b>Blocked numbers</b>${phoneDesk.data.blocked.map((x) => `<div class="phone-row"><div>${esc(ukPhone(x.number))}<small>since ${niceTime(x.at)}</small></div><button type="button" class="ghost" data-unblock-number="${esc(x.number)}">Unblock</button></div>`).join('')}</div>` : ''}
         <h3 class="phone-h span">Opening hours <small class="muted">Like 08:00-15:00. Empty = closed.</small></h3>
         ${DAYS.map(([k, l]) => `<label>${l}<input name="h_${k}" value="${esc(hrs[k] || '')}" placeholder="closed"></label>`).join('')}
         <label class="span">Special days <small class="muted">One per line: 2026-12-25 closed, or 2026-12-24 09:00-12:00</small>
@@ -576,6 +590,17 @@ $('#phoneBody').addEventListener('click', async (e) => {
     if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
     return;
   }
+  if (b?.dataset.blockNumber) { // blocked numbers hear busy from now on
+    if (!confirm(`Block ${ukPhone(b.dataset.blockNumber)}? Calls from it will hear busy instead of being answered.`)) return;
+    try { await api('api/phone-admin/blocked', { method: 'POST', body: JSON.stringify({ number: b.dataset.blockNumber, call_id: b.dataset.blockCall }) }); await loadPhoneDesk(); renderPhoneDesk(); toast('Number blocked'); }
+    catch (err) { showPhoneError(err.message); }
+    return;
+  }
+  if (b?.dataset.unblockNumber) {
+    try { await api(`api/phone-admin/blocked/${encodeURIComponent(b.dataset.unblockNumber)}`, { method: 'DELETE' }); await loadPhoneDesk(); renderPhoneDesk(); toast('Number unblocked'); }
+    catch (err) { showPhoneError(err.message); }
+    return;
+  }
   if (b?.dataset.capPlus) { // raise the daily spending cap by £10
     const cur = state.phone?.phone_cap_spend_pence || 0;
     if (await patchSettings({ phone_cap_spend_pence: cur + Number(b.dataset.capPlus) })) { toast(`Spend cap is now £${((cur + Number(b.dataset.capPlus)) / 100).toFixed(2)}`); await loadPhoneDesk(); renderPhoneDesk(); }
@@ -639,7 +664,7 @@ $('#phoneBody').addEventListener('submit', async (e) => {
         staff_phone_number: f.get('staff_phone_number'), phone_greeting: f.get('phone_greeting'), delivery_postcodes: f.get('delivery_postcodes'),
         opening_hours: Object.fromEntries(DAYS.map(([k]) => [k, String(f.get(`h_${k}`) || '').trim()])), special_hours: special,
         ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
-        phone_cap_spend_pence: pence(f.get('phone_cap_spend')),
+        phone_cap_spend_pence: pence(f.get('phone_cap_spend')), phone_order_check_pence: pence(f.get('phone_order_check')),
         delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
       });
       if (ok) toast('Phone settings saved');

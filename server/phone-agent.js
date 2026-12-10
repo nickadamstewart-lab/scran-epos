@@ -43,6 +43,8 @@ export function initPhoneAgent(db) {
     CREATE TABLE IF NOT EXISTS phone_transfers (
       id INTEGER PRIMARY KEY, call_id TEXT, reason TEXT NOT NULL, summary TEXT, status TEXT NOT NULL, at TEXT NOT NULL);
   `);
+  // Numbers that hear busy instead of the AI (staff tap "Block number" on a call)
+  db.exec('CREATE TABLE IF NOT EXISTS phone_blocked (number TEXT PRIMARY KEY, at TEXT NOT NULL, call_id TEXT)');
   // What each call used and cost (from OpenAI's usage when the call ends)
   for (const col of ['usage TEXT', 'cost_pence REAL']) {
     try { db.exec(`ALTER TABLE phone_calls ADD COLUMN ${col}`); } catch { /* already there */ }
@@ -289,6 +291,15 @@ function createOrderFn(db, a, ctx) {
   db.prepare('INSERT INTO phone_order_keys (key, order_id, created_at) VALUES (?, ?, ?)').run(key, order.id, ctx.now.toISOString());
   if (ctx.callId) db.prepare('UPDATE phone_calls SET order_id = ? WHERE call_id = ?').run(order.id, ctx.callId);
   ctx.broadcast('order.created', getOrder(db, order.id));
+  // Big phone orders are still taken, but staff ring the caller back (on the number they rang from) to check it's genuine.
+  // The caller isn't told and isn't asked for a number.
+  if (s.phone_order_check_pence && total > s.phone_order_check_pence) {
+    const cbPhone = clip(ctx.callerPhone, 30) || phone;
+    const { lastInsertRowid } = db.prepare(`INSERT INTO phone_callbacks (customer_name, customer_phone, reason, summary, order_ref, call_id, created_at)
+      VALUES (?, ?, 'confirm_order', ?, ?, ?, ?)`).run(name, cbPhone || '', `Check order #${order.number} (${pounds(total)}) is genuine before cooking it`,
+      `ord_${order.id}`, ctx.callId, ctx.now.toISOString());
+    ctx.broadcast('phone.callback', { id: Number(lastInsertRowid), customer_name: name, reason: 'confirm_order' });
+  }
   return { ...orderResult(db, getOrder(db, order.id), ctx, wait, method), duplicate_order: false };
 }
 
@@ -678,7 +689,7 @@ const OUTCOME_LABEL = {
   order_placed: 'Order placed', reservation_created: 'Table booked', reservation_amended: 'Booking changed', reservation_cancelled: 'Booking cancelled',
   enquiry_resolved: 'Question answered', order_status_provided: 'Told them how their order is doing', callback_requested: 'Callback requested',
   feedback_recorded: 'Feedback taken', customer_requested_end: 'Caller finished', no_order_placed: 'No order placed', unresolved: 'Not sorted',
-  not_answered: 'Not answered', ended_by_staff: 'Ended from the till', time_limit: 'Hung up: over the time limit', other: 'Other',
+  not_answered: 'Not answered', withheld_to_staff: 'Withheld number: sent to the Scran phone', blocked: 'Blocked number', ended_by_staff: 'Ended from the till', time_limit: 'Hung up: over the time limit', other: 'Other',
 };
 export function callStatus(db, c, now = new Date()) {
   // No end recorded: live, unless it started hours ago (the server restarted mid-call)
@@ -719,6 +730,7 @@ export function phoneDashboard(db, now = new Date()) {
       (SELECT COUNT(*) FROM phone_transcript t WHERE t.call_id = c.call_id) AS transcript_lines
       FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all().map((c) => ({ ...c, status: callStatus(db, c, now) })),
     usage: phoneUsage(db, now),
+    blocked: db.prepare('SELECT number, at FROM phone_blocked ORDER BY at DESC').all().map((r) => ({ ...r })),
     transfers_today: db.prepare('SELECT COUNT(*) AS n FROM phone_transfers WHERE at >= ?').get(`${today}T00:00:00`).n,
     line_log: (() => { try { return db.prepare('SELECT * FROM phone_line_log ORDER BY id DESC LIMIT 8').all(); } catch { return []; } })(),
     // Which server settings are present (never their values)

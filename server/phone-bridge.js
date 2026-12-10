@@ -327,6 +327,34 @@ export function createPhoneBridge(db, {
       return 200;
     }
     const caller = callerFrom(event.data.sip_headers);
+    const busy = async (step, why) => {
+      note(false, step, why);
+      await post(`/live/sessions/${sessionId}/reject`, { status_code: 486 }).catch((e) => log.error('Phone reject failed', e.message));
+      return 200;
+    };
+    if (caller && db.prepare('SELECT 1 FROM phone_blocked WHERE number = ?').get(caller)) return busy(`A call from ${caller} was turned away: the number is blocked`);
+    // Withheld numbers go straight to a person: answer, say we're putting them through, and transfer
+    if (!caller && s.phone_withheld_to_staff) {
+      if (!s.staff_phone_number) return busy('A call from a withheld number was turned away', 'No Scran phone number is set to put it through to');
+      startCall(db, sessionId, null, now());
+      db.prepare("UPDATE phone_calls SET outcome = 'withheld_to_staff' WHERE call_id = ?").run(sessionId);
+      db.prepare("INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES (?, 'staff_takeover', 'Withheld number, sent straight to the Scran phone', 'initiated', ?)").run(sessionId, now().toISOString());
+      try {
+        const cfg = sessionConfig(s, env, null);
+        cfg.input = [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'Say exactly: "Hello, Scran. I\'ll just put you through." Then say nothing else.' }] }];
+        await post(`/live/sessions/${sessionId}/accept`, { session: cfg });
+        // Transfer once the short line has been said (in the background, so OpenAI's webhook isn't kept waiting)
+        setTimeout(() => post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(s.staff_phone_number)}` })
+          .then(() => note(true, 'A call from a withheld number was put straight through to the Scran phone'))
+          .catch((e) => { note(false, "A withheld call couldn't be put through to the Scran phone", e.message); post(`/live/sessions/${sessionId}/hangup`).catch(() => {}); }),
+        transferDelayMs);
+      } catch (e) {
+        note(false, "A withheld call couldn't be answered", e.message);
+      }
+      db.prepare('UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?) WHERE call_id = ?').run(now().toISOString(), sessionId);
+      broadcast('phone.call', { transferred: true });
+      return 200;
+    }
     const allowed = callAllowed(db, caller, [...calls.values()].map((c) => c.caller ?? null).concat([...answering.values()]), now());
     if (!allowed.ok) {
       note(false, `A call from ${caller || 'a withheld number'} was turned away by a spending cap`, allowed.reason);

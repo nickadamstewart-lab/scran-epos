@@ -101,7 +101,7 @@ export async function openaiSpend({ env = process.env, fetchImpl = globalThis.fe
     for (const b of body.data || []) for (const r of b.results || []) total += Number(r.amount?.value) || 0;
     page = body.has_more ? body.next_page : null;
   } while (page && ++guard < 5);
-  const value = { available: true, month_usd: Math.round(total * 100) / 100, since: new Date(start * 1000).toISOString().slice(0, 10), project: env.OPENAI_PROJECT_ID || null };
+  const value = { available: true, month_usd: Math.round(total * 100) / 100, month_gbp: Math.round(total * RATES.usd_gbp * 100) / 100, since: new Date(start * 1000).toISOString().slice(0, 10), project: env.OPENAI_PROJECT_ID || null };
   spendCache = { at: now, value };
   return value;
 }
