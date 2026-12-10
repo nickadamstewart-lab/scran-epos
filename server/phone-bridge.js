@@ -82,12 +82,22 @@ export function dialectGuide(settings = {}) {
   ].join('\n');
 }
 
-export const MICK_LINE = 'Nah then, are you taking the mick? Have you got a serious order or are you just messing with me?';
+// Silly orders, three strikes: Nick's lines, said word for word
+export const SILLY_LINES = [
+  'Nah then, are you taking the mick? Have you got a serious order or are you just messing with me?',
+  "Look, I haven't got time to mess about. Either place a serious order or get on thee bike.",
+  'Get thee sen off.',
+];
+export const MICK_LINE = SILLY_LINES[0];
 /** Silly quantities: always added to both prompts, so the reply doesn't depend on the backend reaching calculate_order */
 export function sillyOrderRule(settings = {}) {
   const max = settings.phone_max_item_quantity;
   if (!max) return '';
-  return `\n\nSILLY ORDERS\nIf a caller asks for more than ${max} of any one item (like 500 breakfasts), don't add it or check it. Straight away say exactly: "${MICK_LINE}" If they say it's a serious order, tell them it's a big one and offer a callback or to put them through to staff. If they were messing, carry on with a normal order.`;
+  return `\n\nSILLY ORDERS
+A silly order is more than ${max} of any one item (like 500 breakfasts or 60,000 cappuccinos). Never add it or check it with the till. Count silly orders through the whole call and never say the same line twice:
+1st silly order: say exactly "${SILLY_LINES[0]}" If they say it's serious, tell them it's a big one and offer a callback or to put them through to staff. If they were messing, carry on with a normal order.
+2nd silly order: say exactly "${SILLY_LINES[1]}"
+3rd silly order: say exactly "${SILLY_LINES[2]}" then end the call straight away (end_call), with no goodbye.`;
 }
 
 export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
