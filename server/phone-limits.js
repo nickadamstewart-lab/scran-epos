@@ -23,10 +23,15 @@ export function phoneUsage(db, now = new Date()) {
   };
 }
 
-/** Can this call be answered? { ok } or { ok: false, reason } in plain words for the Phone screen. */
-export function callAllowed(db, caller, liveCalls, now = new Date()) {
+/**
+ * Can this call be answered? { ok } or { ok: false, reason } in plain words for the Phone screen.
+ * liveCallers: the numbers on the line right now (null = withheld). One number never gets two calls at once.
+ */
+export function callAllowed(db, caller, liveCallers = [], now = new Date()) {
   const s = getSettings(db);
   const u = phoneUsage(db, now);
+  const liveCalls = liveCallers.length;
+  if (liveCallers.includes(caller ?? null)) return { ok: false, reason: `${caller || 'A withheld number'} is already on the line` };
   if (s.phone_cap_live_calls && liveCalls >= s.phone_cap_live_calls) return { ok: false, reason: `${liveCalls} calls are already on the line (limit ${s.phone_cap_live_calls})` };
   if (s.phone_cap_calls_per_day && u.calls >= s.phone_cap_calls_per_day) return { ok: false, reason: `${u.calls} calls in the last 24 hours (limit ${s.phone_cap_calls_per_day})` };
   if (s.phone_cap_spend_pence && u.spend_pence >= s.phone_cap_spend_pence) {

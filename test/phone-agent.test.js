@@ -492,15 +492,17 @@ test('spending caps turn calls away with a busy tone', async () => {
   const db = fresh(); updateSettings(db, { phone_agent_enabled: true, phone_cap_calls_per_caller: 2, phone_cap_spend_pence: 100, phone_cost_per_minute_pence: 10 });
   const at = (minsAgo) => new Date(NOW.getTime() - minsAgo * 60000).toISOString();
   const add = (id, caller, start, end) => db.prepare('INSERT INTO phone_calls (call_id, caller, started_at, ended_at) VALUES (?, ?, ?, ?)').run(id, caller, at(start), end == null ? null : at(end));
-  assert.equal(callAllowed(db, '+447700900001', 0, NOW).ok, true);
+  assert.equal(callAllowed(db, '+447700900001', [], NOW).ok, true);
   add('a', '+447700900001', 60, 58); add('b', '+447700900001', 50, 49);
-  assert.match(callAllowed(db, '+447700900001', 0, NOW).reason, /rang 2 times/);
-  assert.equal(callAllowed(db, '+447700900002', 0, NOW).ok, true);
-  assert.match(callAllowed(db, '+447700900002', 3, NOW).reason, /already on the line/);
+  assert.match(callAllowed(db, '+447700900001', [], NOW).reason, /rang 2 times/);
+  assert.equal(callAllowed(db, '+447700900002', ['+447700900009'], NOW).ok, true);
+  assert.match(callAllowed(db, '+447700900002', ['+447700900002'], NOW).reason, /already on the line/, 'one number, one call at a time');
+  assert.match(callAllowed(db, null, [null], NOW).reason, /withheld number is already on the line/);
+  assert.match(callAllowed(db, '+447700900002', ['1', '2', '3', '4', '5'], NOW).reason, /5 calls are already on the line/);
   add('old', '+447700900001', 60 * 25, 60 * 25 - 30); // over 24 hours ago: not counted
   assert.equal(phoneUsage(db, NOW).minutes, 3);
   add('c', null, 20, 13); // 7 more minutes: 10 minutes × 10p = £1, the cap
-  assert.match(callAllowed(db, '+447700900003', 0, NOW).reason, /spent/);
+  assert.match(callAllowed(db, '+447700900003', [], NOW).reason, /spent/);
 
   const posts = [];
   const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
