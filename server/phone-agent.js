@@ -212,8 +212,26 @@ function waitFor(db, type, itemCount, now) {
   return { available: true, min, max, ready_at: new Date(now.getTime() + max * 60000).toISOString(), st };
 }
 
+// Silly orders seen on each call (three strikes), kept for the call only
+const sillyStrikes = new Map();
+const SILLY_SAY = [
+  'Nah then, are you taking the mick? Have you got a serious order or are you just messing with me?',
+  "Look, I haven't got time to mess about. Either place a serious order or get on thee bike.",
+  'Get thee sen off.',
+];
+
 function calculateOrder(db, a, ctx) {
   const b = priceBasket(db, a);
+  const silly = b.errors.find((e) => e.code === 'too_many');
+  if (silly) {
+    const key = ctx.callId || 'nocall';
+    const n = (sillyStrikes.get(key) || 0) + 1;
+    sillyStrikes.set(key, n); if (sillyStrikes.size > 500) sillyStrikes.delete(sillyStrikes.keys().next().value);
+    silly.strike = n;
+    silly.message = n === 1 ? `${silly.message.split(' Say exactly')[0]} Say exactly: "${SILLY_SAY[0]}" If they say it's serious, say it's a big order and offer a callback (request_callback) or to put them through to staff.`
+      : n === 2 ? `Second silly order on this call. Say exactly: "${SILLY_SAY[1]}"`
+      : `Third silly order on this call. Say exactly: "${SILLY_SAY[2]}" then call end_call straight away, with no goodbye.`;
+  }
   const valid = b.errors.length === 0;
   let ref = null;
   if (valid) {

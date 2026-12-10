@@ -758,3 +758,17 @@ test('both prompts carry the silly-order line, with the till\'s limit', () => {
   }
   assert.doesNotMatch(sessionConfig({ ...s, phone_max_item_quantity: 0 }, {}).instructions, /SILLY ORDERS/);
 });
+
+test('silly orders get three strikes on a call: the mick, the bike, then "Get thee sen off" and hang up', () => {
+  const db = fresh();
+  const silly = (callId) => runPhoneFunction(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 500 }] }, { callId, now: new Date() })
+    .errors.find((e) => e.code === 'too_many');
+  assert.match(silly('callA').message, /taking the mick/);
+  assert.match(silly('callA').message, /get on thee bike/);
+  const third = silly('callA');
+  assert.match(third.message, /Get thee sen off\./); assert.match(third.message, /end_call/);
+  assert.match(silly('callB').message, /taking the mick/, 'a new call starts again');
+  const prompt = sessionConfig(getSettings(db), {}).instructions;
+  assert.match(prompt, /2nd silly order: say exactly "Look, I haven't got time to mess about\. Either place a serious order or get on thee bike\."/);
+  assert.match(prompt, /3rd silly order: say exactly "Get thee sen off\." then end the call/);
+});
