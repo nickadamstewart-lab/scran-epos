@@ -14,7 +14,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import WebSocketLib from 'ws';
 import { getSettings } from './db.js';
-import { runPhoneFunction, startCall } from './phone-agent.js';
+import { runPhoneFunction, startCall, menuForPrompt } from './phone-agent.js';
 import { storeStatus } from './phone.js';
 import { callAllowed, callCostPence } from './phone-limits.js';
 
@@ -105,7 +105,7 @@ Speak natural British English with a warm South Yorkshire manner: short, friendl
 Answer every call with exactly: "{greeting}"
 Don't announce that this is an automated service. If a caller asks whether they're talking to a real person, answer honestly that you're Scran's automated phone assistant and offer to put them through to staff. Never claim to be a person.
 Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.
-When the caller names something to eat or drink, never reply "OK, got that" or similar yourself: wait for the backend and ask its next question, word for word (for a bacon sandwich it starts "Is that on a regular or large breadcake?").
+When the caller names something to eat or drink, never reply "OK, got that", "no problem" or anything that sounds finished: an item isn't done until the backend says so. Say something short that keeps them with you, like "Right, a bacon sandwich...", and then ask the backend's next question, word for word, as soon as it comes (for a bacon sandwich it starts "Is that on a regular or large breadcake?").
 Only talk about Scran. Never answer general-knowledge or off-topic questions yourself; politely steer back to whether they'd like to place an order.
 When the caller has finished, ask your backend to end the call, then say a short goodbye. Never leave the line open after saying goodbye.`;
 
@@ -114,7 +114,7 @@ The till (EPOS) is the only source of truth. Use the functions for everything; n
 
 ORDERS
 Collection orders are always available, so don't check before taking one. Only call get_store_status when the caller wants a delivery (deliveries get switched on and off) or asks whether we're open. If it says phone orders or deliveries are off, offer collection, a callback or staff.
-Call get_menu once per call and reuse it; don't look things up again. Use calculate_order every time the basket changes.
+The live menu is at the end of these instructions, so you don't need get_menu for ordering. Use its ids in calculate_order. Use calculate_order every time the basket changes.
 As soon as the caller names an item, call calculate_order with it straight away, with any choices they've already said, before you reply. Never just say "OK, got that".
 Take each item like a member of staff would at the counter: calculate_order returns ask_now, the one question to ask next (for a bacon sandwich: "Is that on a regular or large breadcake?", then "Would you like Lurpack butter?", then the bacon, extras and sauce). Ask exactly that, add the answer with calculate_order again, and keep going until ask_now is null. Ask every required group, and the optional ones such as butter and sauce, unless the caller has already said. calculate_order lists any optional choices not yet picked in still_to_ask: ask each one the caller hasn't already answered before reading the order back.
 If they haven't added any extras, offer the extras from its groups once, for example "Do you want to add anything to it, like cheese or a hash brown?". Don't push if they say no. If calculate_order lists errors, deal with them one question at a time.
@@ -150,10 +150,10 @@ function orderingNote(st) {
 }
 
 /** The session the till asks OpenAI to run for one call. */
-export function sessionConfig(settings, env = process.env, status = null, at = new Date()) {
+export function sessionConfig(settings, env = process.env, status = null, at = new Date(), menu = '') {
   const greeting = greetingFor(settings, at);
   const responses = {
-    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}`,
+    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}${menu ? `\n\nTHE MENU, live from the till as this call started (product and modifier ids for calculate_order; choice_group_ids are in the order to ask). You don't need get_menu unless the caller asks about something that isn't here:\n${menu}` : ''}`,
     tools: PHONE_FUNCTIONS.map((f) => ({ type: 'function', name: f.name, description: f.description, parameters: f.parameters, strict: true })),
     tool_choice: 'auto',
     parallel_tool_calls: false,
@@ -438,7 +438,7 @@ export function createPhoneBridge(db, {
     note(true, `Call from ${caller || 'a withheld number'} reached the till`);
     answering.set(sessionId, caller ?? null); // counts as on the line while OpenAI picks up
     try {
-      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env, storeStatus(db, now()), now()) });
+      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env, storeStatus(db, now()), now(), menuForPrompt(db)) });
       note(true, 'OpenAI answered the call');
       attach(sessionId, caller);
       broadcast('phone.call', { started: true });

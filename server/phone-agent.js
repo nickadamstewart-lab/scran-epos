@@ -121,6 +121,14 @@ function getMenuFn(db) {
   };
 }
 
+/** The live menu for the backend's instructions as a call starts, so it can take the first item without a get_menu round trip */
+export function menuForPrompt(db) {
+  const m = getMenuFn(db);
+  for (const c of m.categories) for (const p of c.products) delete p.description;
+  delete m.notes;
+  return JSON.stringify(m);
+}
+
 // The agent's basket items → till order lines (modifier quantity 2 = that choice twice)
 function toLines(items) {
   if (!Array.isArray(items) || !items.length) throw new PhoneError('empty_basket', 'The basket has no items.');
