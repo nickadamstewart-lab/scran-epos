@@ -53,7 +53,15 @@ export function callerFrom(sipHeaders = []) {
 
 const toE164 = (n) => { const d = String(n).replace(/[^\d+]/g, ''); return d.startsWith('+') ? d : d.startsWith('0') ? `+44${d.slice(1)}` : `+${d}`; };
 
-export const DEFAULT_GREETING = 'Hello, Scran?';
+// {good_morning} becomes "Good morning" before noon UK time and "Good afternoon" from noon
+export const DEFAULT_GREETING = '{good_morning}, Scran?';
+const ukHour = (d) => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: 'numeric', hourCycle: 'h23' }).format(d));
+export const goodMorning = (d = new Date()) => (ukHour(d) < 12 ? 'Good morning' : 'Good afternoon');
+/** The greeting for a call at this time. The old built-in "Hello, Scran?" counts as the built-in one, so it changes with the time of day too. */
+export function greetingFor(settings, d = new Date()) {
+  const g = String(settings.phone_greeting || '').trim();
+  return (!g || g === 'Hello, Scran?' ? DEFAULT_GREETING : g).replaceAll('{good_morning}', goodMorning(d));
+}
 // Always added to both prompts, even custom ones from the Prompts tab: the line is for Scran's business only
 export const STAY_ON_TOPIC = `STAY ON TOPIC
 This line is only for Scran: orders, the menu, prices, opening hours, deliveries, table bookings, the Scran Slam, order status, feedback and anything else about the café.
@@ -122,8 +130,8 @@ function orderingNote(st) {
 }
 
 /** The session the till asks OpenAI to run for one call. */
-export function sessionConfig(settings, env = process.env, status = null) {
-  const greeting = settings.phone_greeting || DEFAULT_GREETING;
+export function sessionConfig(settings, env = process.env, status = null, at = new Date()) {
+  const greeting = greetingFor(settings, at);
   const responses = {
     instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}`,
     tools: PHONE_FUNCTIONS.map((f) => ({ type: 'function', name: f.name, description: f.description, parameters: f.parameters, strict: true })),
@@ -385,8 +393,8 @@ export function createPhoneBridge(db, {
       db.prepare("UPDATE phone_calls SET outcome = 'withheld_to_staff' WHERE call_id = ?").run(sessionId);
       db.prepare("INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES (?, 'staff_takeover', 'Withheld number, sent straight to the Scran phone', 'initiated', ?)").run(sessionId, now().toISOString());
       try {
-        const cfg = sessionConfig(s, env, null);
-        cfg.input = [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'Say exactly: "Hello, Scran. I\'ll just put you through." Then say nothing else.' }] }];
+        const cfg = sessionConfig(s, env, null, now());
+        cfg.input = [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: `Say exactly: "${goodMorning(now())}, Scran. I'll just put you through." Then say nothing else.` }] }];
         await post(`/live/sessions/${sessionId}/accept`, { session: cfg });
         // Transfer once the short line has been said (in the background, so OpenAI's webhook isn't kept waiting)
         setTimeout(() => post(`/live/sessions/${sessionId}/refer`, { target_uri: `tel:${toE164(s.staff_phone_number)}` })
@@ -410,7 +418,7 @@ export function createPhoneBridge(db, {
     note(true, `Call from ${caller || 'a withheld number'} reached the till`);
     answering.set(sessionId, caller ?? null); // counts as on the line while OpenAI picks up
     try {
-      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env, storeStatus(db, now())) });
+      await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env, storeStatus(db, now()), now()) });
       note(true, 'OpenAI answered the call');
       attach(sessionId, caller);
       broadcast('phone.call', { started: true });
