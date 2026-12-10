@@ -712,3 +712,14 @@ test("Scran's own numbers are never turned away by a cap, but still get one call
   assert.match(callAllowed(db, '+447700900999', [], NOW).reason, /calls in the last 24 hours/);
   assert.match(callAllowed(db, '+447700900123', ['+447700900123'], NOW).reason, /already on the line/);
 });
+
+test('Phone settings save with a spend cap and order check over £10, and long word lists are kept', () => {
+  const db = fresh();
+  updateSettings(db, { phone_cap_spend_pence: 2500, phone_order_check_pence: 6000, phone_cap_calls_per_caller: 10 });
+  const long = Array.from({ length: 30 }, (_, i) => `Word number ${i}`).join('\n');
+  updateSettings(db, { phone_words_use: long });
+  const s = getSettings(db);
+  assert.equal(s.phone_cap_spend_pence, 2500); assert.equal(s.phone_order_check_pence, 6000);
+  assert.equal(s.phone_words_use, long);
+  assert.throws(() => updateSettings(db, { phone_cap_calls_per_caller: 5000 }), /whole number/);
+});
