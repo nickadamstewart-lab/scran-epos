@@ -1546,12 +1546,12 @@ export function updateSettings(db, patch) {
     if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
     if (typeof v === 'number' && k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 100000)) throw new OrderError(`${k} must be a whole number of pence`);
     if (typeof v === 'number' && k.endsWith('_minutes') && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
-    if (typeof v === 'number' && !(Number.isInteger(v) && v >= 0 && v <= 1000)) throw new OrderError(`${k} must be a whole number`);
+    if (typeof v === 'number' && !k.endsWith('_pence') && !k.endsWith('_minutes') && !(Number.isInteger(v) && v >= 0 && v <= 1000)) throw new OrderError(`${k} must be a whole number`);
     if (typeof v === 'object' && (v === null || Array.isArray(v))) throw new OrderError(`Bad value for ${k}`);
     const value = k === 'opening_hours' ? checkOpeningHours(v)
       : k === 'special_hours' ? checkSpecialHours(v)
       : k in PHONE_OBJECTS ? mergeTopics(k, getSettings(db)[k], v)
-      : typeof v === 'string' ? v.trim().slice(0, k.endsWith('_prompt') ? 20000 : 300) : v;
+      : typeof v === 'string' ? v.trim().slice(0, k.endsWith('_prompt') ? 20000 : k.startsWith('phone_words_') ? 4000 : 300) : v;
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(value));
   }
   return getSettings(db);
