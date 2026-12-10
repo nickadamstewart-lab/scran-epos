@@ -569,3 +569,15 @@ test('the watchdog hangs up calls over the time limit, even ones from before a r
   const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('long');
   assert.ok(c.ended_at); assert.equal(callStatus(db, c, NOW).label, 'Hung up: over the time limit');
 });
+
+test('a call that already ended while the till was restarting is cleared, not counted forever', async () => {
+  const db = fresh(); updateSettings(db, { phone_cap_call_minutes: 10 });
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('ghost', '+447463160283', new Date(NOW.getTime() - 20 * 60000).toISOString());
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('ghost2', '+447700900001', new Date(NOW.getTime() - 2 * 60000).toISOString());
+  const fetchImpl = async () => ({ ok: false, status: 400, text: async () => 'session is not active' });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, watchdogMs: 0, log: { error() {}, log() {} } });
+  await bridge.enforceCallLimit();
+  assert.ok(db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get('ghost').ended_at, 'watchdog clears it');
+  assert.deepEqual(await bridge.endCall('ghost2'), { ok: true }, 'End call clears it too');
+  assert.ok(db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get('ghost2').ended_at);
+});

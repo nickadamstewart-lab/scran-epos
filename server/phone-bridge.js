@@ -374,10 +374,9 @@ export function createPhoneBridge(db, {
       clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer); clearTimeout(call.capTimer);
     }
     db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'ended_by_staff') WHERE call_id = ?").run(sessionId);
-    let hungUp = false;
+    // (hang up via OpenAI; for a call the till lost track of, a failure means it had already ended)
     try {
       await post(`/live/sessions/${sessionId}/hangup`);
-      hungUp = true;
       note(true, 'Staff ended the call from the till');
     } catch (e) {
       note(false, call ? "The till couldn't hang up, so it closed the session instead" : "The till couldn't hang up the call", e.message);
@@ -385,7 +384,7 @@ export function createPhoneBridge(db, {
     // Close our side of the session too, so the call can't carry on even if the hang-up was slow
     if (call?.ws?.readyState === 1) call.ws.send(JSON.stringify({ event_id: `till_${sessionId}_end`, type: 'session.close' }));
     if (!call) {
-      if (!hungUp) throw Object.assign(new Error("Couldn't end the call. It may already have finished."), { status: 502 });
+      // OpenAI wouldn't hang it up and the till has no connection to it: it has almost always already ended, so clear it
       db.prepare('UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?) WHERE call_id = ?').run(now().toISOString(), sessionId);
     }
     broadcast('phone.call', { ended_by_staff: true });
@@ -415,8 +414,9 @@ export function createPhoneBridge(db, {
         if (call) call.capHangup = false;
         if (!failedHangups.has(c.call_id)) { failedHangups.add(c.call_id); note(false, `The till couldn't hang up a call over the time limit (${c.caller || 'withheld'})`, e.message); }
         if (call?.ws?.readyState === 1) { call.ws.send(JSON.stringify({ type: 'session.close' })); }
-        // A session OpenAI no longer knows about is over: stop showing it as live
-        if (/ said 404/.test(e.message)) db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(now().toISOString(), c.call_id);
+        // The till has no connection to this call (it began before a restart) and OpenAI won't hang it up, almost always
+        // because it already ended. Stop showing it as live, so it doesn't keep counting against the spending cap.
+        if (!call || / said 404/.test(e.message)) db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(now().toISOString(), c.call_id);
         continue;
       }
       if (!call) db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(now().toISOString(), c.call_id);
