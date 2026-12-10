@@ -458,3 +458,5 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .tline.ai b { color: #ffc15e; }
 .phone-diag { margin-top: 18px; }
 .phone-diag summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-bottom: 8px; }
+/* A button waiting for its second, confirming tap */
+#phoneBody button.armed { background: #c0392b; color: #fff; border-color: #c0392b; }
