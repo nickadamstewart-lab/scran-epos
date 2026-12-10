@@ -350,6 +350,17 @@ const CAFE_TOPICS = ['location', 'parking', 'accessibility', 'facilities', 'tabl
 const SLAM_TOPICS = ['booking_requirements', 'price', 'challenge_contents', 'challenge_rules', 'time_limit', 'prizes', 'eligibility', 'age_restrictions', 'leaderboard', 'current_record', 'filming', 'championship', 'availability', 'general'];
 const DAYS = [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']];
 const topicLabel = (t) => t.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+// A second tap within 5 seconds confirms a button that can't be undone (block, end call, put through).
+// The browser's own confirm box doesn't show on every till, so the button itself asks.
+const armed = { key: null, until: 0 };
+const isArmed = (key) => armed.key === key && Date.now() < armed.until;
+function armOrGo(b, key, label) {
+  if (isArmed(key)) { armed.key = null; return true; }
+  const was = b.textContent; armed.key = key; armed.until = Date.now() + 5000;
+  b.textContent = label; b.classList.add('armed');
+  setTimeout(() => { if (!isArmed(key) && b.isConnected && b.textContent === label) { b.textContent = was; b.classList.remove('armed'); } }, 5100);
+  return false;
+}
 const localDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(d);
 const niceDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const niceTime = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
@@ -410,11 +421,11 @@ function callCard(c) {
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
       <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}${callCost(c, st.live)}</span>${pill}
     </button>
-    ${st.live ? `<div class="call-acts"><button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button><button type="button" class="call-end" data-end-call="${esc(c.call_id)}">✕ End call</button></div>` : ''}
+    ${st.live ? `<div class="call-acts"><button type="button" class="call-send${isArmed(`send:${c.call_id}`) ? ' armed' : ''}" data-send-staff="${esc(c.call_id)}">${isArmed(`send:${c.call_id}`) ? 'Tap again to put through' : '📞 Send to Scran phone'}</button><button type="button" class="call-end${isArmed(`end:${c.call_id}`) ? ' armed' : ''}" data-end-call="${esc(c.call_id)}">${isArmed(`end:${c.call_id}`) ? 'Tap again to end' : '✕ End call'}</button></div>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
     ${!st.live && c.caller ? `<div class="call-block">${blockedSet().has(c.caller)
       ? `<span class="muted">Blocked</span> <button type="button" class="ghost" data-unblock-number="${esc(c.caller)}">Unblock</button>`
-      : `<button type="button" class="ghost" data-block-number="${esc(c.caller)}" data-block-call="${esc(c.call_id)}">Block number</button>`}</div>` : ''}
+      : `<button type="button" class="ghost${isArmed(`block:${c.caller}`) ? ' armed' : ''}" data-block-number="${esc(c.caller)}" data-block-call="${esc(c.call_id)}">${isArmed(`block:${c.caller}`) ? `Tap again to block ${esc(ukPhone(c.caller))}` : 'Block number'}</button>`}</div>` : ''}
     <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
 }
@@ -495,6 +506,7 @@ function renderPhoneDesk() {
         <label>Longest call (minutes)<input name="phone_cap_call_minutes" type="number" min="0" value="${p.phone_cap_call_minutes}"></label>
         <label>Spend cap (£)<input name="phone_cap_spend" type="number" min="0" step="0.01" value="${(p.phone_cap_spend_pence / 100).toFixed(2)}"></label>
         <label>Cost per minute, estimate (p)<input name="phone_cost_per_minute_pence" type="number" min="0" value="${p.phone_cost_per_minute_pence}"></label>
+        <label class="span">Our own numbers, never capped <small class="muted">Comma separated, for testing. Still one call at a time from each.</small><input name="phone_cap_exempt_numbers" value="${esc(p.phone_cap_exempt_numbers || '')}" placeholder="07700 900123, 01709 123456"></label>
         <label>Orders over (£) get a check call<input name="phone_order_check" type="number" min="0" step="0.01" value="${((p.phone_order_check_pence ?? 6000) / 100).toFixed(2)}"></label>
         <label class="phone-switch span"><input type="checkbox" data-set="phone_withheld_to_staff" ${p.phone_withheld_to_staff ? 'checked' : ''}><span><b>Withheld numbers go to the Scran phone</b><small>Instead of the AI. Needs the staff number above.</small></span></label>
         ${(phoneDesk.data?.blocked || []).length ? `<div class="span"><b>Blocked numbers</b>${phoneDesk.data.blocked.map((x) => `<div class="phone-row"><div>${esc(ukPhone(x.number))}<small>since ${niceTime(x.at)}</small></div><button type="button" class="ghost" data-unblock-number="${esc(x.number)}">Unblock</button></div>`).join('')}</div>` : ''}
@@ -574,7 +586,7 @@ $('#phoneBody').addEventListener('click', async (e) => {
     return;
   }
   if (b?.dataset.blockNumber) { // blocked numbers hear busy from now on
-    if (!confirm(`Block ${ukPhone(b.dataset.blockNumber)}? Calls from it will hear busy instead of being answered.`)) return;
+    if (!armOrGo(b, `block:${b.dataset.blockNumber}`, `Tap again to block ${ukPhone(b.dataset.blockNumber)}`)) return;
     try { await api('api/phone-admin/blocked', { method: 'POST', body: JSON.stringify({ number: b.dataset.blockNumber, call_id: b.dataset.blockCall }) }); await loadPhoneDesk(); renderPhoneDesk(); toast('Number blocked'); }
     catch (err) { showPhoneError(err.message); }
     return;
@@ -590,14 +602,14 @@ $('#phoneBody').addEventListener('click', async (e) => {
     return;
   }
   if (b?.dataset.endCall) { // staff hang up a live call
-    if (!confirm('End this call now? The caller will be cut off.')) return;
+    if (!armOrGo(b, `end:${b.dataset.endCall}`, 'Tap again to end')) return;
     showPhoneError(''); b.disabled = true; b.textContent = 'Ending…';
     try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.endCall)}/end`, { method: 'POST' }); b.textContent = '✓ Call ended'; }
     catch (err) { b.disabled = false; b.textContent = '✕ End call'; showPhoneError(err.message); }
     return;
   }
   if (b?.dataset.sendStaff) { // staff take over a live call: the AI puts it straight through to the Scran phone
-    if (!confirm('Put this caller through to the Scran phone now? The AI will stop and your phone will ring.')) return;
+    if (!armOrGo(b, `send:${b.dataset.sendStaff}`, 'Tap again to put through')) return;
     showPhoneError(''); b.disabled = true; b.textContent = 'Putting through…';
     try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.sendStaff)}/send-to-staff`, { method: 'POST' }); b.textContent = '✓ Ringing the Scran phone'; }
     catch (err) { b.disabled = false; b.textContent = '📞 Send to Scran phone'; showPhoneError(err.message); }
@@ -638,6 +650,7 @@ $('#phoneBody').addEventListener('submit', async (e) => {
         ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
         phone_cap_spend_pence: pence(f.get('phone_cap_spend')), phone_order_check_pence: pence(f.get('phone_order_check')),
         delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
+        phone_cap_exempt_numbers: String(f.get('phone_cap_exempt_numbers') || ''),
         phone_words_use: String(f.get('phone_words_use') || ''), phone_words_avoid: String(f.get('phone_words_avoid') || ''),
       });
       if (ok) toast('Phone settings saved');

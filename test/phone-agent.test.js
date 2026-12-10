@@ -701,3 +701,14 @@ test('the greeting says good morning before noon UK time and good afternoon afte
   assert.match(cfg.instructions, /"Good afternoon, Scran\?"/);
   assert.match(cfg.input[0].content[0].text, /exactly: "Good afternoon, Scran\?"/);
 });
+
+test("Scran's own numbers are never turned away by a cap, but still get one call at a time", async () => {
+  const { callAllowed } = await import('../server/phone-limits.js');
+  const db = fresh();
+  const NOW = new Date('2026-12-10T09:00:00Z');
+  updateSettings(db, { phone_cap_calls_per_caller: 1, phone_cap_calls_per_day: 1, phone_cap_exempt_numbers: '07700 900123, +441709000000' });
+  db.prepare("INSERT INTO phone_calls (call_id, caller, started_at, ended_at) VALUES ('c1', '+447700900123', ?, ?)").run('2026-12-10T08:00:00Z', '2026-12-10T08:05:00Z');
+  assert.equal(callAllowed(db, '+447700900123', [], NOW).ok, true);
+  assert.match(callAllowed(db, '+447700900999', [], NOW).reason, /calls in the last 24 hours/);
+  assert.match(callAllowed(db, '+447700900123', ['+447700900123'], NOW).reason, /already on the line/);
+});

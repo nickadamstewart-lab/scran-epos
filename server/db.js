@@ -1471,6 +1471,8 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
     'Certainly', 'I\'d be delighted or it\'s my pleasure', 'Got it', 'Great question', 'You guys', 'Gotten',
     'Takeout (say takeaway)', 'Bread roll or bun (say breadcake)', 'Check (say bill)',
   ].join('\n'),
+  // Scran's own phones (comma separated): the caps never turn these away, so testing can't lock you out
+  phone_cap_exempt_numbers: '',
   phone_cap_spend_pence: 1500, phone_cost_per_minute_pence: 5,
   ai_capabilities: { bookings: true, transfers: true, callbacks: true, feedback: true, cafe_info: true, slam_info: true, payment_links: false },
   // special_hours: { '2026-12-25': '', '2026-12-24': '09:00-12:00' } overrides opening_hours on a date ('' = closed)
