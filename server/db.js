@@ -1458,6 +1458,8 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   phone_cap_calls_per_caller: 10, phone_cap_calls_per_day: 60, phone_cap_live_calls: 5, phone_cap_call_minutes: 10,
   // Phone orders over this still go through, but a callback asks staff to confirm the order is genuine (0 = never)
   phone_order_check_pence: 6000,
+  // More than this many of one item on a phone order gets "Nah then, are you taking the mick?" (0 = no limit)
+  phone_max_item_quantity: 10,
   // Calls from withheld numbers go straight to the staff phone instead of the AI
   phone_withheld_to_staff: true,
   // The Yorkshire voice (server/phone-bridge.js dialectGuide): words to use and words to avoid, one per line

@@ -723,3 +723,28 @@ test('Phone settings save with a spend cap and order check over £10, and long w
   assert.equal(s.phone_words_use, long);
   assert.throws(() => updateSettings(db, { phone_cap_calls_per_caller: 5000 }), /whole number/);
 });
+
+test('a bacon sandwich on its own is asked through like the counter: breadcake size first, then butter, then the rest', () => {
+  const db = fresh();
+  const item = (mods) => ({ product_id: String(bacon(db).id), variation_id: null, quantity: 1, modifiers: mods, special_instructions: null });
+  const bare = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [item([])] });
+  assert.equal(bare.ask_now, 'Is that on a regular or large breadcake?');
+  assert.match(bare.ask_now_note, /Bacon Sandwich: ask exactly this now/);
+  const groups = bacon(db).modifier_groups;
+  const regular = groups[0].modifiers.find((m) => /^Regular Breadcake/.test(m.name));
+  const withBread = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [item([{ modifier_id: String(regular.id), quantity: 1 }])] });
+  assert.equal(withBread.ask_now, 'Would you like Lurpack butter?');
+  const butter = groups[1].modifiers.find((m) => m.name === 'Butter');
+  const next = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [item([{ modifier_id: String(regular.id), quantity: 1 }, { modifier_id: String(butter.id), quantity: 1 }])] });
+  assert.equal(next.valid, true);
+  assert.equal(next.ask_now, 'How would you like your bacon cooked?');
+});
+
+test('more than 10 of one item gets "Nah then, are you taking the mick?" and no basket', () => {
+  const db = fresh();
+  const many = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 6 }, { ...baconItem(db), quantity: 5 }] });
+  assert.equal(many.valid, false); assert.equal(many.basket_reference, null);
+  const e = many.errors.find((x) => x.code === 'too_many');
+  assert.equal(e.quantity, 11); assert.match(e.message, /Nah then, are you taking the mick\?/);
+  assert.equal(run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 10 }] }).valid, true);
+});
