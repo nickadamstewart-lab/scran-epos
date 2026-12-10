@@ -748,3 +748,13 @@ test('more than 10 of one item gets "Nah then, are you taking the mick?" and no 
   assert.equal(e.quantity, 11); assert.match(e.message, /Nah then, are you taking the mick\?/);
   assert.equal(run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 10 }] }).valid, true);
 });
+
+test('both prompts carry the silly-order line, with the till\'s limit', () => {
+  const s = getSettings(fresh());
+  const cfg = sessionConfig({ ...s, phone_voice_prompt: 'Custom voice' }, {});
+  for (const t of [cfg.instructions, cfg.delegation.responses.instructions]) {
+    assert.match(t, /more than 10 of any one item/);
+    assert.match(t, /Nah then, are you taking the mick\? Have you got a serious order or are you just messing with me\?/);
+  }
+  assert.doesNotMatch(sessionConfig({ ...s, phone_max_item_quantity: 0 }, {}).instructions, /SILLY ORDERS/);
+});

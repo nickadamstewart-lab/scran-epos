@@ -82,6 +82,14 @@ export function dialectGuide(settings = {}) {
   ].join('\n');
 }
 
+export const MICK_LINE = 'Nah then, are you taking the mick? Have you got a serious order or are you just messing with me?';
+/** Silly quantities: always added to both prompts, so the reply doesn't depend on the backend reaching calculate_order */
+export function sillyOrderRule(settings = {}) {
+  const max = settings.phone_max_item_quantity;
+  if (!max) return '';
+  return `\n\nSILLY ORDERS\nIf a caller asks for more than ${max} of any one item (like 500 breakfasts), don't add it or check it. Straight away say exactly: "${MICK_LINE}" If they say it's a serious order, tell them it's a big one and offer a callback or to put them through to staff. If they were messing, carry on with a normal order.`;
+}
+
 export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
 Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
 Answer every call with exactly: "{greeting}"
@@ -135,7 +143,7 @@ function orderingNote(st) {
 export function sessionConfig(settings, env = process.env, status = null, at = new Date()) {
   const greeting = greetingFor(settings, at);
   const responses = {
-    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}`,
+    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}`,
     tools: PHONE_FUNCTIONS.map((f) => ({ type: 'function', name: f.name, description: f.description, parameters: f.parameters, strict: true })),
     tool_choice: 'auto',
     parallel_tool_calls: false,
@@ -149,7 +157,7 @@ export function sessionConfig(settings, env = process.env, status = null, at = n
   return {
     type: 'live',
     model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
-    instructions: `${(settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting)}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}`,
+    instructions: `${(settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting)}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}`,
     audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
     // Without this the voice waits for the caller to speak first
