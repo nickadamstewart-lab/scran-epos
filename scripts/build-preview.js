@@ -33,7 +33,7 @@ const shim = `
 (() => {
   const MENU = ${JSON.stringify(menu)};
   const PREVIEW_PASS = ${JSON.stringify(PASS)};
-  const orders = []; const listeners = new Set();
+  const orders = []; const listeners = new Set(); let popFrom = new Set();
   const items = new Map(MENU.categories.flatMap(c => c.items).map(i => [i.id, i]));
   const emit = (type, data) => listeners.forEach(ws => ws.onmessage?.({ data: JSON.stringify({ type, data }) }));
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -418,9 +418,10 @@ const shim = `
       refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/customer$/))) return json(insight(orders.find(x => x.id === Number(m[1]))));
+    if (url === '/api/popular/reset') { if ((opts.headers || {})['X-Menu-Passcode'] !== PREVIEW_PASS) return json({ error: 'That passcode is wrong' }, 403); popFrom = new Set(orders); setTimeout(() => emit('popular.reset', {})); return json({ at: new Date().toISOString() }); }
     if (url.startsWith('/api/popular')) {
       const counts = new Map();
-      for (const o of orders) if (o.status !== 'cancelled' && o.status !== 'pending_payment') for (const l of o.lines) if (l.item_id) counts.set(l.item_id, (counts.get(l.item_id) || 0) + l.quantity);
+      for (const o of orders) if (!popFrom.has(o)) if (o.status !== 'cancelled' && o.status !== 'pending_payment') for (const l of o.lines) if (l.item_id) counts.set(l.item_id, (counts.get(l.item_id) || 0) + l.quantity);
       return json([...counts].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([item_id, count]) => ({ item_id, count })));
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(payments|comp|void)$/))) {

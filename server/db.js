@@ -1292,12 +1292,27 @@ export function customerInsight(db, id) {
  * Voided and unpaid orders don't count; custom items and items no longer on the menu are left out.
  */
 export function popularItems(db, { days = 28, limit = 20, now = new Date() } = {}) {
-  const since = new Date(now.getTime() - days * 86400000).toISOString();
+  let since = new Date(now.getTime() - days * 86400000).toISOString();
+  const reset = popularResetAt(db);
+  if (reset && reset > since) since = reset;
   return db.prepare(`SELECT l.item_id, SUM(l.quantity) AS count FROM order_lines l
       JOIN orders o ON o.id = l.order_id JOIN items i ON i.id = l.item_id
       WHERE l.removed_at IS NULL AND o.status NOT IN ('cancelled', 'pending_payment') AND o.created_at >= ? AND i.active = 1
       GROUP BY l.item_id ORDER BY count DESC, MAX(o.created_at) DESC LIMIT ?`)
     .all(since, Math.max(1, Math.min(60, Number(limit) || 20))).map((r) => ({ item_id: r.item_id, count: r.count }));
+}
+
+/** When Popular was last cleared from Admin (ISO time), or null. Orders before it don't count towards Popular. */
+export function popularResetAt(db) {
+  const r = db.prepare("SELECT value FROM settings WHERE key = 'popular_reset_at'").get();
+  return r ? JSON.parse(r.value) : null;
+}
+
+/** Starts Popular again from now, e.g. after test orders. Orders themselves are kept. */
+export function resetPopular(db, now = new Date()) {
+  const at = now.toISOString();
+  db.prepare("INSERT INTO settings (key, value) VALUES ('popular_reset_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(JSON.stringify(at));
+  return at;
 }
 
 // ---------- VAT ----------
