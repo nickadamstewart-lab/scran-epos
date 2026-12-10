@@ -340,7 +340,8 @@ export function createPhoneBridge(db, {
    * The AI stops: no goodbye hang-up, and the transfer is logged like any other.
    */
   async function sendToStaff(sessionId) {
-    const call = calls.get(sessionId);
+    // A call the till lost track of (restart mid-call) can still be put through by OpenAI
+    const call = calls.get(sessionId) || (db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get(sessionId)?.ended_at === null ? {} : null);
     if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
     const s = getSettings(db);
     if (!s.staff_phone_number) throw Object.assign(new Error('Set the Scran phone number in Phone settings first.'), { status: 400 });
@@ -364,17 +365,28 @@ export function createPhoneBridge(db, {
   /** Staff watching a live transcript end the call from the till. */
   async function endCall(sessionId) {
     const call = calls.get(sessionId);
-    if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
-    if (call.endedByStaff) return { ok: true, already: true };
-    call.endedByStaff = true; call.ending = true;
-    clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer); clearTimeout(call.capTimer);
+    // After a restart (a deploy mid-call) the till no longer holds the call's connection, but OpenAI can still hang it up
+    const row = db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get(sessionId);
+    if (!call && (!row || row.ended_at)) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
+    if (call?.endedByStaff) return { ok: true, already: true };
+    if (call) {
+      call.endedByStaff = true; call.ending = true;
+      clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer); clearTimeout(call.capTimer);
+    }
     db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'ended_by_staff') WHERE call_id = ?").run(sessionId);
+    let hungUp = false;
     try {
       await post(`/live/sessions/${sessionId}/hangup`);
+      hungUp = true;
       note(true, 'Staff ended the call from the till');
     } catch (e) {
-      note(false, "The till couldn't hang up, so it closed the session instead", e.message);
-      call.ws?.readyState === 1 && call.ws.send(JSON.stringify({ type: 'session.close' }));
+      note(false, call ? "The till couldn't hang up, so it closed the session instead" : "The till couldn't hang up the call", e.message);
+    }
+    // Close our side of the session too, so the call can't carry on even if the hang-up was slow
+    if (call?.ws?.readyState === 1) call.ws.send(JSON.stringify({ event_id: `till_${sessionId}_end`, type: 'session.close' }));
+    if (!call) {
+      if (!hungUp) throw Object.assign(new Error("Couldn't end the call. It may already have finished."), { status: 502 });
+      db.prepare('UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?) WHERE call_id = ?').run(now().toISOString(), sessionId);
     }
     broadcast('phone.call', { ended_by_staff: true });
     return { ok: true };

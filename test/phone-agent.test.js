@@ -539,3 +539,16 @@ test('staff can end a live call from the till', async () => {
   assert.equal(c.outcome, 'ended_by_staff');
   assert.equal(callStatus(db, c, NOW).label, 'Ended from the till');
 });
+
+test('End call still hangs up a call the till lost track of (restart mid-call)', async () => {
+  const db = fresh();
+  const posts = [];
+  const fetchImpl = async (url) => { posts.push(url); return { ok: true, text: async () => '' }; };
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('live_old', '+447700900001', NOW.toISOString());
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
+  assert.deepEqual(await bridge.endCall('live_old'), { ok: true });
+  assert.match(posts.at(-1), /\/live\/sessions\/live_old\/hangup$/);
+  const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('live_old');
+  assert.ok(c.ended_at); assert.equal(c.outcome, 'ended_by_staff');
+  await assert.rejects(bridge.endCall('live_old'), /already ended/);
+});
