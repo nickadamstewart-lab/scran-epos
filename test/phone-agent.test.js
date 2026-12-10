@@ -772,3 +772,14 @@ test('silly orders get three strikes on a call: the mick, the bike, then "Get th
   assert.match(prompt, /2nd silly order: say exactly "Look, I haven't got time to mess about\. Either place a serious order or get on thee bike\."/);
   assert.match(prompt, /3rd silly order: say exactly "Get thee sen off\." then end the call/);
 });
+
+test('the backend starts each call with the live menu, so the first item needs no get_menu round trip', async () => {
+  const { menuForPrompt } = await import('../server/phone-agent.js');
+  const db = fresh();
+  const menu = menuForPrompt(db);
+  assert.match(menu, /Bacon Sandwich/); assert.doesNotMatch(menu, /3 rashers/, 'descriptions left out to keep it short');
+  const cfg = sessionConfig(getSettings(db), {}, null, new Date(), menu);
+  assert.match(cfg.delegation.responses.instructions, /THE MENU, live from the till[\s\S]*Bacon Sandwich/);
+  assert.doesNotMatch(cfg.instructions, /THE MENU/, 'the voice prompt stays short');
+  assert.match(cfg.instructions, /never reply "OK, got that", "no problem"/);
+});
