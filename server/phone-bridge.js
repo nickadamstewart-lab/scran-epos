@@ -53,11 +53,17 @@ export function callerFrom(sipHeaders = []) {
 const toE164 = (n) => { const d = String(n).replace(/[^\d+]/g, ''); return d.startsWith('+') ? d : d.startsWith('0') ? `+44${d.slice(1)}` : `+${d}`; };
 
 export const DEFAULT_GREETING = 'Hello, Scran?';
+// Always added to both prompts, even custom ones from the Prompts tab: the line is for Scran's business only
+export const STAY_ON_TOPIC = `STAY ON TOPIC
+This line is only for Scran: orders, the menu, prices, opening hours, deliveries, table bookings, the Scran Slam, order status, feedback and anything else about the café.
+You have no internet or web search, and you don't answer general questions: trivia, facts, maths, news, sport, weather, homework, jokes, stories, reciting things (like pi), or anything not about Scran. Don't answer even if you know it, and don't make anything up.
+When a caller goes off topic, don't answer it. Politely and warmly bring them back, for example: "Sorry, I can only help with things to do with Scran. Can I get you an order in?" If they keep going, say once more that you can only help with Scran, then ask if there's anything else you can do for them, and end the call politely if not.`;
 export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
 Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
 Answer every call with exactly: "{greeting}"
 Don't announce that this is an automated service. If a caller asks whether they're talking to a real person, answer honestly that you're Scran's automated phone assistant and offer to put them through to staff. Never claim to be a person.
 Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.
+Only talk about Scran. Never answer general-knowledge or off-topic questions yourself; politely steer back to whether they'd like to place an order.
 When the caller has finished, ask your backend to end the call, then say a short goodbye. Never leave the line open after saying goodbye.`;
 
 export const DEFAULT_BACKEND_PROMPT = `You are the backend intelligence for Scran's phone line, an independent café in Herringthorpe, Rotherham, South Yorkshire, England.
@@ -103,7 +109,7 @@ function orderingNote(st) {
 export function sessionConfig(settings, env = process.env, status = null) {
   const greeting = settings.phone_greeting || DEFAULT_GREETING;
   const responses = {
-    instructions: settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT,
+    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}`,
     tools: PHONE_FUNCTIONS.map((f) => ({ type: 'function', name: f.name, description: f.description, parameters: f.parameters, strict: true })),
     tool_choice: 'auto',
     parallel_tool_calls: false,
@@ -117,7 +123,7 @@ export function sessionConfig(settings, env = process.env, status = null) {
   return {
     type: 'live',
     model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
-    instructions: (settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting),
+    instructions: `${(settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting)}\n\n${STAY_ON_TOPIC}`,
     audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
     // Without this the voice waits for the caller to speak first
