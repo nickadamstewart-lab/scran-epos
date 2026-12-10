@@ -176,6 +176,16 @@ function priceBasket(db, { order_type, postcode, items }) {
       errors.push({ code: /sold out/.test(err.message) ? 'sold_out' : 'invalid_item', line: n + 1, product: item.name, message: err.message });
     }
   });
+  // Silly quantities (more than phone_max_item_quantity of one thing): the agent gives Scran's cheeky reply
+  const max = s.phone_max_item_quantity;
+  if (max) {
+    const qty = new Map();
+    lines.forEach((l) => { const item = menu.get(l.item_id); if (item) qty.set(item.name, (qty.get(item.name) || 0) + (l.quantity || 0)); });
+    for (const [name, n] of qty) if (n > max) {
+      errors.push({ code: 'too_many', product: name, quantity: n, max,
+        message: `${n} ${name} is more than the ${max} we take by phone. Say: "Nah then, are you taking the mick?" Then, if they really do want that many, say it's a big order and offer a callback (request_callback) or to put them through to staff.` });
+    }
+  }
   if (!errors.length) {
     const needs = new Map();
     for (const p of priced) needs.set(p.item.id, (needs.get(p.item.id) || 0) + p.qty);

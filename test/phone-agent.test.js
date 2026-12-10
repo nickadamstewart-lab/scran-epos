@@ -739,3 +739,12 @@ test('a bacon sandwich on its own is asked through like the counter: breadcake s
   assert.equal(next.valid, true);
   assert.equal(next.ask_now, 'How would you like your bacon cooked?');
 });
+
+test('more than 10 of one item gets "Nah then, are you taking the mick?" and no basket', () => {
+  const db = fresh();
+  const many = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 6 }, { ...baconItem(db), quantity: 5 }] });
+  assert.equal(many.valid, false); assert.equal(many.basket_reference, null);
+  const e = many.errors.find((x) => x.code === 'too_many');
+  assert.equal(e.quantity, 11); assert.match(e.message, /Nah then, are you taking the mick\?/);
+  assert.equal(run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 10 }] }).valid, true);
+});
