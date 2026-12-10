@@ -13,6 +13,19 @@ export function mountPhoneAdmin(app, db, { now = () => new Date(), broadcast = (
   app.get('/api/phone-admin/openai-spend', async (_req, res) => {
     try { res.json(await openaiSpend({ now: now() })); } catch (e) { res.json({ available: false, error: e.message }); }
   });
+  // Block / unblock a caller's number: blocked numbers hear busy instead of the AI
+  app.post('/api/phone-admin/blocked', (req, res) => {
+    const number = clip(req.body?.number, 30);
+    if (!number || !/^\+?\d{6,15}$/.test(number)) throw new OrderError('That is not a phone number');
+    db.prepare('INSERT INTO phone_blocked (number, at, call_id) VALUES (?, ?, ?) ON CONFLICT(number) DO NOTHING').run(number, now().toISOString(), clip(req.body?.call_id, 80));
+    broadcast('phone.call', { blocked: number });
+    res.json({ ok: true });
+  });
+  app.delete('/api/phone-admin/blocked/:number', (req, res) => {
+    db.prepare('DELETE FROM phone_blocked WHERE number = ?').run(req.params.number);
+    broadcast('phone.call', { unblocked: req.params.number });
+    res.json({ ok: true });
+  });
   app.get('/api/phone-admin/calls/:id/transcript', (req, res) => res.json({ lines: callTranscript(db, req.params.id, now()) }));
 
   app.get('/api/phone-admin/bookings', (req, res) => {
