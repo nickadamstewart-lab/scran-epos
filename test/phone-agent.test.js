@@ -274,7 +274,7 @@ test('calls are refused when the phone agent is off, and unsigned webhooks get 4
   const posts = [];
   const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, log: { error() {} },
     fetchImpl: async (url, opts) => { posts.push([url, JSON.parse(opts.body)]); return { ok: true, text: async () => '' }; } });
-  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_9', sip_headers: [] } }, 'wh_9');
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_9', sip_headers: [{ name: 'From', value: 'sip:+447700900777@x' }] } }, 'wh_9');
   assert.equal(await bridge.handleWebhook(raw, { ...headers, 'webhook-signature': 'v1,bad' }), 401);
   assert.equal(await bridge.handleWebhook(raw, headers), 200);
   assert.match(posts[0][0], /live_9\/reject$/); assert.equal(posts[0][1].status_code, 486);
@@ -364,7 +364,7 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
   const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} },
     fetchImpl: async () => ({ ok: true, text: async () => '' }) });
-  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_5', sip_headers: [] } }, 'wh_5');
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_5', sip_headers: [{ name: 'From', value: 'sip:+447700900777@x' }] } }, 'wh_5');
   await bridge.handleWebhook(raw, headers);
   const ws = FakeWs.last;
   const steps = () => db.prepare('SELECT step, detail FROM phone_line_log ORDER BY id').all();
@@ -377,7 +377,7 @@ test('the Phone line log says why a call ended, or why the backend model failed'
   ws.emit('close', 1006, Buffer.from(''));
   const all = steps();
   assert.ok(all.some((r) => /lost its connection/.test(r.step)));
-  const sum = all.find((r) => r.step.startsWith('What happened during the call from a withheld number')).detail;
+  const sum = all.find((r) => r.step.startsWith('What happened during the call from +447700900777')).detail;
   assert.match(sum, /input_audio_buffer\.speech_started ×2/); assert.match(sum, /backend:response\.completed/);
   assert.equal(bridge.calls.size, 0);
 });
@@ -388,7 +388,7 @@ test('the till hangs up a few seconds after the voice says goodbye, unless the c
   const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => NOW,
     hangupDelayMs: 0, byeHangupDelayMs: 5, log: { error() {}, log() {} },
     fetchImpl: async (url) => { posts.push(url); return { ok: true, text: async () => '' }; } });
-  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_b', sip_headers: [] } }, 'wh_b');
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_b', sip_headers: [{ name: 'From', value: 'sip:+447700900777@x' }] } }, 'wh_b');
   await bridge.handleWebhook(raw, headers);
   const ws = FakeWs.last;
   const said = (delta) => ws.emit('message', Buffer.from(JSON.stringify({ type: 'session.output_transcript.delta', delta })));
@@ -474,7 +474,7 @@ test('staff can send a live call to the Scran phone from the till', async () => 
   const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
   const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
   await assert.rejects(bridge.sendToStaff('nope'), /already ended/);
-  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_9', sip_headers: [] } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_9', sip_headers: [{ name: 'From', value: 'sip:+447700900777@x' }] } });
   await bridge.handleWebhook(raw, headers);
   await assert.rejects(bridge.sendToStaff('live_9'), /Scran phone number/);
   updateSettings(db, { staff_phone_number: '01709 123456' });
@@ -507,7 +507,7 @@ test('spending caps turn calls away with a busy tone', async () => {
   const posts = [];
   const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
   const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
-  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_cap', sip_headers: [] } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_cap', sip_headers: [{ name: 'From', value: 'sip:+447700900777@x' }] } });
   await bridge.handleWebhook(raw, headers);
   assert.match(posts[0][0], /\/live\/sessions\/live_cap\/reject$/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM phone_calls WHERE call_id = ?').get('live_cap').n, 0);
@@ -530,7 +530,7 @@ test('staff can end a live call from the till', async () => {
   const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
   const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
   await assert.rejects(bridge.endCall('nope'), /already ended/);
-  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_end', sip_headers: [] } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_end', sip_headers: [{ name: 'From', value: 'sip:+447700900777@x' }] } });
   await bridge.handleWebhook(raw, headers);
   assert.deepEqual(await bridge.endCall('live_end'), { ok: true });
   assert.match(posts.at(-1)[0], /\/live\/sessions\/live_end\/hangup$/);
@@ -600,4 +600,42 @@ test('each call gets a cost from OpenAI usage, and the 24-hour spend uses it', a
   const fetchImpl = async (url, opts) => { asked = [url, opts.headers.Authorization]; return { ok: true, json: async () => ({ data: [{ results: [{ amount: { value: 1.234 } }] }, { results: [{ amount: { value: 2 } }] }], has_more: false }) }; };
   const s = await openaiSpend({ env: { OPENAI_ADMIN_KEY: 'sk-admin', OPENAI_PROJECT_ID: 'proj_1' }, fetchImpl, now: NOW });
   assert.equal(s.month_usd, 3.23); assert.match(asked[0], /organization\/costs\?.*project_ids=proj_1/); assert.equal(asked[1], 'Bearer sk-admin');
+});
+
+test('withheld numbers go to the Scran phone, blocked numbers hear busy', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const fetchImpl = async (url, opts) => { posts.push([url.split('/sessions/')[1], opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, transferDelayMs: 0, watchdogMs: 0, log: { error() {}, log() {} } });
+  const ring = async (id, from) => { const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: id, sip_headers: from ? [{ name: 'From', value: `sip:${from}@x` }] : [] } }, `wh_${id}`); await bridge.handleWebhook(raw, headers); };
+
+  await ring('w1', null); // no Scran phone number yet: busy
+  assert.equal(posts.at(-1)[0], 'w1/reject');
+  updateSettings(db, { staff_phone_number: '01709 123456' });
+  await ring('w2', null);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(posts.slice(-2).map((p) => p[0]), ['w2/accept', 'w2/refer']);
+  assert.equal(posts.at(-1)[1].target_uri, 'tel:+441709123456');
+  assert.match(posts.at(-2)[1].session.input[0].content[0].text, /put you through/);
+  assert.equal(db.prepare('SELECT outcome FROM phone_calls WHERE call_id = ?').get('w2').outcome, 'withheld_to_staff');
+
+  db.prepare('INSERT INTO phone_blocked (number, at) VALUES (?, ?)').run('+447700900666', NOW.toISOString());
+  await ring('b1', '+447700900666');
+  assert.equal(posts.at(-1)[0], 'b1/reject');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM phone_calls WHERE call_id = ?').get('b1').n, 0);
+});
+
+test('a phone order over £60 still goes through, and staff get a callback to check it', () => {
+  const db = fresh(); events.length = 0;
+  updateSettings(db, { phone_order_check_pence: 1000 });
+  const small = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db)] }); // £7.90
+  assert.equal(run(db, 'create_order', order(db, small)).success, true);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM phone_callbacks').get().n, 0);
+  const big = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [baconItem(db), baconItem(db)] }); // £15.80
+  const r = run(db, 'create_order', order(db, big));
+  assert.equal(r.success, true); assert.equal(r.kitchen_order_created, true);
+  const cb = db.prepare('SELECT * FROM phone_callbacks').get();
+  assert.equal(cb.reason, 'confirm_order'); assert.equal(cb.customer_phone, '+447700900123', 'the number they rang from');
+  assert.match(cb.summary, /Check order #2 \(£15\.80\) is genuine/);
+  assert.ok(events.some(([t]) => t === 'phone.callback'));
 });
