@@ -466,3 +466,10 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .tline.ai b { color: #ffc15e; }
 .phone-diag { margin-top: 18px; }
 .phone-diag summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-bottom: 8px; }
+/* A button waiting for its second, confirming tap */
+#phoneBody button.armed { background: #c0392b; color: #fff; border-color: #c0392b; }
+/* A call on the line: the Phone button goes red, with how many calls */
+#phoneToggle.live, #phoneToggle.live.off { background: #d62828; border-color: #d62828; color: #fff; animation: phone-live 1.6s ease-in-out infinite; }
+#phoneToggle.live b { color: #fff; }
+#phoneToggle .live-count { background: #fff; color: #d62828; }
+@keyframes phone-live { 50% { box-shadow: 0 0 0 4px rgba(214, 40, 40, 0.35); } }

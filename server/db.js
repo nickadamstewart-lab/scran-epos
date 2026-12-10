@@ -1458,8 +1458,23 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   phone_cap_calls_per_caller: 10, phone_cap_calls_per_day: 60, phone_cap_live_calls: 5, phone_cap_call_minutes: 10,
   // Phone orders over this still go through, but a callback asks staff to confirm the order is genuine (0 = never)
   phone_order_check_pence: 6000,
+  // More than this many of one item on a phone order gets "Nah then, are you taking the mick?" (0 = no limit)
+  phone_max_item_quantity: 10,
   // Calls from withheld numbers go straight to the staff phone instead of the AI
   phone_withheld_to_staff: true,
+  // The Yorkshire voice (server/phone-bridge.js dialectGuide): words to use and words to avoid, one per line
+  phone_words_use: [
+    'No problem', 'Na then', 'Aye', 'Ta, or ta very much', 'Cheers', 'Reyt, as in "reyt good"', 'Summat, owt and nowt, as in "owt else for you?"',
+    'While, meaning until, as in "we\'re open nine while three"', 'Breadcake', 'A brew, meaning a cup of tea', 'Grand or champion, meaning good',
+  ].join('\n'),
+  phone_words_avoid: [
+    'Sure (say "No problem" instead)', 't\' for "the" (always say "the" in full)', 'Love or duck (don\'t call callers pet names)',
+    'Awesome', 'Absolutely!', 'Perfect!', 'Amazing or fantastic', 'Have a great day or have a nice day', 'You\'re welcome', 'No worries',
+    'Certainly', 'I\'d be delighted or it\'s my pleasure', 'Got it', 'Great question', 'You guys', 'Gotten',
+    'Takeout (say takeaway)', 'Bread roll or bun (say breadcake)', 'Check (say bill)',
+  ].join('\n'),
+  // Scran's own phones (comma separated): the caps never turn these away, so testing can't lock you out
+  phone_cap_exempt_numbers: '',
   phone_cap_spend_pence: 1500, phone_cost_per_minute_pence: 5,
   ai_capabilities: { bookings: true, transfers: true, callbacks: true, feedback: true, cafe_info: true, slam_info: true, payment_links: false },
   // special_hours: { '2026-12-25': '', '2026-12-24': '09:00-12:00' } overrides opening_hours on a date ('' = closed)
@@ -1483,7 +1498,7 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   booking_tables: 7, booking_table_seats: 4, booking_max_party: 6, booking_duration_minutes: 60, booking_slot_minutes: 30,
   booking_last_minutes: 60, booking_days_ahead: 60,
   // What the phone agent says first, and its two prompts ('' = the built-in ones in server/phone-bridge.js)
-  phone_greeting: 'Hello, Scran?', phone_voice_prompt: '', phone_backend_prompt: '' };
+  phone_greeting: '{good_morning}, Scran?', phone_voice_prompt: '', phone_backend_prompt: '' };
 const PHONE_OBJECTS = { ai_capabilities: 'boolean', cafe_info: 'string', slam_info: 'string' };
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
@@ -1535,12 +1550,12 @@ export function updateSettings(db, patch) {
     if (typeof v !== typeof SETTING_DEFAULTS[k]) throw new OrderError(`Bad value for ${k}`);
     if (typeof v === 'number' && k.endsWith('_pence') && !(Number.isInteger(v) && v >= 0 && v <= 100000)) throw new OrderError(`${k} must be a whole number of pence`);
     if (typeof v === 'number' && k.endsWith('_minutes') && !(Number.isInteger(v) && v >= 0 && v <= 180)) throw new OrderError(`${k} must be a whole number of minutes from 0 to 180`);
-    if (typeof v === 'number' && !(Number.isInteger(v) && v >= 0 && v <= 1000)) throw new OrderError(`${k} must be a whole number`);
+    if (typeof v === 'number' && !k.endsWith('_pence') && !k.endsWith('_minutes') && !(Number.isInteger(v) && v >= 0 && v <= 1000)) throw new OrderError(`${k} must be a whole number`);
     if (typeof v === 'object' && (v === null || Array.isArray(v))) throw new OrderError(`Bad value for ${k}`);
     const value = k === 'opening_hours' ? checkOpeningHours(v)
       : k === 'special_hours' ? checkSpecialHours(v)
       : k in PHONE_OBJECTS ? mergeTopics(k, getSettings(db)[k], v)
-      : typeof v === 'string' ? v.trim().slice(0, k.endsWith('_prompt') ? 20000 : 300) : v;
+      : typeof v === 'string' ? v.trim().slice(0, k.endsWith('_prompt') ? 20000 : k.startsWith('phone_words_') ? 4000 : 300) : v;
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(value));
   }
   return getSettings(db);

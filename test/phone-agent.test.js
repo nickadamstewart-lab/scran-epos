@@ -217,8 +217,8 @@ test('webhook signatures are checked', () => {
 });
 
 test('session config carries the greeting, prompts and all 20 functions', () => {
-  const cfg = sessionConfig({ ...getSettings(fresh()), phone_greeting: 'Hello, Scran?' }, { OPENAI_VOICE: 'voice_abc' });
-  assert.match(cfg.instructions, /"Hello, Scran\?"/);
+  const cfg = sessionConfig({ ...getSettings(fresh()), phone_greeting: 'Hiya, Scran?' }, { OPENAI_VOICE: 'voice_abc' });
+  assert.match(cfg.instructions, /"Hiya, Scran\?"/);
   assert.deepEqual(cfg.audio.output.voice, { id: 'voice_abc' }, 'a custom voice goes as { id }');
   assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_VOICE: 'cedar' }).audio.output.voice, 'cedar');
   assert.equal(sessionConfig(getSettings(fresh()), {}).audio.output.voice, 'marin');
@@ -227,7 +227,7 @@ test('session config carries the greeting, prompts and all 20 functions', () => 
   assert.equal(cfg.delegation.responses.tools[0].type, 'function');
   assert.equal(cfg.delegation.responses.model, 'gpt-6-luna', 'OpenAI requires a backend model');
   assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_BACKEND_MODEL: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
-  assert.equal(cfg.input[0].role, 'developer'); assert.match(cfg.input[0].content[0].text, /Greet the caller now with exactly: "Hello, Scran\?"/);
+  assert.equal(cfg.input[0].role, 'developer'); assert.match(cfg.input[0].content[0].text, /Greet the caller now with exactly: "Hiya, Scran\?"/);
   assert.equal(cfg.type, 'live'); assert.equal(cfg.model, 'gpt-live-1'); assert.equal(cfg.audio.format, undefined);
 });
 
@@ -639,4 +639,113 @@ test('a phone order over £60 still goes through, and staff get a callback to ch
   assert.equal(cb.reason, 'confirm_order'); assert.equal(cb.customer_phone, '+447700900123', 'the number they rang from');
   assert.match(cb.summary, /Check order #2 \(£15\.80\) is genuine/);
   assert.ok(events.some(([t]) => t === 'phone.callback'));
+});
+
+test('a silent line is hung up after 30 seconds, or 2 minutes if the caller asked us to hang on', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  let t = NOW.getTime();
+  const posts = [];
+  const fetchImpl = async (url) => { posts.push(url.split('/sessions/')[1]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => new Date(t), silenceCheckMs: 2, watchdogMs: 0, log: { error() {}, log() {} } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'quiet', sip_headers: [{ name: 'From', value: 'sip:+447700900111@x' }] } }, 'wh_quiet');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const say = (type, delta) => ws.emit('message', Buffer.from(JSON.stringify({ type, delta })));
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  say('session.output_transcript.delta', 'Hello, Scran?');
+  say('session.input_transcript.delta', 'Can you bear with me a sec?');
+  t += 60000; await tick();
+  assert.ok(!posts.includes('quiet/hangup'), 'asked to hang on: a minute of silence is fine');
+  say('session.output_transcript.delta', 'No problem.');
+  say('session.input_transcript.delta', 'Right, I want a bacon sandwich please');
+  t += 31000; await tick();
+  assert.ok(posts.includes('quiet/hangup'), 'back to 30 seconds once they were talking again');
+  assert.equal(db.prepare('SELECT outcome FROM phone_calls WHERE call_id = ?').get('quiet').outcome, 'silent');
+});
+
+test('the prompt tells the line how to handle swearing, the Scran way', () => {
+  const cfg = sessionConfig(getSettings(fresh()), {});
+  assert.match(cfg.instructions, /chill your beans/);
+  assert.match(cfg.delegation.responses.instructions, /chill your beans/);
+});
+
+test('the Yorkshire voice goes into both prompts from the editable word lists, even with custom prompts', () => {
+  const db = openDb(':memory:');
+  const s = getSettings(db);
+  assert.match(s.phone_words_avoid, /^Sure \(say "No problem" instead\)$/m);
+  assert.match(s.phone_words_avoid, /t' for "the"/);
+  assert.match(s.phone_words_avoid, /Love or duck/);
+  const cfg = sessionConfig({ ...s, phone_voice_prompt: 'Custom voice', phone_backend_prompt: 'Custom backend' }, {});
+  for (const text of [cfg.instructions, cfg.delegation.responses.instructions]) {
+    assert.match(text, /YORKSHIRE VOICE/);
+    assert.match(text, /- No problem/);
+    assert.match(text, /Never say these:\n- Sure/);
+  }
+  updateSettings(db, { phone_words_use: '- Breadcake\n\n  Owt else? ', phone_words_avoid: '' });
+  const guide = sessionConfig(getSettings(db), {}).instructions;
+  assert.match(guide, /Words and phrases to use:\n- Breadcake\n- Owt else\?/);
+  assert.doesNotMatch(guide, /Never say these/);
+});
+
+test('the greeting says good morning before noon UK time and good afternoon after, the old "Hello, Scran?" included', async () => {
+  const { greetingFor } = await import('../server/phone-bridge.js');
+  const s = getSettings(fresh());
+  const am = new Date('2026-07-01T10:59:00Z'); // 11:59 BST
+  const pm = new Date('2026-07-01T11:00:00Z'); // 12:00 BST
+  const winterAm = new Date('2026-12-10T11:30:00Z'); // 11:30 GMT
+  assert.equal(greetingFor(s, am), 'Good morning, Scran?');
+  assert.equal(greetingFor(s, pm), 'Good afternoon, Scran?');
+  assert.equal(greetingFor(s, winterAm), 'Good morning, Scran?');
+  assert.equal(greetingFor({ phone_greeting: 'Hello, Scran?' }, pm), 'Good afternoon, Scran?');
+  assert.equal(greetingFor({ phone_greeting: 'Hiya, Scran?' }, pm), 'Hiya, Scran?');
+  const cfg = sessionConfig(s, {}, null, pm);
+  assert.match(cfg.instructions, /"Good afternoon, Scran\?"/);
+  assert.match(cfg.input[0].content[0].text, /exactly: "Good afternoon, Scran\?"/);
+});
+
+test("Scran's own numbers are never turned away by a cap, but still get one call at a time", async () => {
+  const { callAllowed } = await import('../server/phone-limits.js');
+  const db = fresh();
+  const NOW = new Date('2026-12-10T09:00:00Z');
+  updateSettings(db, { phone_cap_calls_per_caller: 1, phone_cap_calls_per_day: 1, phone_cap_exempt_numbers: '07700 900123, +441709000000' });
+  db.prepare("INSERT INTO phone_calls (call_id, caller, started_at, ended_at) VALUES ('c1', '+447700900123', ?, ?)").run('2026-12-10T08:00:00Z', '2026-12-10T08:05:00Z');
+  assert.equal(callAllowed(db, '+447700900123', [], NOW).ok, true);
+  assert.match(callAllowed(db, '+447700900999', [], NOW).reason, /calls in the last 24 hours/);
+  assert.match(callAllowed(db, '+447700900123', ['+447700900123'], NOW).reason, /already on the line/);
+});
+
+test('Phone settings save with a spend cap and order check over £10, and long word lists are kept', () => {
+  const db = fresh();
+  updateSettings(db, { phone_cap_spend_pence: 2500, phone_order_check_pence: 6000, phone_cap_calls_per_caller: 10 });
+  const long = Array.from({ length: 30 }, (_, i) => `Word number ${i}`).join('\n');
+  updateSettings(db, { phone_words_use: long });
+  const s = getSettings(db);
+  assert.equal(s.phone_cap_spend_pence, 2500); assert.equal(s.phone_order_check_pence, 6000);
+  assert.equal(s.phone_words_use, long);
+  assert.throws(() => updateSettings(db, { phone_cap_calls_per_caller: 5000 }), /whole number/);
+});
+
+test('a bacon sandwich on its own is asked through like the counter: breadcake size first, then butter, then the rest', () => {
+  const db = fresh();
+  const item = (mods) => ({ product_id: String(bacon(db).id), variation_id: null, quantity: 1, modifiers: mods, special_instructions: null });
+  const bare = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [item([])] });
+  assert.equal(bare.ask_now, 'Is that on a regular or large breadcake?');
+  assert.match(bare.ask_now_note, /Bacon Sandwich: ask exactly this now/);
+  const groups = bacon(db).modifier_groups;
+  const regular = groups[0].modifiers.find((m) => /^Regular Breadcake/.test(m.name));
+  const withBread = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [item([{ modifier_id: String(regular.id), quantity: 1 }])] });
+  assert.equal(withBread.ask_now, 'Would you like Lurpack butter?');
+  const butter = groups[1].modifiers.find((m) => m.name === 'Butter');
+  const next = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [item([{ modifier_id: String(regular.id), quantity: 1 }, { modifier_id: String(butter.id), quantity: 1 }])] });
+  assert.equal(next.valid, true);
+  assert.equal(next.ask_now, 'How would you like your bacon cooked?');
+});
+
+test('more than 10 of one item gets "Nah then, are you taking the mick?" and no basket', () => {
+  const db = fresh();
+  const many = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 6 }, { ...baconItem(db), quantity: 5 }] });
+  assert.equal(many.valid, false); assert.equal(many.basket_reference, null);
+  const e = many.errors.find((x) => x.code === 'too_many');
+  assert.equal(e.quantity, 11); assert.match(e.message, /Nah then, are you taking the mick\?/);
+  assert.equal(run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 10 }] }).valid, true);
 });

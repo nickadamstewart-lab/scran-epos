@@ -128,6 +128,17 @@ function toLines(items) {
   });
 }
 
+/**
+ * How staff would ask a choice at the counter. Bread asks "regular or large breadcake?" first (other breads if they ask);
+ * other groups are already worded as questions on the menu ("Would you like Lurpack butter?").
+ */
+export function counterQuestion(g) {
+  const names = g.modifiers.map((m) => m.name.toLowerCase());
+  if (names.some((n) => n.startsWith('regular breadcake')) && names.some((n) => n.startsWith('large breadcake'))) return 'Is that on a regular or large breadcake?';
+  const q = String(g.name || '').trim();
+  return /\?$/.test(q) ? q : `${q}?`;
+}
+
 /** Prices a basket against the live menu. Returns the response shape plus the till lines. */
 function priceBasket(db, { order_type, postcode, items }) {
   const s = getSettings(db);
@@ -140,14 +151,14 @@ function priceBasket(db, { order_type, postcode, items }) {
     if (!item) { errors.push({ code: 'unknown_product', line: n + 1, message: `Product ${items[n].product_id} is not on the menu.` }); return; }
     const missing = item.modifier_groups.filter((g) => l.modifier_ids.filter((id) => g.modifiers.some((m) => m.id === id)).length < g.min_select);
     for (const g of missing) {
-      errors.push({ code: 'choice_required', line: n + 1, product: item.name, message: `Ask the customer: ${g.name}`, group_id: String(g.id),
+      errors.push({ code: 'choice_required', line: n + 1, product: item.name, message: `Ask the customer: ${counterQuestion(g)}`, question: counterQuestion(g), group_id: String(g.id),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     if (missing.length) return;
     // Optional choices with nothing picked (butter, sauce, extras): the agent must ask these, like staff at the counter
     for (const g of item.modifier_groups) {
       if (g.min_select > 0 || l.modifier_ids.some((id) => g.modifiers.some((m) => m.id === id))) continue;
-      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: g.name,
+      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: counterQuestion(g),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     try {
@@ -161,6 +172,16 @@ function priceBasket(db, { order_type, postcode, items }) {
       errors.push({ code: /sold out/.test(err.message) ? 'sold_out' : 'invalid_item', line: n + 1, product: item.name, message: err.message });
     }
   });
+  // Silly quantities (more than phone_max_item_quantity of one thing): the agent gives Scran's cheeky reply
+  const max = s.phone_max_item_quantity;
+  if (max) {
+    const qty = new Map();
+    lines.forEach((l) => { const item = menu.get(l.item_id); if (item) qty.set(item.name, (qty.get(item.name) || 0) + (l.quantity || 0)); });
+    for (const [name, n] of qty) if (n > max) {
+      errors.push({ code: 'too_many', product: name, quantity: n, max,
+        message: `${n} ${name} is more than the ${max} we take by phone. Say: "Nah then, are you taking the mick?" Then, if they really do want that many, say it's a big order and offer a callback (request_callback) or to put them through to staff.` });
+    }
+  }
   if (!errors.length) {
     const needs = new Map();
     for (const p of priced) needs.set(p.item.id, (needs.get(p.item.id) || 0) + p.qty);
@@ -196,7 +217,11 @@ function calculateOrder(db, a, ctx) {
     db.prepare(`INSERT INTO phone_baskets (ref, call_id, order_type, postcode, lines, total_pence, item_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(ref, ctx.callId, b.type, a.postcode || null, JSON.stringify(b.lines), b.subtotal + b.charge, b.itemCount, ctx.now.toISOString());
   }
+  // The one question to ask the caller now: required choices first, then the optional ones, in the menu's order
+  const firstChoice = b.errors.find((e) => e.code === 'choice_required') || b.toAsk[0];
   return {
+    ask_now: firstChoice ? firstChoice.question : null,
+    ask_now_note: firstChoice ? `${firstChoice.product}: ask exactly this now and nothing else. Don't say the item is done or read anything back until ask_now is null.` : null,
     valid, order_type: b.type, items: b.out,
     subtotal_pence: b.subtotal, discount_pence: 0, delivery_charge_pence: b.type === 'delivery' ? b.charge : 0,
     total_pence: b.subtotal + b.charge, total_spoken: pounds(b.subtotal + b.charge),
@@ -689,7 +714,7 @@ const OUTCOME_LABEL = {
   order_placed: 'Order placed', reservation_created: 'Table booked', reservation_amended: 'Booking changed', reservation_cancelled: 'Booking cancelled',
   enquiry_resolved: 'Question answered', order_status_provided: 'Told them how their order is doing', callback_requested: 'Callback requested',
   feedback_recorded: 'Feedback taken', customer_requested_end: 'Caller finished', no_order_placed: 'No order placed', unresolved: 'Not sorted',
-  not_answered: 'Not answered', withheld_to_staff: 'Withheld number: sent to the Scran phone', blocked: 'Blocked number', ended_by_staff: 'Ended from the till', time_limit: 'Hung up: over the time limit', other: 'Other',
+  not_answered: 'Not answered', withheld_to_staff: 'Withheld number: sent to the Scran phone', silent: 'Silent line: hung up', blocked: 'Blocked number', ended_by_staff: 'Ended from the till', time_limit: 'Hung up: over the time limit', other: 'Other',
 };
 export function callStatus(db, c, now = new Date()) {
   // No end recorded: live, unless it started hours ago (the server restarted mid-call)
@@ -705,7 +730,7 @@ export function callStatus(db, c, now = new Date()) {
   if (fns.has('transfer_to_staff')) return { label: 'Put through to staff', complete: true };
   if (fns.has('request_callback')) return { label: 'Callback requested', complete: true };
   if (c.outcome && c.outcome !== 'caller_hung_up' && OUTCOME_LABEL[c.outcome]) {
-    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'time_limit', 'other'].includes(c.outcome) };
+    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'time_limit', 'silent', 'other'].includes(c.outcome) };
   }
   if (fns.has('calculate_order')) return { label: 'Hung up before ordering', complete: false };
   if (fns.has('get_cafe_information') || fns.has('get_scran_slam_information') || fns.has('get_order_status')) return { label: 'Question answered', complete: true };
