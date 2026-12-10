@@ -522,3 +522,20 @@ test('the phone line sticks to Scran, even with custom prompts', () => {
   }
   assert.ok(cfg.delegation.responses.tools.every((t) => t.type === 'function'), 'no web search tool');
 });
+
+test('staff can end a live call from the till', async () => {
+  const { callStatus } = await import('../server/phone-agent.js');
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
+  await assert.rejects(bridge.endCall('nope'), /already ended/);
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_end', sip_headers: [] } });
+  await bridge.handleWebhook(raw, headers);
+  assert.deepEqual(await bridge.endCall('live_end'), { ok: true });
+  assert.match(posts.at(-1)[0], /\/live\/sessions\/live_end\/hangup$/);
+  FakeWs.last.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed' })));
+  const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('live_end');
+  assert.equal(c.outcome, 'ended_by_staff');
+  assert.equal(callStatus(db, c, NOW).label, 'Ended from the till');
+});

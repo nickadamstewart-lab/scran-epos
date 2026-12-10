@@ -710,7 +710,7 @@ const OUTCOME_LABEL = {
   order_placed: 'Order placed', reservation_created: 'Table booked', reservation_amended: 'Booking changed', reservation_cancelled: 'Booking cancelled',
   enquiry_resolved: 'Question answered', order_status_provided: 'Told them how their order is doing', callback_requested: 'Callback requested',
   feedback_recorded: 'Feedback taken', customer_requested_end: 'Caller finished', no_order_placed: 'No order placed', unresolved: 'Not sorted',
-  not_answered: 'Not answered', other: 'Other',
+  not_answered: 'Not answered', ended_by_staff: 'Ended from the till', other: 'Other',
 };
 export function callStatus(db, c, now = new Date()) {
   // No end recorded: live, unless it started hours ago (the server restarted mid-call)

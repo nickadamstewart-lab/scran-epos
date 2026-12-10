@@ -361,7 +361,26 @@ export function createPhoneBridge(db, {
     return { ok: true };
   }
 
-  return { handleWebhook, sendToStaff, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
+  /** Staff watching a live transcript end the call from the till. */
+  async function endCall(sessionId) {
+    const call = calls.get(sessionId);
+    if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
+    if (call.endedByStaff) return { ok: true, already: true };
+    call.endedByStaff = true; call.ending = true;
+    clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer); clearTimeout(call.capTimer);
+    db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'ended_by_staff') WHERE call_id = ?").run(sessionId);
+    try {
+      await post(`/live/sessions/${sessionId}/hangup`);
+      note(true, 'Staff ended the call from the till');
+    } catch (e) {
+      note(false, "The till couldn't hang up, so it closed the session instead", e.message);
+      call.ws?.readyState === 1 && call.ws.send(JSON.stringify({ type: 'session.close' }));
+    }
+    broadcast('phone.call', { ended_by_staff: true });
+    return { ok: true };
+  }
+
+  return { handleWebhook, sendToStaff, endCall, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
 }
 
 export function mountPhoneBridge(app, db, opts = {}) {
@@ -369,6 +388,10 @@ export function mountPhoneBridge(app, db, opts = {}) {
   // Signed by OpenAI (not the phone key); needs the raw body, which app.js keeps for this path
   app.post('/api/phone/openai/webhook', async (req, res, next) => {
     try { res.status(await bridge.handleWebhook(req.rawBody || Buffer.from(''), req.headers)).end(); } catch (e) { next(e); }
+  });
+  // Till Phone screen (staff side, behind the till's sign-in): end a live call
+  app.post('/api/phone-admin/calls/:id/end', async (req, res) => {
+    try { res.json(await bridge.endCall(req.params.id)); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
   });
   // Till Phone screen (staff side, behind the till's sign-in): put a live call through to the Scran phone
   app.post('/api/phone-admin/calls/:id/send-to-staff', async (req, res) => {

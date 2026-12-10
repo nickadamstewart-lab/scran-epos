@@ -390,7 +390,7 @@ function callCard(c) {
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
       <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
     </button>
-    ${st.live ? `<button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button>` : ''}
+    ${st.live ? `<div class="call-acts"><button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button><button type="button" class="call-end" data-end-call="${esc(c.call_id)}">✕ End call</button></div>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
     <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
@@ -541,6 +541,13 @@ $('#phoneBody').addEventListener('click', async (e) => {
     const id = b.dataset.callToggle; const box = b.closest('.call-card').querySelector('.call-transcript');
     box.hidden = !box.hidden;
     if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
+    return;
+  }
+  if (b?.dataset.endCall) { // staff hang up a live call
+    if (!confirm('End this call now? The caller will be cut off.')) return;
+    showPhoneError(''); b.disabled = true; b.textContent = 'Ending…';
+    try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.endCall)}/end`, { method: 'POST' }); b.textContent = '✓ Call ended'; }
+    catch (err) { b.disabled = false; b.textContent = '✕ End call'; showPhoneError(err.message); }
     return;
   }
   if (b?.dataset.sendStaff) { // staff take over a live call: the AI puts it straight through to the Scran phone
