@@ -183,7 +183,7 @@ function priceBasket(db, { order_type, postcode, items }) {
     lines.forEach((l) => { const item = menu.get(l.item_id); if (item) qty.set(item.name, (qty.get(item.name) || 0) + (l.quantity || 0)); });
     for (const [name, n] of qty) if (n > max) {
       errors.push({ code: 'too_many', product: name, quantity: n, max,
-        message: `${n} ${name} is more than the ${max} we take by phone. Say: "Nah then, are you taking the mick?" Then, if they really do want that many, say it's a big order and offer a callback (request_callback) or to put them through to staff.` });
+        message: `${n} ${name} is more than the ${max} we take by phone. Say exactly: "Nah then, are you taking the mick? Have you got a serious order or are you just messing with me?" If they say it's serious, say it's a big order and offer a callback (request_callback) or to put them through to staff.` });
     }
   }
   if (!errors.length) {
