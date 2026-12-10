@@ -486,3 +486,13 @@ test('staff can send a live call to the Scran phone from the till', async () => 
   const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('live_9');
   assert.equal(callStatus(db, c, NOW).label, 'Sent to the Scran phone');
 });
+
+test('the phone line sticks to Scran, even with custom prompts', () => {
+  const cfg = sessionConfig({ ...getSettings(fresh()), phone_voice_prompt: 'Custom voice', phone_backend_prompt: 'Custom backend' }, {});
+  for (const text of [cfg.instructions, cfg.delegation.responses.instructions]) {
+    assert.match(text, /^Custom/);
+    assert.match(text, /no internet or web search/);
+    assert.match(text, /Can I get you an order in\?/);
+  }
+  assert.ok(cfg.delegation.responses.tools.every((t) => t.type === 'function'), 'no web search tool');
+});
