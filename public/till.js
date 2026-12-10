@@ -495,6 +495,7 @@ function renderPhoneDesk() {
         <label>Longest call (minutes)<input name="phone_cap_call_minutes" type="number" min="0" value="${p.phone_cap_call_minutes}"></label>
         <label>Spend cap (£)<input name="phone_cap_spend" type="number" min="0" step="0.01" value="${(p.phone_cap_spend_pence / 100).toFixed(2)}"></label>
         <label>Cost per minute, estimate (p)<input name="phone_cost_per_minute_pence" type="number" min="0" value="${p.phone_cost_per_minute_pence}"></label>
+        <label class="span">Our own numbers, never capped <small class="muted">Comma separated, for testing. Still one call at a time from each.</small><input name="phone_cap_exempt_numbers" value="${esc(p.phone_cap_exempt_numbers || '')}" placeholder="07700 900123, 01709 123456"></label>
         <label>Orders over (£) get a check call<input name="phone_order_check" type="number" min="0" step="0.01" value="${((p.phone_order_check_pence ?? 6000) / 100).toFixed(2)}"></label>
         <label class="phone-switch span"><input type="checkbox" data-set="phone_withheld_to_staff" ${p.phone_withheld_to_staff ? 'checked' : ''}><span><b>Withheld numbers go to the Scran phone</b><small>Instead of the AI. Needs the staff number above.</small></span></label>
         ${(phoneDesk.data?.blocked || []).length ? `<div class="span"><b>Blocked numbers</b>${phoneDesk.data.blocked.map((x) => `<div class="phone-row"><div>${esc(ukPhone(x.number))}<small>since ${niceTime(x.at)}</small></div><button type="button" class="ghost" data-unblock-number="${esc(x.number)}">Unblock</button></div>`).join('')}</div>` : ''}
@@ -638,6 +639,7 @@ $('#phoneBody').addEventListener('submit', async (e) => {
         ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
         phone_cap_spend_pence: pence(f.get('phone_cap_spend')), phone_order_check_pence: pence(f.get('phone_order_check')),
         delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
+        phone_cap_exempt_numbers: String(f.get('phone_cap_exempt_numbers') || ''),
         phone_words_use: String(f.get('phone_words_use') || ''), phone_words_avoid: String(f.get('phone_words_avoid') || ''),
       });
       if (ok) toast('Phone settings saved');
