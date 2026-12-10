@@ -552,3 +552,20 @@ test('End call still hangs up a call the till lost track of (restart mid-call)',
   assert.ok(c.ended_at); assert.equal(c.outcome, 'ended_by_staff');
   await assert.rejects(bridge.endCall('live_old'), /already ended/);
 });
+
+test('the watchdog hangs up calls over the time limit, even ones from before a restart', async () => {
+  const { callStatus } = await import('../server/phone-agent.js');
+  const db = fresh(); updateSettings(db, { phone_cap_call_minutes: 10 });
+  const at = (minsAgo) => new Date(NOW.getTime() - minsAgo * 60000).toISOString();
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('long', '+447463160283', at(16));
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('short', '+447700900001', at(3));
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('staff', '+447700900002', at(30));
+  db.prepare("INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES ('staff', 'staff_takeover', '', 'initiated', ?)").run(at(20));
+  const posts = [];
+  const fetchImpl = async (url) => { posts.push(url); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, watchdogMs: 0, log: { error() {}, log() {} } });
+  await bridge.enforceCallLimit();
+  assert.deepEqual(posts.map((u) => u.split('/sessions/')[1]), ['long/hangup'], 'only the call over the limit, never one put through to staff');
+  const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('long');
+  assert.ok(c.ended_at); assert.equal(callStatus(db, c, NOW).label, 'Hung up: over the time limit');
+});
