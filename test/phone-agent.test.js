@@ -639,3 +639,31 @@ test('a phone order over £60 still goes through, and staff get a callback to ch
   assert.match(cb.summary, /Check order #2 \(£15\.80\) is genuine/);
   assert.ok(events.some(([t]) => t === 'phone.callback'));
 });
+
+test('a silent line is hung up after 30 seconds, or 2 minutes if the caller asked us to hang on', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  let t = NOW.getTime();
+  const posts = [];
+  const fetchImpl = async (url) => { posts.push(url.split('/sessions/')[1]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => new Date(t), silenceCheckMs: 2, watchdogMs: 0, log: { error() {}, log() {} } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'quiet', sip_headers: [{ name: 'From', value: 'sip:+447700900111@x' }] } }, 'wh_quiet');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const say = (type, delta) => ws.emit('message', Buffer.from(JSON.stringify({ type, delta })));
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  say('session.output_transcript.delta', 'Hello, Scran?');
+  say('session.input_transcript.delta', 'Can you bear with me a sec?');
+  t += 60000; await tick();
+  assert.ok(!posts.includes('quiet/hangup'), 'asked to hang on: a minute of silence is fine');
+  say('session.output_transcript.delta', 'No problem.');
+  say('session.input_transcript.delta', 'Right, I want a bacon sandwich please');
+  t += 31000; await tick();
+  assert.ok(posts.includes('quiet/hangup'), 'back to 30 seconds once they were talking again');
+  assert.equal(db.prepare('SELECT outcome FROM phone_calls WHERE call_id = ?').get('quiet').outcome, 'silent');
+});
+
+test('the prompt tells the line how to handle swearing, the Scran way', () => {
+  const cfg = sessionConfig(getSettings(fresh()), {});
+  assert.match(cfg.instructions, /chill your beans/);
+  assert.match(cfg.delegation.responses.instructions, /chill your beans/);
+});
