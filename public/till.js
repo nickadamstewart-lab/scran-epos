@@ -498,6 +498,9 @@ function renderPhoneDesk() {
         <label>Orders over (£) get a check call<input name="phone_order_check" type="number" min="0" step="0.01" value="${((p.phone_order_check_pence ?? 6000) / 100).toFixed(2)}"></label>
         <label class="phone-switch span"><input type="checkbox" data-set="phone_withheld_to_staff" ${p.phone_withheld_to_staff ? 'checked' : ''}><span><b>Withheld numbers go to the Scran phone</b><small>Instead of the AI. Needs the staff number above.</small></span></label>
         ${(phoneDesk.data?.blocked || []).length ? `<div class="span"><b>Blocked numbers</b>${phoneDesk.data.blocked.map((x) => `<div class="phone-row"><div>${esc(ukPhone(x.number))}<small>since ${niceTime(x.at)}</small></div><button type="button" class="ghost" data-unblock-number="${esc(x.number)}">Unblock</button></div>`).join('')}</div>` : ''}
+        <h3 class="phone-h span">Yorkshire voice <small class="muted">One per line. Used from the next call.</small></h3>
+        <label>Words and phrases to use<textarea name="phone_words_use" rows="8" maxlength="4000">${esc(p.phone_words_use || '')}</textarea></label>
+        <label>Words to avoid<textarea name="phone_words_avoid" rows="8" maxlength="4000">${esc(p.phone_words_avoid || '')}</textarea></label>
         <h3 class="phone-h span">Opening hours <small class="muted">Like 08:00-15:00. Empty = closed.</small></h3>
         ${DAYS.map(([k, l]) => `<label>${l}<input name="h_${k}" value="${esc(hrs[k] || '')}" placeholder="closed"></label>`).join('')}
         <label class="span">Special days <small class="muted">One per line: 2026-12-25 closed, or 2026-12-24 09:00-12:00</small>
@@ -635,6 +638,7 @@ $('#phoneBody').addEventListener('submit', async (e) => {
         ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
         phone_cap_spend_pence: pence(f.get('phone_cap_spend')), phone_order_check_pence: pence(f.get('phone_order_check')),
         delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
+        phone_words_use: String(f.get('phone_words_use') || ''), phone_words_avoid: String(f.get('phone_words_avoid') || ''),
       });
       if (ok) toast('Phone settings saved');
     }

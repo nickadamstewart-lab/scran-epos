@@ -1460,6 +1460,17 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   phone_order_check_pence: 6000,
   // Calls from withheld numbers go straight to the staff phone instead of the AI
   phone_withheld_to_staff: true,
+  // The Yorkshire voice (server/phone-bridge.js dialectGuide): words to use and words to avoid, one per line
+  phone_words_use: [
+    'No problem', 'Na then', 'Aye', 'Ta, or ta very much', 'Cheers', 'Reyt, as in "reyt good"', 'Summat, owt and nowt, as in "owt else for you?"',
+    'While, meaning until, as in "we\'re open nine while three"', 'Breadcake', 'A brew, meaning a cup of tea', 'Grand or champion, meaning good',
+  ].join('\n'),
+  phone_words_avoid: [
+    'Sure (say "No problem" instead)', 't\' for "the" (always say "the" in full)', 'Love or duck (don\'t call callers pet names)',
+    'Awesome', 'Absolutely!', 'Perfect!', 'Amazing or fantastic', 'Have a great day or have a nice day', 'You\'re welcome', 'No worries',
+    'Certainly', 'I\'d be delighted or it\'s my pleasure', 'Got it', 'Great question', 'You guys', 'Gotten',
+    'Takeout (say takeaway)', 'Bread roll or bun (say breadcake)', 'Check (say bill)',
+  ].join('\n'),
   phone_cap_spend_pence: 1500, phone_cost_per_minute_pence: 5,
   ai_capabilities: { bookings: true, transfers: true, callbacks: true, feedback: true, cafe_info: true, slam_info: true, payment_links: false },
   // special_hours: { '2026-12-25': '', '2026-12-24': '09:00-12:00' } overrides opening_hours on a date ('' = closed)

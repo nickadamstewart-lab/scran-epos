@@ -667,3 +667,21 @@ test('the prompt tells the line how to handle swearing, the Scran way', () => {
   assert.match(cfg.instructions, /chill your beans/);
   assert.match(cfg.delegation.responses.instructions, /chill your beans/);
 });
+
+test('the Yorkshire voice goes into both prompts from the editable word lists, even with custom prompts', () => {
+  const db = openDb(':memory:');
+  const s = getSettings(db);
+  assert.match(s.phone_words_avoid, /^Sure \(say "No problem" instead\)$/m);
+  assert.match(s.phone_words_avoid, /t' for "the"/);
+  assert.match(s.phone_words_avoid, /Love or duck/);
+  const cfg = sessionConfig({ ...s, phone_voice_prompt: 'Custom voice', phone_backend_prompt: 'Custom backend' }, {});
+  for (const text of [cfg.instructions, cfg.delegation.responses.instructions]) {
+    assert.match(text, /YORKSHIRE VOICE/);
+    assert.match(text, /- No problem/);
+    assert.match(text, /Never say these:\n- Sure/);
+  }
+  updateSettings(db, { phone_words_use: '- Breadcake\n\n  Owt else? ', phone_words_avoid: '' });
+  const guide = sessionConfig(getSettings(db), {}).instructions;
+  assert.match(guide, /Words and phrases to use:\n- Breadcake\n- Owt else\?/);
+  assert.doesNotMatch(guide, /Never say these/);
+});
