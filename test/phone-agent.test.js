@@ -540,3 +540,65 @@ test('staff can end a live call from the till', async () => {
   assert.equal(c.outcome, 'ended_by_staff');
   assert.equal(callStatus(db, c, NOW).label, 'Ended from the till');
 });
+
+test('End call still hangs up a call the till lost track of (restart mid-call)', async () => {
+  const db = fresh();
+  const posts = [];
+  const fetchImpl = async (url) => { posts.push(url); return { ok: true, text: async () => '' }; };
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('live_old', '+447700900001', NOW.toISOString());
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
+  assert.deepEqual(await bridge.endCall('live_old'), { ok: true });
+  assert.match(posts.at(-1), /\/live\/sessions\/live_old\/hangup$/);
+  const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('live_old');
+  assert.ok(c.ended_at); assert.equal(c.outcome, 'ended_by_staff');
+  await assert.rejects(bridge.endCall('live_old'), /already ended/);
+});
+
+test('the watchdog hangs up calls over the time limit, even ones from before a restart', async () => {
+  const { callStatus } = await import('../server/phone-agent.js');
+  const db = fresh(); updateSettings(db, { phone_cap_call_minutes: 10 });
+  const at = (minsAgo) => new Date(NOW.getTime() - minsAgo * 60000).toISOString();
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('long', '+447463160283', at(16));
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('short', '+447700900001', at(3));
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('staff', '+447700900002', at(30));
+  db.prepare("INSERT INTO phone_transfers (call_id, reason, summary, status, at) VALUES ('staff', 'staff_takeover', '', 'initiated', ?)").run(at(20));
+  const posts = [];
+  const fetchImpl = async (url) => { posts.push(url); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, watchdogMs: 0, log: { error() {}, log() {} } });
+  await bridge.enforceCallLimit();
+  assert.deepEqual(posts.map((u) => u.split('/sessions/')[1]), ['long/hangup'], 'only the call over the limit, never one put through to staff');
+  const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('long');
+  assert.ok(c.ended_at); assert.equal(callStatus(db, c, NOW).label, 'Hung up: over the time limit');
+});
+
+test('a call that already ended while the till was restarting is cleared, not counted forever', async () => {
+  const db = fresh(); updateSettings(db, { phone_cap_call_minutes: 10 });
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('ghost', '+447463160283', new Date(NOW.getTime() - 20 * 60000).toISOString());
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at) VALUES (?, ?, ?)').run('ghost2', '+447700900001', new Date(NOW.getTime() - 2 * 60000).toISOString());
+  const fetchImpl = async () => ({ ok: false, status: 400, text: async () => 'session is not active' });
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, watchdogMs: 0, log: { error() {}, log() {} } });
+  await bridge.enforceCallLimit();
+  assert.ok(db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get('ghost').ended_at, 'watchdog clears it');
+  assert.deepEqual(await bridge.endCall('ghost2'), { ok: true }, 'End call clears it too');
+  assert.ok(db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get('ghost2').ended_at);
+});
+
+test('each call gets a cost from OpenAI usage, and the 24-hour spend uses it', async () => {
+  const { callCostPence, phoneUsage, openaiSpend } = await import('../server/phone-limits.js');
+  // 3 minutes active, 1 standby, a few thousand tokens: about 13p
+  const p = callCostPence({ usage: { active_seconds: 180, standby_seconds: 60 }, tokens: { input: 40000, cached: 20000, output: 2000 } });
+  assert.ok(p > 10 && p < 16, `got ${p}`);
+  assert.equal(callCostPence({ usage: { seconds: 60 } }), callCostPence({ seconds: 60 }), 'plain seconds count as active');
+  assert.equal(callCostPence({}), null);
+
+  const db = fresh(); updateSettings(db, { phone_cost_per_minute_pence: 5 });
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at, ended_at, cost_pence) VALUES (?, ?, ?, ?, ?)').run('a', '1', new Date(NOW - 600000).toISOString(), new Date(NOW - 300000).toISOString(), 20);
+  db.prepare('INSERT INTO phone_calls (call_id, caller, started_at, ended_at) VALUES (?, ?, ?, ?)').run('b', '2', new Date(NOW - 240000).toISOString(), new Date(NOW - 120000).toISOString());
+  assert.equal(phoneUsage(db, NOW).spend_pence, 30, '20p known + 2 min × 5p estimated');
+
+  assert.deepEqual(await openaiSpend({ env: {} }), { available: false });
+  let asked;
+  const fetchImpl = async (url, opts) => { asked = [url, opts.headers.Authorization]; return { ok: true, json: async () => ({ data: [{ results: [{ amount: { value: 1.234 } }] }, { results: [{ amount: { value: 2 } }] }], has_more: false }) }; };
+  const s = await openaiSpend({ env: { OPENAI_ADMIN_KEY: 'sk-admin', OPENAI_PROJECT_ID: 'proj_1' }, fetchImpl, now: NOW });
+  assert.equal(s.month_usd, 3.23); assert.match(asked[0], /organization\/costs\?.*project_ids=proj_1/); assert.equal(asked[1], 'Bearer sk-admin');
+});

@@ -9,15 +9,18 @@ const DAY_MS = 86400000;
 export function phoneUsage(db, now = new Date()) {
   const s = getSettings(db);
   const since = new Date(now.getTime() - DAY_MS).toISOString();
-  const rows = db.prepare('SELECT caller, started_at, ended_at FROM phone_calls WHERE started_at >= ?').all(since);
-  const ms = rows.reduce((t, r) => {
-    const end = r.ended_at ? new Date(r.ended_at) : now;
-    return t + Math.max(0, Math.min(end - new Date(r.started_at), 2 * 3600000));
-  }, 0);
+  const rows = db.prepare('SELECT caller, started_at, ended_at, cost_pence FROM phone_calls WHERE started_at >= ?').all(since);
+  let ms = 0; let pence = 0;
+  for (const r of rows) {
+    const len = Math.max(0, Math.min((r.ended_at ? new Date(r.ended_at) : now) - new Date(r.started_at), 2 * 3600000));
+    ms += len;
+    // What OpenAI says the call used when we have it, otherwise its length at the estimated rate
+    pence += r.cost_pence != null ? r.cost_pence : (len / 60000) * s.phone_cost_per_minute_pence;
+  }
   const minutes = Math.ceil(ms / 60000);
   return {
     calls: rows.length, minutes,
-    spend_pence: minutes * s.phone_cost_per_minute_pence,
+    spend_pence: Math.round(pence),
     spend_cap_pence: s.phone_cap_spend_pence,
     calls_cap: s.phone_cap_calls_per_day,
   };
@@ -45,4 +48,60 @@ export function callAllowed(db, caller, liveCallers = [], now = new Date()) {
     if (n >= s.phone_cap_calls_per_caller) return { ok: false, reason: `${caller || 'withheld numbers'} rang ${n} times in the last 24 hours (limit ${s.phone_cap_calls_per_caller})` };
   }
   return { ok: true };
+}
+
+// ---------- What each call cost ----------
+// OpenAI's published rates (developers.openai.com/api/docs/pricing, Dec 2026), in US dollars:
+// GPT-Live voice $0.05 a minute active, $0.02 a minute on standby; the gpt-6-luna backend $0.05 / $0.005 cached /
+// $0.25 per million input / cached input / output tokens. Twilio's SIP trunk adds about half a penny a minute.
+// Override with OPENAI_RATES_JSON='{"active_min":0.05,...}' if prices change.
+export const RATES = {
+  active_min: 0.05, standby_min: 0.02, in_m: 0.05, cached_m: 0.005, out_m: 0.25, twilio_min_gbp: 0.005, usd_gbp: 0.79,
+  ...(() => { try { return JSON.parse(process.env.OPENAI_RATES_JSON || '{}'); } catch { return {}; } })(),
+};
+
+/** Seconds of the voice session from session.closed's usage, whatever its exact field names. */
+export function voiceSeconds(usage) {
+  const u = usage || {};
+  const n = (...vals) => vals.map(Number).find((v) => Number.isFinite(v) && v >= 0);
+  const active = n(u.active_seconds, u.active?.seconds, u.duration?.active_seconds);
+  const standby = n(u.standby_seconds, u.standby?.seconds, u.duration?.standby_seconds) ?? 0;
+  const total = n(u.seconds, u.total_seconds, u.duration_seconds, u.duration?.seconds);
+  if (active != null) return { active, standby };
+  if (total != null) return { active: Math.max(0, total - standby), standby };
+  return null;
+}
+
+/** A call's cost in pence: voice minutes + backend tokens + Twilio. Falls back to the call's length when OpenAI sent no usage. */
+export function callCostPence({ usage, tokens, seconds }) {
+  const v = voiceSeconds(usage) || (seconds != null ? { active: seconds, standby: 0 } : null);
+  if (!v) return null;
+  const t = tokens || {};
+  const usd = (v.active / 60) * RATES.active_min + (v.standby / 60) * RATES.standby_min
+    + (((t.input || 0) - (t.cached || 0)) * RATES.in_m + (t.cached || 0) * RATES.cached_m + (t.output || 0) * RATES.out_m) / 1e6;
+  const gbp = usd * RATES.usd_gbp + ((v.active + v.standby) / 60) * RATES.twilio_min_gbp;
+  return Math.round(gbp * 1000) / 10; // pence, to a tenth
+}
+
+// ---------- OpenAI's real spend (needs an admin key) ----------
+let spendCache = null;
+/** This month's actual OpenAI spend in US dollars, from OpenAI's Costs API. null without OPENAI_ADMIN_KEY. */
+export async function openaiSpend({ env = process.env, fetchImpl = globalThis.fetch, now = new Date() } = {}) {
+  if (!env.OPENAI_ADMIN_KEY) return { available: false };
+  if (spendCache && now - spendCache.at < 5 * 60000) return spendCache.value;
+  const start = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) / 1000);
+  const qs = new URLSearchParams({ start_time: String(start), limit: '31' });
+  if (env.OPENAI_PROJECT_ID) qs.append('project_ids', env.OPENAI_PROJECT_ID);
+  let total = 0; let page = null; let guard = 0;
+  do {
+    if (page) qs.set('page', page);
+    const res = await fetchImpl(`https://api.openai.com/v1/organization/costs?${qs}`, { headers: { Authorization: `Bearer ${env.OPENAI_ADMIN_KEY}` } });
+    if (!res.ok) return { available: false, error: `OpenAI said ${res.status}` };
+    const body = await res.json();
+    for (const b of body.data || []) for (const r of b.results || []) total += Number(r.amount?.value) || 0;
+    page = body.has_more ? body.next_page : null;
+  } while (page && ++guard < 5);
+  const value = { available: true, month_usd: Math.round(total * 100) / 100, since: new Date(start * 1000).toISOString().slice(0, 10), project: env.OPENAI_PROJECT_ID || null };
+  spendCache = { at: now, value };
+  return value;
 }

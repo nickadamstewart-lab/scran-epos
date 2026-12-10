@@ -16,7 +16,7 @@ import WebSocketLib from 'ws';
 import { getSettings } from './db.js';
 import { runPhoneFunction, startCall } from './phone-agent.js';
 import { storeStatus } from './phone.js';
-import { callAllowed } from './phone-limits.js';
+import { callAllowed, callCostPence } from './phone-limits.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
@@ -139,7 +139,7 @@ export const TRANSCRIPT_KEEP_MS = 2 * 3600000;
 
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
-  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, log = console,
+  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, watchdogMs = 20000, log = console,
 } = {}) {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
@@ -169,7 +169,7 @@ export function createPhoneBridge(db, {
 
   function attach(sessionId, caller) {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
-    const call = { caller: caller ?? null, ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
+    const call = { caller: caller ?? null, tokens: { input: 0, cached: 0, output: 0 }, counted: new Set(), ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
     calls.set(sessionId, call);
     // Longest a call may run (spending cap): hang up when it's reached
     const capMin = getSettings(db).phone_cap_call_minutes;
@@ -234,11 +234,24 @@ export function createPhoneBridge(db, {
         note(true, call.ending ? 'The call ended after the goodbye' : 'The call ended', why ? (typeof why === 'string' ? why : JSON.stringify(why)) : 'OpenAI closed the session (caller hung up, or the line dropped)');
         call.summarise(); clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
+        try {
+          const row = db.prepare('SELECT started_at, ended_at FROM phone_calls WHERE call_id = ?').get(sessionId);
+          const usage = msg.usage || msg.session?.usage || null;
+          const cost = callCostPence({ usage, tokens: call.tokens, seconds: (new Date(row.ended_at) - new Date(row.started_at)) / 1000 });
+          db.prepare('UPDATE phone_calls SET usage = ?, cost_pence = ? WHERE call_id = ?').run(JSON.stringify({ voice: usage, backend_tokens: call.tokens }).slice(0, 4000), cost, sessionId);
+        } catch (e) { log.error('Phone call cost', e.message); }
         broadcast('phone.call', { ended: true, call_id: sessionId });
         ws.close(); clearTimeout(call.capTimer); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
+      // Backend tokens for the call's cost: each response once, by its id
+      if (ev.type === 'response.completed' && ev.response?.usage && !call.counted.has(ev.response.id)) {
+        call.counted.add(ev.response.id);
+        const u = ev.response.usage;
+        call.tokens.input += u.input_tokens || 0; call.tokens.output += u.output_tokens || 0;
+        call.tokens.cached += u.input_tokens_details?.cached_tokens || 0;
+      }
       // The backend model failing is otherwise silent: the voice says its first line, then nothing more happens
       if (/^response\.(completed|done|incomplete|failed)$/.test(ev.type) && ev.response && ['failed', 'incomplete', 'cancelled'].includes(ev.response.status)) {
         note(false, 'The backend model could not answer', JSON.stringify(ev.response.status_details || ev.response.error || ev.response.status).slice(0, 300));
@@ -340,7 +353,8 @@ export function createPhoneBridge(db, {
    * The AI stops: no goodbye hang-up, and the transfer is logged like any other.
    */
   async function sendToStaff(sessionId) {
-    const call = calls.get(sessionId);
+    // A call the till lost track of (restart mid-call) can still be put through by OpenAI
+    const call = calls.get(sessionId) || (db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get(sessionId)?.ended_at === null ? {} : null);
     if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
     const s = getSettings(db);
     if (!s.staff_phone_number) throw Object.assign(new Error('Set the Scran phone number in Phone settings first.'), { status: 400 });
@@ -364,23 +378,68 @@ export function createPhoneBridge(db, {
   /** Staff watching a live transcript end the call from the till. */
   async function endCall(sessionId) {
     const call = calls.get(sessionId);
-    if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
-    if (call.endedByStaff) return { ok: true, already: true };
-    call.endedByStaff = true; call.ending = true;
-    clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer); clearTimeout(call.capTimer);
+    // After a restart (a deploy mid-call) the till no longer holds the call's connection, but OpenAI can still hang it up
+    const row = db.prepare('SELECT ended_at FROM phone_calls WHERE call_id = ?').get(sessionId);
+    if (!call && (!row || row.ended_at)) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
+    if (call?.endedByStaff) return { ok: true, already: true };
+    if (call) {
+      call.endedByStaff = true; call.ending = true;
+      clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer); clearTimeout(call.capTimer);
+    }
     db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'ended_by_staff') WHERE call_id = ?").run(sessionId);
+    // (hang up via OpenAI; for a call the till lost track of, a failure means it had already ended)
     try {
       await post(`/live/sessions/${sessionId}/hangup`);
       note(true, 'Staff ended the call from the till');
     } catch (e) {
-      note(false, "The till couldn't hang up, so it closed the session instead", e.message);
-      call.ws?.readyState === 1 && call.ws.send(JSON.stringify({ type: 'session.close' }));
+      note(false, call ? "The till couldn't hang up, so it closed the session instead" : "The till couldn't hang up the call", e.message);
+    }
+    // Close our side of the session too, so the call can't carry on even if the hang-up was slow
+    if (call?.ws?.readyState === 1) call.ws.send(JSON.stringify({ event_id: `till_${sessionId}_end`, type: 'session.close' }));
+    if (!call) {
+      // OpenAI wouldn't hang it up and the till has no connection to it: it has almost always already ended, so clear it
+      db.prepare('UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?) WHERE call_id = ?').run(now().toISOString(), sessionId);
     }
     broadcast('phone.call', { ended_by_staff: true });
     return { ok: true };
   }
 
-  return { handleWebhook, sendToStaff, endCall, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
+  /**
+   * Watchdog for the longest-call cap. It works from the database, not this process's memory, so it also ends calls
+   * that were already on the line when the till restarted (a deploy mid-call), which nothing else would stop.
+   */
+  const failedHangups = new Set();
+  async function enforceCallLimit() {
+    const s = getSettings(db);
+    if (!s.phone_cap_call_minutes || !env.OPENAI_API_KEY) return;
+    const t = now().getTime();
+    const over = db.prepare(`SELECT call_id, caller, started_at FROM phone_calls WHERE ended_at IS NULL AND started_at >= ? AND started_at < ?
+      AND call_id NOT IN (SELECT call_id FROM phone_transfers WHERE reason = 'staff_takeover')`)
+      .all(new Date(t - 2 * 3600000).toISOString(), new Date(t - s.phone_cap_call_minutes * 60000).toISOString());
+    for (const c of over) {
+      const call = calls.get(c.call_id);
+      if (call?.handedOver || call?.capHangup) continue;
+      if (call) { call.capHangup = true; call.ending = true; }
+      try {
+        await post(`/live/sessions/${c.call_id}/hangup`);
+        note(false, `The till hung up a call from ${c.caller || 'a withheld number'} that went over the ${s.phone_cap_call_minutes} minute limit`);
+      } catch (e) {
+        if (call) call.capHangup = false;
+        if (!failedHangups.has(c.call_id)) { failedHangups.add(c.call_id); note(false, `The till couldn't hang up a call over the time limit (${c.caller || 'withheld'})`, e.message); }
+        if (call?.ws?.readyState === 1) { call.ws.send(JSON.stringify({ type: 'session.close' })); }
+        // The till has no connection to this call (it began before a restart) and OpenAI won't hang it up, almost always
+        // because it already ended. Stop showing it as live, so it doesn't keep counting against the spending cap.
+        if (!call || / said 404/.test(e.message)) db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(now().toISOString(), c.call_id);
+        continue;
+      }
+      if (!call) db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(now().toISOString(), c.call_id);
+      else db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(c.call_id);
+      broadcast('phone.call', { ended: true, call_id: c.call_id });
+    }
+  }
+  if (watchdogMs) { const w = setInterval(() => enforceCallLimit().catch((e) => log.error('Phone watchdog', e.message)), watchdogMs); w.unref?.(); }
+
+  return { handleWebhook, sendToStaff, endCall, enforceCallLimit, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
 }
 
 export function mountPhoneBridge(app, db, opts = {}) {
