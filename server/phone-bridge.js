@@ -16,6 +16,7 @@ import WebSocketLib from 'ws';
 import { getSettings } from './db.js';
 import { runPhoneFunction, startCall } from './phone-agent.js';
 import { storeStatus } from './phone.js';
+import { callAllowed } from './phone-limits.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
@@ -143,6 +144,7 @@ export function createPhoneBridge(db, {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
   const calls = new Map(); // session id → { ws, pending }
+  const answering = new Map(); // session id → caller, while OpenAI is picking up
   // What happened to each call attempt, for the till's Phone screen (no keys, no caller audio; just the step and why)
   db.exec(`CREATE TABLE IF NOT EXISTS phone_line_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, ok INTEGER NOT NULL, step TEXT NOT NULL, detail TEXT)`);
   const note = (ok, step, detail = null) => {
@@ -167,8 +169,19 @@ export function createPhoneBridge(db, {
 
   function attach(sessionId, caller) {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
-    const call = { ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
+    const call = { caller: caller ?? null, ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
     calls.set(sessionId, call);
+    // Longest a call may run (spending cap): hang up when it's reached
+    const capMin = getSettings(db).phone_cap_call_minutes;
+    if (capMin > 0) {
+      call.capTimer = setTimeout(() => {
+        if (call.handedOver || calls.get(sessionId) !== call) return;
+        call.ending = true;
+        post(`/live/sessions/${sessionId}/hangup`).then(() => note(false, `The till hung up a call that reached the ${capMin} minute limit`))
+          .catch((e) => { note(false, "The till couldn't hang up a call over the time limit, so it closed the session", e.message); send({ type: 'session.close' }); });
+      }, capMin * 60000);
+      call.capTimer.unref?.();
+    }
     const send = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ event_id: `till_${sessionId}_${++call.n}`, ...msg }));
     const ctx = {
       callId: sessionId, callerPhone: caller, broadcast,
@@ -222,7 +235,7 @@ export function createPhoneBridge(db, {
         call.summarise(); clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
         broadcast('phone.call', { ended: true, call_id: sessionId });
-        ws.close(); calls.delete(sessionId); return;
+        ws.close(); clearTimeout(call.capTimer); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
@@ -270,7 +283,7 @@ export function createPhoneBridge(db, {
     ws.on('open', () => note(true, 'Connected to the call; the till is answering its questions'));
     ws.on('close', (code, reason) => {
       if (calls.get(sessionId) !== call) return; // closed normally after session.closed
-      calls.delete(sessionId);
+      clearTimeout(call.capTimer); calls.delete(sessionId);
       call.summarise();
       note(false, 'The till lost its connection to the call', `code ${code}${reason?.length ? `: ${reason.toString().slice(0, 200)}` : ''}`);
     });
@@ -301,8 +314,15 @@ export function createPhoneBridge(db, {
       return 200;
     }
     const caller = callerFrom(event.data.sip_headers);
+    const allowed = callAllowed(db, caller, [...calls.values()].map((c) => c.caller ?? null).concat([...answering.values()]), now());
+    if (!allowed.ok) {
+      note(false, `A call from ${caller || 'a withheld number'} was turned away by a spending cap`, allowed.reason);
+      await post(`/live/sessions/${sessionId}/reject`, { status_code: 486 }).catch((e) => log.error('Phone reject failed', e.message));
+      return 200;
+    }
     startCall(db, sessionId, caller, now());
     note(true, `Call from ${caller || 'a withheld number'} reached the till`);
+    answering.set(sessionId, caller ?? null); // counts as on the line while OpenAI picks up
     try {
       await post(`/live/sessions/${sessionId}/accept`, { session: sessionConfig(s, env, storeStatus(db, now())) });
       note(true, 'OpenAI answered the call');
@@ -311,7 +331,7 @@ export function createPhoneBridge(db, {
     } catch (e) {
       note(false, 'OpenAI would not answer the call', e.message);
       db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = 'not_answered' WHERE call_id = ?").run(now().toISOString(), sessionId);
-    }
+    } finally { answering.delete(sessionId); }
     return 200;
   }
 
@@ -341,7 +361,26 @@ export function createPhoneBridge(db, {
     return { ok: true };
   }
 
-  return { handleWebhook, sendToStaff, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
+  /** Staff watching a live transcript end the call from the till. */
+  async function endCall(sessionId) {
+    const call = calls.get(sessionId);
+    if (!call) throw Object.assign(new Error('That call has already ended.'), { status: 404 });
+    if (call.endedByStaff) return { ok: true, already: true };
+    call.endedByStaff = true; call.ending = true;
+    clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer); clearTimeout(call.capTimer);
+    db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'ended_by_staff') WHERE call_id = ?").run(sessionId);
+    try {
+      await post(`/live/sessions/${sessionId}/hangup`);
+      note(true, 'Staff ended the call from the till');
+    } catch (e) {
+      note(false, "The till couldn't hang up, so it closed the session instead", e.message);
+      call.ws?.readyState === 1 && call.ws.send(JSON.stringify({ type: 'session.close' }));
+    }
+    broadcast('phone.call', { ended_by_staff: true });
+    return { ok: true };
+  }
+
+  return { handleWebhook, sendToStaff, endCall, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
 }
 
 export function mountPhoneBridge(app, db, opts = {}) {
@@ -349,6 +388,10 @@ export function mountPhoneBridge(app, db, opts = {}) {
   // Signed by OpenAI (not the phone key); needs the raw body, which app.js keeps for this path
   app.post('/api/phone/openai/webhook', async (req, res, next) => {
     try { res.status(await bridge.handleWebhook(req.rawBody || Buffer.from(''), req.headers)).end(); } catch (e) { next(e); }
+  });
+  // Till Phone screen (staff side, behind the till's sign-in): end a live call
+  app.post('/api/phone-admin/calls/:id/end', async (req, res) => {
+    try { res.json(await bridge.endCall(req.params.id)); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
   });
   // Till Phone screen (staff side, behind the till's sign-in): put a live call through to the Scran phone
   app.post('/api/phone-admin/calls/:id/send-to-staff', async (req, res) => {

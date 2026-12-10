@@ -487,6 +487,32 @@ test('staff can send a live call to the Scran phone from the till', async () => 
   assert.equal(callStatus(db, c, NOW).label, 'Sent to the Scran phone');
 });
 
+test('spending caps turn calls away with a busy tone', async () => {
+  const { callAllowed, phoneUsage } = await import('../server/phone-limits.js');
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true, phone_cap_calls_per_caller: 2, phone_cap_spend_pence: 100, phone_cost_per_minute_pence: 10 });
+  const at = (minsAgo) => new Date(NOW.getTime() - minsAgo * 60000).toISOString();
+  const add = (id, caller, start, end) => db.prepare('INSERT INTO phone_calls (call_id, caller, started_at, ended_at) VALUES (?, ?, ?, ?)').run(id, caller, at(start), end == null ? null : at(end));
+  assert.equal(callAllowed(db, '+447700900001', [], NOW).ok, true);
+  add('a', '+447700900001', 60, 58); add('b', '+447700900001', 50, 49);
+  assert.match(callAllowed(db, '+447700900001', [], NOW).reason, /rang 2 times/);
+  assert.equal(callAllowed(db, '+447700900002', ['+447700900009'], NOW).ok, true);
+  assert.match(callAllowed(db, '+447700900002', ['+447700900002'], NOW).reason, /already on the line/, 'one number, one call at a time');
+  assert.match(callAllowed(db, null, [null], NOW).reason, /withheld number is already on the line/);
+  assert.match(callAllowed(db, '+447700900002', ['1', '2', '3', '4', '5'], NOW).reason, /5 calls are already on the line/);
+  add('old', '+447700900001', 60 * 25, 60 * 25 - 30); // over 24 hours ago: not counted
+  assert.equal(phoneUsage(db, NOW).minutes, 3);
+  add('c', null, 20, 13); // 7 more minutes: 10 minutes × 10p = £1, the cap
+  assert.match(callAllowed(db, '+447700900003', [], NOW).reason, /spent/);
+
+  const posts = [];
+  const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_cap', sip_headers: [] } });
+  await bridge.handleWebhook(raw, headers);
+  assert.match(posts[0][0], /\/live\/sessions\/live_cap\/reject$/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM phone_calls WHERE call_id = ?').get('live_cap').n, 0);
+});
+
 test('the phone line sticks to Scran, even with custom prompts', () => {
   const cfg = sessionConfig({ ...getSettings(fresh()), phone_voice_prompt: 'Custom voice', phone_backend_prompt: 'Custom backend' }, {});
   for (const text of [cfg.instructions, cfg.delegation.responses.instructions]) {
@@ -495,4 +521,21 @@ test('the phone line sticks to Scran, even with custom prompts', () => {
     assert.match(text, /Can I get you an order in\?/);
   }
   assert.ok(cfg.delegation.responses.tools.every((t) => t.type === 'function'), 'no web search tool');
+});
+
+test('staff can end a live call from the till', async () => {
+  const { callStatus } = await import('../server/phone-agent.js');
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  const posts = [];
+  const fetchImpl = async (url, opts) => { posts.push([url, opts.body ? JSON.parse(opts.body) : null]); return { ok: true, text: async () => '' }; };
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, fetchImpl, WebSocket: FakeWs, now: () => NOW, log: { error() {}, log() {} } });
+  await assert.rejects(bridge.endCall('nope'), /already ended/);
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_end', sip_headers: [] } });
+  await bridge.handleWebhook(raw, headers);
+  assert.deepEqual(await bridge.endCall('live_end'), { ok: true });
+  assert.match(posts.at(-1)[0], /\/live\/sessions\/live_end\/hangup$/);
+  FakeWs.last.emit('message', Buffer.from(JSON.stringify({ type: 'session.closed' })));
+  const c = db.prepare('SELECT * FROM phone_calls WHERE call_id = ?').get('live_end');
+  assert.equal(c.outcome, 'ended_by_staff');
+  assert.equal(callStatus(db, c, NOW).label, 'Ended from the till');
 });
