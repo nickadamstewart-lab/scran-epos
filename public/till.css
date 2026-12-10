@@ -439,6 +439,9 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .call-end:disabled { opacity: .7; }
 .call-send { display: block; flex: 1; width: 100%; margin: 0; padding: 12px; font-size: 16px; font-weight: 700; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); }
 .call-send:disabled { opacity: .7; }
+.phone-usage { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 0 10px; }
+.phone-usage.over span { color: var(--bad); font-weight: 600; }
+.call-cost { margin-left: 6px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .call-len { margin-left: 6px; font-size: 13px; color: var(--muted, #777); font-variant-numeric: tabular-nums; }
 .call-len::before { content: "⏱ "; }
 .call-pill { flex: none; font-size: 13px; font-weight: 600; padding: 4px 10px; border-radius: 999px; }

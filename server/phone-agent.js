@@ -47,6 +47,10 @@ export function initPhoneAgent(db) {
     CREATE TABLE IF NOT EXISTS phone_transfers (
       id INTEGER PRIMARY KEY, call_id TEXT, reason TEXT NOT NULL, summary TEXT, status TEXT NOT NULL, at TEXT NOT NULL);
   `);
+  // What each call used and cost (from OpenAI's usage when the call ends)
+  for (const col of ['usage TEXT', 'cost_pence REAL']) {
+    try { db.exec(`ALTER TABLE phone_calls ADD COLUMN ${col}`); } catch { /* already there */ }
+  }
 }
 
 // ---------- Small helpers ----------

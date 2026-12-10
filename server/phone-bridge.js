@@ -16,7 +16,7 @@ import WebSocketLib from 'ws';
 import { getSettings } from './db.js';
 import { runPhoneFunction, startCall } from './phone-agent.js';
 import { storeStatus } from './phone.js';
-import { callAllowed } from './phone-limits.js';
+import { callAllowed, callCostPence } from './phone-limits.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
@@ -169,7 +169,7 @@ export function createPhoneBridge(db, {
 
   function attach(sessionId, caller) {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
-    const call = { caller: caller ?? null, ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
+    const call = { caller: caller ?? null, tokens: { input: 0, cached: 0, output: 0 }, counted: new Set(), ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
     calls.set(sessionId, call);
     // Longest a call may run (spending cap): hang up when it's reached
     const capMin = getSettings(db).phone_cap_call_minutes;
@@ -234,11 +234,24 @@ export function createPhoneBridge(db, {
         note(true, call.ending ? 'The call ended after the goodbye' : 'The call ended', why ? (typeof why === 'string' ? why : JSON.stringify(why)) : 'OpenAI closed the session (caller hung up, or the line dropped)');
         call.summarise(); clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
+        try {
+          const row = db.prepare('SELECT started_at, ended_at FROM phone_calls WHERE call_id = ?').get(sessionId);
+          const usage = msg.usage || msg.session?.usage || null;
+          const cost = callCostPence({ usage, tokens: call.tokens, seconds: (new Date(row.ended_at) - new Date(row.started_at)) / 1000 });
+          db.prepare('UPDATE phone_calls SET usage = ?, cost_pence = ? WHERE call_id = ?').run(JSON.stringify({ voice: usage, backend_tokens: call.tokens }).slice(0, 4000), cost, sessionId);
+        } catch (e) { log.error('Phone call cost', e.message); }
         broadcast('phone.call', { ended: true, call_id: sessionId });
         ws.close(); clearTimeout(call.capTimer); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
+      // Backend tokens for the call's cost: each response once, by its id
+      if (ev.type === 'response.completed' && ev.response?.usage && !call.counted.has(ev.response.id)) {
+        call.counted.add(ev.response.id);
+        const u = ev.response.usage;
+        call.tokens.input += u.input_tokens || 0; call.tokens.output += u.output_tokens || 0;
+        call.tokens.cached += u.input_tokens_details?.cached_tokens || 0;
+      }
       // The backend model failing is otherwise silent: the voice says its first line, then nothing more happens
       if (/^response\.(completed|done|incomplete|failed)$/.test(ev.type) && ev.response && ['failed', 'incomplete', 'cancelled'].includes(ev.response.status)) {
         note(false, 'The backend model could not answer', JSON.stringify(ev.response.status_details || ev.response.error || ev.response.status).slice(0, 300));

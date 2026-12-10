@@ -357,6 +357,7 @@ function showPhoneError(msg) { const e = $('#phoneError'); if (!e) return; e.tex
 
 async function loadPhoneDesk() {
   phoneDesk.data = await api('api/phone-admin');
+  if (!phoneDesk.spend || Date.now() - phoneDesk.spendAt > 5 * 60000) { phoneDesk.spendAt = Date.now(); loadSpend(); }
   const open = phoneDesk.data.callbacks.filter((c) => c.status === 'open').length + phoneDesk.data.feedback.filter((f) => f.status === 'open' && f.priority === 'urgent').length;
   $('#phoneBadge').hidden = !open; $('#phoneBadge').textContent = open;
 }
@@ -364,6 +365,16 @@ async function loadBookings() {
   phoneDesk.bookingsDate ||= localDate();
   phoneDesk.bookings = (await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`)).bookings;
 }
+
+// OpenAI's real spend this month (only when the server has an admin key)
+function spendText(s) {
+  return s.available ? `OpenAI's actual bill this month: $${s.month_usd.toFixed(2)} (since ${niceDate(s.since)}; updates every few minutes)`
+    : s.error ? `Couldn't read OpenAI's bill: ${esc(s.error)}` : "OpenAI's actual bill isn't linked: add OPENAI_ADMIN_KEY on the server to show it here";
+}
+async function loadSpend() {
+  try { phoneDesk.spend = await api('api/phone-admin/openai-spend'); const el = document.getElementById('openaiSpend'); if (el) el.innerHTML = spendText(phoneDesk.spend); } catch { /* leave it */ }
+}
+const pennies = (p) => (p == null ? '' : p < 100 ? `${p < 10 ? p.toFixed(1) : Math.round(p)}p` : `£${(p / 100).toFixed(2)}`);
 
 // Call length as 4:05 (or 1:02:10 for anything over an hour)
 function callLength(ms) {
@@ -388,7 +399,7 @@ function callCard(c) {
   if (st.live) phoneDesk.openCalls.add(c.call_id);
   return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
-      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}${c.cost_pence != null ? ` <span class="call-cost" title="What OpenAI and Twilio charged for this call, roughly">${pennies(c.cost_pence)}</span>` : ''}</span>${pill}
     </button>
     ${st.live ? `<div class="call-acts"><button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button><button type="button" class="call-end" data-end-call="${esc(c.call_id)}">✕ End call</button></div>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
@@ -433,7 +444,9 @@ function renderPhoneDesk() {
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(ukPhone(f.customer_phone))} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
       <h3 class="phone-h">Calls</h3>
-      ${d.usage ? `<p class="muted phone-usage">Last 24 hours: ${d.usage.calls}${d.usage.calls_cap ? ` of ${d.usage.calls_cap}` : ''} calls · ${d.usage.minutes} min · about £${(d.usage.spend_pence / 100).toFixed(2)}${d.usage.spend_cap_pence ? ` of £${(d.usage.spend_cap_pence / 100).toFixed(2)} cap` : ''}</p>` : ''}
+      ${d.usage ? `<div class="phone-usage${d.usage.spend_cap_pence && d.usage.spend_pence >= d.usage.spend_cap_pence ? ' over' : ''}"><span class="muted">Last 24 hours: ${d.usage.calls}${d.usage.calls_cap ? ` of ${d.usage.calls_cap}` : ''} calls · ${d.usage.minutes} min · about £${(d.usage.spend_pence / 100).toFixed(2)}${d.usage.spend_cap_pence ? ` of £${(d.usage.spend_cap_pence / 100).toFixed(2)} cap` : ''}</span>
+        ${d.usage.spend_cap_pence ? '<button type="button" class="ghost" data-cap-plus="1000">+£10 to cap</button>' : ''}</div>
+        <p class="muted phone-usage" id="openaiSpend">${phoneDesk.spend ? spendText(phoneDesk.spend) : ''}</p>` : ''}
       ${d.calls.slice(0, 15).map(callCard).join('') || '<p class="muted">No calls yet.</p>'}
       <h3 class="phone-h">Ring back</h3>
       ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(ukPhone(c.customer_phone))}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
@@ -541,6 +554,11 @@ $('#phoneBody').addEventListener('click', async (e) => {
     const id = b.dataset.callToggle; const box = b.closest('.call-card').querySelector('.call-transcript');
     box.hidden = !box.hidden;
     if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
+    return;
+  }
+  if (b?.dataset.capPlus) { // raise the daily spending cap by £10
+    const cur = state.phone?.phone_cap_spend_pence || 0;
+    if (await patchSettings({ phone_cap_spend_pence: cur + Number(b.dataset.capPlus) })) { toast(`Spend cap is now £${((cur + Number(b.dataset.capPlus)) / 100).toFixed(2)}`); await loadPhoneDesk(); renderPhoneDesk(); }
     return;
   }
   if (b?.dataset.endCall) { // staff hang up a live call
