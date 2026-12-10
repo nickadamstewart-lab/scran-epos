@@ -710,7 +710,7 @@ const OUTCOME_LABEL = {
   order_placed: 'Order placed', reservation_created: 'Table booked', reservation_amended: 'Booking changed', reservation_cancelled: 'Booking cancelled',
   enquiry_resolved: 'Question answered', order_status_provided: 'Told them how their order is doing', callback_requested: 'Callback requested',
   feedback_recorded: 'Feedback taken', customer_requested_end: 'Caller finished', no_order_placed: 'No order placed', unresolved: 'Not sorted',
-  not_answered: 'Not answered', ended_by_staff: 'Ended from the till', other: 'Other',
+  not_answered: 'Not answered', ended_by_staff: 'Ended from the till', time_limit: 'Hung up: over the time limit', other: 'Other',
 };
 export function callStatus(db, c, now = new Date()) {
   // No end recorded: live, unless it started hours ago (the server restarted mid-call)
@@ -726,7 +726,7 @@ export function callStatus(db, c, now = new Date()) {
   if (fns.has('transfer_to_staff')) return { label: 'Put through to staff', complete: true };
   if (fns.has('request_callback')) return { label: 'Callback requested', complete: true };
   if (c.outcome && c.outcome !== 'caller_hung_up' && OUTCOME_LABEL[c.outcome]) {
-    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'other'].includes(c.outcome) };
+    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'time_limit', 'other'].includes(c.outcome) };
   }
   if (fns.has('calculate_order')) return { label: 'Hung up before ordering', complete: false };
   if (fns.has('get_cafe_information') || fns.has('get_scran_slam_information') || fns.has('get_order_status')) return { label: 'Question answered', complete: true };

@@ -139,7 +139,7 @@ export const TRANSCRIPT_KEEP_MS = 2 * 3600000;
 
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
-  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, log = console,
+  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, watchdogMs = 20000, log = console,
 } = {}) {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
@@ -392,7 +392,41 @@ export function createPhoneBridge(db, {
     return { ok: true };
   }
 
-  return { handleWebhook, sendToStaff, endCall, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
+  /**
+   * Watchdog for the longest-call cap. It works from the database, not this process's memory, so it also ends calls
+   * that were already on the line when the till restarted (a deploy mid-call), which nothing else would stop.
+   */
+  const failedHangups = new Set();
+  async function enforceCallLimit() {
+    const s = getSettings(db);
+    if (!s.phone_cap_call_minutes || !env.OPENAI_API_KEY) return;
+    const t = now().getTime();
+    const over = db.prepare(`SELECT call_id, caller, started_at FROM phone_calls WHERE ended_at IS NULL AND started_at >= ? AND started_at < ?
+      AND call_id NOT IN (SELECT call_id FROM phone_transfers WHERE reason = 'staff_takeover')`)
+      .all(new Date(t - 2 * 3600000).toISOString(), new Date(t - s.phone_cap_call_minutes * 60000).toISOString());
+    for (const c of over) {
+      const call = calls.get(c.call_id);
+      if (call?.handedOver || call?.capHangup) continue;
+      if (call) { call.capHangup = true; call.ending = true; }
+      try {
+        await post(`/live/sessions/${c.call_id}/hangup`);
+        note(false, `The till hung up a call from ${c.caller || 'a withheld number'} that went over the ${s.phone_cap_call_minutes} minute limit`);
+      } catch (e) {
+        if (call) call.capHangup = false;
+        if (!failedHangups.has(c.call_id)) { failedHangups.add(c.call_id); note(false, `The till couldn't hang up a call over the time limit (${c.caller || 'withheld'})`, e.message); }
+        if (call?.ws?.readyState === 1) { call.ws.send(JSON.stringify({ type: 'session.close' })); }
+        // A session OpenAI no longer knows about is over: stop showing it as live
+        if (/ said 404/.test(e.message)) db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(now().toISOString(), c.call_id);
+        continue;
+      }
+      if (!call) db.prepare("UPDATE phone_calls SET ended_at = ?, outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(now().toISOString(), c.call_id);
+      else db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'time_limit') WHERE call_id = ?").run(c.call_id);
+      broadcast('phone.call', { ended: true, call_id: c.call_id });
+    }
+  }
+  if (watchdogMs) { const w = setInterval(() => enforceCallLimit().catch((e) => log.error('Phone watchdog', e.message)), watchdogMs); w.unref?.(); }
+
+  return { handleWebhook, sendToStaff, endCall, enforceCallLimit, calls, configured: !!(env.OPENAI_API_KEY && env.OPENAI_WEBHOOK_SECRET) };
 }
 
 export function mountPhoneBridge(app, db, opts = {}) {
