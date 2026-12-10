@@ -139,6 +139,7 @@ function connect() {
     if (type === 'bookings.updated' && $('#phoneDialog').open) Promise.all([loadBookings(), loadPhoneDesk()]).then(renderPhoneDesk).catch(() => {});
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; readPhoneSettings(data); renderBasket(); }
     if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
+    if (type === 'popular.reset') { state.popular = []; loadPopular(true); }
     if (type === 'order.created' || type === 'order.updated') {
       const i = state.orders.findIndex((o) => o.id === data.id);
       if (i >= 0) state.orders[i] = data; else state.orders.unshift(data);
@@ -2111,6 +2112,14 @@ $('#adminBtn').onclick = () => $('#adminDialog').showModal();
 $('#adminClose').onclick = () => $('#adminDialog').close();
 $('#adminDialog').addEventListener('click', (e) => { if (e.target.closest('.admin-opt')) $('#adminDialog').close(); }, true);
 $('#adminZ').onclick = async () => { await $('#cashBtn').onclick(); $('#cashHistory').click(); };
+
+// Reset popular items (manager passcode): Popular starts counting again from now
+$('#popReset').onclick = () => withPasscode(async () => {
+  try {
+    await managerApi('api/popular/reset', { method: 'POST' });
+    state.popular = []; await loadPopular(true); toast('Popular items reset. They fill in again as orders come in.');
+  } catch (err) { toast(err.message); }
+});
 
 // Quick paid in / out from Admin, e.g. £3 out for milk, without opening the cash up
 $('#moveBtn').onclick = () => {

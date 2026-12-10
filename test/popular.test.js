@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { openDb, importMenu, getMenu, createOrder, voidOrder, popularItems } from '../server/db.js';
+import { openDb, importMenu, getMenu, createOrder, voidOrder, popularItems, resetPopular } from '../server/db.js';
 
 const seed = JSON.parse(readFileSync(new URL('../data/menu.seed.json', import.meta.url)));
 function fresh() { const db = openDb(':memory:'); importMenu(db, seed); return db; }
@@ -28,4 +28,15 @@ test('voided, unpaid, custom and old orders do not count', () => {
   order(db, [['Red Bull', 9]], new Date('2026-10-01T12:00:00Z'));
   assert.deepEqual(popularItems(db, { now: NOW }).map((p) => p.count), [1]);
   assert.equal(popularItems(db, { now: NOW, days: 90 })[0].count, 9);
+});
+
+test('reset starts Popular again from that moment, and keeps the orders', () => {
+  const db = fresh();
+  order(db, [['Glass Of Milk', 9]], new Date('2026-11-30T12:00:00Z'));
+  assert.equal(popularItems(db, { now: NOW }).length, 1);
+  resetPopular(db, new Date('2026-12-01T09:00:00Z'));
+  assert.deepEqual(popularItems(db, { now: NOW }), []);
+  order(db, [['Coke', 2]]);
+  assert.deepEqual(popularItems(db, { now: NOW }).map((p) => p.count), [2]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders').get().n, 2);
 });
