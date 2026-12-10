@@ -132,6 +132,17 @@ function toLines(items) {
   });
 }
 
+/**
+ * How staff would ask a choice at the counter. Bread asks "regular or large breadcake?" first (other breads if they ask);
+ * other groups are already worded as questions on the menu ("Would you like Lurpack butter?").
+ */
+export function counterQuestion(g) {
+  const names = g.modifiers.map((m) => m.name.toLowerCase());
+  if (names.some((n) => n.startsWith('regular breadcake')) && names.some((n) => n.startsWith('large breadcake'))) return 'Is that on a regular or large breadcake?';
+  const q = String(g.name || '').trim();
+  return /\?$/.test(q) ? q : `${q}?`;
+}
+
 /** Prices a basket against the live menu. Returns the response shape plus the till lines. */
 function priceBasket(db, { order_type, postcode, items }) {
   const s = getSettings(db);
@@ -144,14 +155,14 @@ function priceBasket(db, { order_type, postcode, items }) {
     if (!item) { errors.push({ code: 'unknown_product', line: n + 1, message: `Product ${items[n].product_id} is not on the menu.` }); return; }
     const missing = item.modifier_groups.filter((g) => l.modifier_ids.filter((id) => g.modifiers.some((m) => m.id === id)).length < g.min_select);
     for (const g of missing) {
-      errors.push({ code: 'choice_required', line: n + 1, product: item.name, message: `Ask the customer: ${g.name}`, group_id: String(g.id),
+      errors.push({ code: 'choice_required', line: n + 1, product: item.name, message: `Ask the customer: ${counterQuestion(g)}`, question: counterQuestion(g), group_id: String(g.id),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     if (missing.length) return;
     // Optional choices with nothing picked (butter, sauce, extras): the agent must ask these, like staff at the counter
     for (const g of item.modifier_groups) {
       if (g.min_select > 0 || l.modifier_ids.some((id) => g.modifiers.some((m) => m.id === id))) continue;
-      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: g.name,
+      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: counterQuestion(g),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     try {
@@ -200,7 +211,11 @@ function calculateOrder(db, a, ctx) {
     db.prepare(`INSERT INTO phone_baskets (ref, call_id, order_type, postcode, lines, total_pence, item_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(ref, ctx.callId, b.type, a.postcode || null, JSON.stringify(b.lines), b.subtotal + b.charge, b.itemCount, ctx.now.toISOString());
   }
+  // The one question to ask the caller now: required choices first, then the optional ones, in the menu's order
+  const firstChoice = b.errors.find((e) => e.code === 'choice_required') || b.toAsk[0];
   return {
+    ask_now: firstChoice ? firstChoice.question : null,
+    ask_now_note: firstChoice ? `${firstChoice.product}: ask exactly this now and nothing else. Don't say the item is done or read anything back until ask_now is null.` : null,
     valid, order_type: b.type, items: b.out,
     subtotal_pence: b.subtotal, discount_pence: 0, delivery_charge_pence: b.type === 'delivery' ? b.charge : 0,
     total_pence: b.subtotal + b.charge, total_spoken: pounds(b.subtotal + b.charge),

@@ -371,7 +371,15 @@ async function loadPhoneDesk() {
   if (!phoneDesk.spend || Date.now() - phoneDesk.spendAt > 5 * 60000) { phoneDesk.spendAt = Date.now(); loadSpend(); }
   const open = phoneDesk.data.callbacks.filter((c) => c.status === 'open').length + phoneDesk.data.feedback.filter((f) => f.status === 'open' && f.priority === 'urgent').length;
   $('#phoneBadge').hidden = !open; $('#phoneBadge').textContent = open;
+  // Calls on the line now: the Phone button goes red with the number of calls
+  const live = phoneDesk.data.calls.filter((c) => c.status?.live).length;
+  $('#phoneToggle').classList.toggle('live', live > 0);
+  $('#phoneLive').hidden = !live; $('#phoneLive').textContent = `📞 ${live}`;
+  $('#phoneToggle').title = live ? `${live} call${live > 1 ? 's' : ''} on the line now` : 'Phone line: switches, bookings, callbacks';
 }
+// Keep the Phone button's live-call count right even when nobody opens the phone screen
+loadPhoneDesk().catch(() => {});
+setInterval(() => { if (!document.hidden) loadPhoneDesk().catch(() => {}); }, 15000);
 async function loadBookings() {
   phoneDesk.bookingsDate ||= localDate();
   phoneDesk.bookings = (await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`)).bookings;
