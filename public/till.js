@@ -374,6 +374,13 @@ function spendText(s) {
 async function loadSpend() {
   try { phoneDesk.spend = await api('api/phone-admin/openai-spend'); const el = document.getElementById('monthSpend'); if (el) el.textContent = spendText(phoneDesk.spend); } catch { /* leave it */ }
 }
+// What a call cost: the real figure once it has ended, otherwise its length at the estimated rate per minute (~)
+function callCost(c, live) {
+  if (c.cost_pence != null) return ` <span class="call-cost" title="What this call cost">${pennies(c.cost_pence)}</span>`;
+  if (live || !c.ended_at) return '';
+  const est = ((new Date(c.ended_at) - new Date(c.started_at)) / 60000) * (state.phone?.phone_cost_per_minute_pence ?? 5);
+  return ` <span class="call-cost" title="Estimated from the call's length">~${pennies(Math.max(0, est))}</span>`;
+}
 const pennies = (p) => (p == null ? '' : p < 100 ? `${p < 10 ? p.toFixed(1) : Math.round(p)}p` : `£${(p / 100).toFixed(2)}`);
 
 // Call length as 4:05 (or 1:02:10 for anything over an hour)
@@ -399,7 +406,7 @@ function callCard(c) {
   if (st.live) phoneDesk.openCalls.add(c.call_id);
   return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
-      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}${c.cost_pence != null ? ` <span class="call-cost" title="Roughly what this call cost">${pennies(c.cost_pence)}</span>` : ''}</span>${pill}
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}${callCost(c, st.live)}</span>${pill}
     </button>
     ${st.live ? `<div class="call-acts"><button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button><button type="button" class="call-end" data-end-call="${esc(c.call_id)}">✕ End call</button></div>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
