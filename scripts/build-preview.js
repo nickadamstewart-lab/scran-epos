@@ -60,7 +60,7 @@ const shim = `
     c0: [{ id: 8, who: 'ai', text: 'Hello, Scran?' }, { id: 9, who: 'caller', text: 'How much is a bacon sandwich?' }],
   };
   const phoneAdmin = (url, method, body) => {
-    if (url === '/api/phone-admin/openai-spend') return { available: true, month_usd: 4.82, since: new Date().toISOString().slice(0, 8) + '01', project: null };
+    if (url === '/api/phone-admin/openai-spend') return { available: true, month_usd: 4.82, month_gbp: 3.81, since: new Date().toISOString().slice(0, 8) + '01', project: null };
     if (url.startsWith('/api/phone-admin/calls/')) return { lines: pTranscripts[url.split('/')[4]] || [] };
     if (url === '/api/phone-admin') return { bookings: pBookings.filter(b => b.status !== 'cancelled'), callbacks: pCallbacks, feedback: pFeedback, calls: pCalls, transfers_today: 0, usage: { calls: 7, calls_cap: 60, minutes: 23, spend_pence: 345, spend_cap_pence: 1500 } };
     if (url.startsWith('/api/phone-admin/bookings?')) { const d = new URL('http://x' + url).searchParams.get('date'); return { date: d, bookings: pBookings.filter(b => b.date === d).sort((a, b) => a.time.localeCompare(b.time)) }; }
