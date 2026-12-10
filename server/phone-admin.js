@@ -1,6 +1,7 @@
 // Staff side of the AI phone receptionist, used by the till's Phone screen (behind the till's own sign-in,
 // not the phone agent's key): what the agent has done, table bookings, callbacks to make, feedback to read.
 import { londonDay, OrderError } from './db.js';
+import { openaiSpend } from './phone-limits.js';
 import { phoneDashboard, bookingsOn, phoneDigits, callTranscript } from './phone-agent.js';
 
 const BOOKING_STATUSES = ['confirmed', 'arrived', 'no_show', 'cancelled'];
@@ -8,6 +9,10 @@ const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null)
 
 export function mountPhoneAdmin(app, db, { now = () => new Date(), broadcast = () => {} } = {}) {
   app.get('/api/phone-admin', (_req, res) => res.json(phoneDashboard(db, now())));
+  // OpenAI's real spend this month (needs OPENAI_ADMIN_KEY on the server; the key never leaves it)
+  app.get('/api/phone-admin/openai-spend', async (_req, res) => {
+    try { res.json(await openaiSpend({ now: now() })); } catch (e) { res.json({ available: false, error: e.message }); }
+  });
   app.get('/api/phone-admin/calls/:id/transcript', (req, res) => res.json({ lines: callTranscript(db, req.params.id, now()) }));
 
   app.get('/api/phone-admin/bookings', (req, res) => {
