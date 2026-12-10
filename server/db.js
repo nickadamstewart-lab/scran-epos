@@ -1492,7 +1492,7 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   booking_seats: 20, booking_max_party: 10, booking_duration_minutes: 90, booking_slot_minutes: 30,
   booking_last_minutes: 60, booking_days_ahead: 60,
   // What the phone agent says first, and its two prompts ('' = the built-in ones in server/phone-bridge.js)
-  phone_greeting: 'Hello, Scran?', phone_voice_prompt: '', phone_backend_prompt: '' };
+  phone_greeting: '{good_morning}, Scran?', phone_voice_prompt: '', phone_backend_prompt: '' };
 const PHONE_OBJECTS = { ai_capabilities: 'boolean', cafe_info: 'string', slam_info: 'string' };
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 

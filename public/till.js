@@ -487,7 +487,7 @@ function renderPhoneDesk() {
       <div class="phone-quick">${PHONE_CAPS.map(([k, l]) => `<label class="phone-switch"><input type="checkbox" data-cap="${k}" ${caps[k] ? 'checked' : ''}><span><b>${esc(l)}</b></span></label>`).join('')}</div>
       <form id="phoneSetForm" class="phone-grid">
         <label>Staff number to put callers through to<input name="staff_phone_number" value="${esc(p.staff_phone_number || '')}" placeholder="01709 123456"></label>
-        <label>Greeting<input name="phone_greeting" value="${esc(p.phone_greeting || '')}" placeholder="Hello, Scran?"></label>
+        <label>Greeting <small class="muted">{good_morning} says Good morning or Good afternoon</small><input name="phone_greeting" value="${esc(!p.phone_greeting || p.phone_greeting === 'Hello, Scran?' ? '{good_morning}, Scran?' : p.phone_greeting)}" placeholder="{good_morning}, Scran?"></label>
         <h3 class="phone-h span">Spending caps <small class="muted">Over the last 24 hours. 0 = no limit. A call over a cap hears busy.</small></h3>
         <label>Calls from one number<input name="phone_cap_calls_per_caller" type="number" min="0" value="${p.phone_cap_calls_per_caller}"></label>
         <label>Calls in total<input name="phone_cap_calls_per_day" type="number" min="0" value="${p.phone_cap_calls_per_day}"></label>

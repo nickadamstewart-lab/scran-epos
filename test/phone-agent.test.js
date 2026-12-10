@@ -216,8 +216,8 @@ test('webhook signatures are checked', () => {
 });
 
 test('session config carries the greeting, prompts and all 20 functions', () => {
-  const cfg = sessionConfig({ ...getSettings(fresh()), phone_greeting: 'Hello, Scran?' }, { OPENAI_VOICE: 'voice_abc' });
-  assert.match(cfg.instructions, /"Hello, Scran\?"/);
+  const cfg = sessionConfig({ ...getSettings(fresh()), phone_greeting: 'Hiya, Scran?' }, { OPENAI_VOICE: 'voice_abc' });
+  assert.match(cfg.instructions, /"Hiya, Scran\?"/);
   assert.deepEqual(cfg.audio.output.voice, { id: 'voice_abc' }, 'a custom voice goes as { id }');
   assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_VOICE: 'cedar' }).audio.output.voice, 'cedar');
   assert.equal(sessionConfig(getSettings(fresh()), {}).audio.output.voice, 'marin');
@@ -226,7 +226,7 @@ test('session config carries the greeting, prompts and all 20 functions', () => 
   assert.equal(cfg.delegation.responses.tools[0].type, 'function');
   assert.equal(cfg.delegation.responses.model, 'gpt-6-luna', 'OpenAI requires a backend model');
   assert.equal(sessionConfig(getSettings(fresh()), { OPENAI_BACKEND_MODEL: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
-  assert.equal(cfg.input[0].role, 'developer'); assert.match(cfg.input[0].content[0].text, /Greet the caller now with exactly: "Hello, Scran\?"/);
+  assert.equal(cfg.input[0].role, 'developer'); assert.match(cfg.input[0].content[0].text, /Greet the caller now with exactly: "Hiya, Scran\?"/);
   assert.equal(cfg.type, 'live'); assert.equal(cfg.model, 'gpt-live-1'); assert.equal(cfg.audio.format, undefined);
 });
 
@@ -684,4 +684,20 @@ test('the Yorkshire voice goes into both prompts from the editable word lists, e
   const guide = sessionConfig(getSettings(db), {}).instructions;
   assert.match(guide, /Words and phrases to use:\n- Breadcake\n- Owt else\?/);
   assert.doesNotMatch(guide, /Never say these/);
+});
+
+test('the greeting says good morning before noon UK time and good afternoon after, the old "Hello, Scran?" included', async () => {
+  const { greetingFor } = await import('../server/phone-bridge.js');
+  const s = getSettings(fresh());
+  const am = new Date('2026-07-01T10:59:00Z'); // 11:59 BST
+  const pm = new Date('2026-07-01T11:00:00Z'); // 12:00 BST
+  const winterAm = new Date('2026-12-10T11:30:00Z'); // 11:30 GMT
+  assert.equal(greetingFor(s, am), 'Good morning, Scran?');
+  assert.equal(greetingFor(s, pm), 'Good afternoon, Scran?');
+  assert.equal(greetingFor(s, winterAm), 'Good morning, Scran?');
+  assert.equal(greetingFor({ phone_greeting: 'Hello, Scran?' }, pm), 'Good afternoon, Scran?');
+  assert.equal(greetingFor({ phone_greeting: 'Hiya, Scran?' }, pm), 'Hiya, Scran?');
+  const cfg = sessionConfig(s, {}, null, pm);
+  assert.match(cfg.instructions, /"Good afternoon, Scran\?"/);
+  assert.match(cfg.input[0].content[0].text, /exactly: "Good afternoon, Scran\?"/);
 });
