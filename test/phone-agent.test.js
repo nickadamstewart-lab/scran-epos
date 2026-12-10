@@ -511,4 +511,12 @@ test('spending caps turn calls away with a busy tone', async () => {
   await bridge.handleWebhook(raw, headers);
   assert.match(posts[0][0], /\/live\/sessions\/live_cap\/reject$/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM phone_calls WHERE call_id = ?').get('live_cap').n, 0);
+test('the phone line sticks to Scran, even with custom prompts', () => {
+  const cfg = sessionConfig({ ...getSettings(fresh()), phone_voice_prompt: 'Custom voice', phone_backend_prompt: 'Custom backend' }, {});
+  for (const text of [cfg.instructions, cfg.delegation.responses.instructions]) {
+    assert.match(text, /^Custom/);
+    assert.match(text, /no internet or web search/);
+    assert.match(text, /Can I get you an order in\?/);
+  }
+  assert.ok(cfg.delegation.responses.tools.every((t) => t.type === 'function'), 'no web search tool');
 });
