@@ -62,6 +62,18 @@ When a caller goes off topic, don't answer it. Politely and warmly bring them ba
 
 SWEARING AND RUDENESS
 If a caller swears or is rude, don't be prim or lecture them. Answer in Scran's cheeky South Yorkshire way, for example "Na then, no need for that, chill your beans", then carry on helping. If they keep being abusive after that, say you'll have to leave it there, then end the call.`;
+// The Yorkshire voice, from the Phone settings' word lists. Always added to both prompts, like STAY_ON_TOPIC.
+const wordLines = (v) => String(v || '').split('\n').map((l) => l.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 60).map((l) => `- ${l.slice(0, 200)}`);
+export function dialectGuide(settings = {}) {
+  const use = wordLines(settings.phone_words_use); const avoid = wordLines(settings.phone_words_avoid);
+  return ['YORKSHIRE VOICE',
+    'Sound like a friendly local behind the counter of a South Yorkshire café: short, warm, plain-spoken and a bit dry. Not a call centre, not over-polished, nothing American.',
+    "Use the local words naturally, a touch here and there, never as a caricature, and always stay easy to understand.",
+    ...(use.length ? ['Words and phrases to use:', ...use] : []),
+    ...(avoid.length ? ['Never say these:', ...avoid] : []),
+  ].join('\n');
+}
+
 export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
 Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
 Answer every call with exactly: "{greeting}"
@@ -113,7 +125,7 @@ function orderingNote(st) {
 export function sessionConfig(settings, env = process.env, status = null) {
   const greeting = settings.phone_greeting || DEFAULT_GREETING;
   const responses = {
-    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}`,
+    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}`,
     tools: PHONE_FUNCTIONS.map((f) => ({ type: 'function', name: f.name, description: f.description, parameters: f.parameters, strict: true })),
     tool_choice: 'auto',
     parallel_tool_calls: false,
@@ -127,7 +139,7 @@ export function sessionConfig(settings, env = process.env, status = null) {
   return {
     type: 'live',
     model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
-    instructions: `${(settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting)}\n\n${STAY_ON_TOPIC}`,
+    instructions: `${(settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting)}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}`,
     audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
     // Without this the voice waits for the caller to speak first
