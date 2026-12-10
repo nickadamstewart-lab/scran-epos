@@ -16,6 +16,7 @@ import WebSocketLib from 'ws';
 import { getSettings } from './db.js';
 import { runPhoneFunction, startCall } from './phone-agent.js';
 import { storeStatus } from './phone.js';
+import { callAllowed } from './phone-limits.js';
 
 export const PHONE_FUNCTIONS = JSON.parse(readFileSync(new URL('../docs/phone-agent-functions.json', import.meta.url)));
 
@@ -163,6 +164,17 @@ export function createPhoneBridge(db, {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/live/sessions/${sessionId}/attach`, { headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` } });
     const call = { ws, pending: [], ending: false, n: 0, said: '', started: new Map(), answered: new Set() };
     calls.set(sessionId, call);
+    // Longest a call may run (spending cap): hang up when it's reached
+    const capMin = getSettings(db).phone_cap_call_minutes;
+    if (capMin > 0) {
+      call.capTimer = setTimeout(() => {
+        if (call.handedOver || calls.get(sessionId) !== call) return;
+        call.ending = true;
+        post(`/live/sessions/${sessionId}/hangup`).then(() => note(false, `The till hung up a call that reached the ${capMin} minute limit`))
+          .catch((e) => { note(false, "The till couldn't hang up a call over the time limit, so it closed the session", e.message); send({ type: 'session.close' }); });
+      }, capMin * 60000);
+      call.capTimer.unref?.();
+    }
     const send = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ event_id: `till_${sessionId}_${++call.n}`, ...msg }));
     const ctx = {
       callId: sessionId, callerPhone: caller, broadcast,
@@ -216,7 +228,7 @@ export function createPhoneBridge(db, {
         call.summarise(); clearTimeout(call.byeTimer); clearTimeout(call.hangupTimer);
         db.prepare("UPDATE phone_calls SET ended_at = COALESCE(ended_at, ?), outcome = COALESCE(outcome, 'caller_hung_up') WHERE call_id = ?").run(now().toISOString(), sessionId);
         broadcast('phone.call', { ended: true, call_id: sessionId });
-        ws.close(); calls.delete(sessionId); return;
+        ws.close(); clearTimeout(call.capTimer); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
@@ -264,7 +276,7 @@ export function createPhoneBridge(db, {
     ws.on('open', () => note(true, 'Connected to the call; the till is answering its questions'));
     ws.on('close', (code, reason) => {
       if (calls.get(sessionId) !== call) return; // closed normally after session.closed
-      calls.delete(sessionId);
+      clearTimeout(call.capTimer); calls.delete(sessionId);
       call.summarise();
       note(false, 'The till lost its connection to the call', `code ${code}${reason?.length ? `: ${reason.toString().slice(0, 200)}` : ''}`);
     });
@@ -295,6 +307,12 @@ export function createPhoneBridge(db, {
       return 200;
     }
     const caller = callerFrom(event.data.sip_headers);
+    const allowed = callAllowed(db, caller, calls.size, now());
+    if (!allowed.ok) {
+      note(false, `A call from ${caller || 'a withheld number'} was turned away by a spending cap`, allowed.reason);
+      await post(`/live/sessions/${sessionId}/reject`, { status_code: 486 }).catch((e) => log.error('Phone reject failed', e.message));
+      return 200;
+    }
     startCall(db, sessionId, caller, now());
     note(true, `Call from ${caller || 'a withheld number'} reached the till`);
     try {

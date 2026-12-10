@@ -7,6 +7,7 @@
 // phone_sandbox: nothing real is created (orders and bookings come back marked sandbox: true).
 import { randomBytes } from 'node:crypto';
 import { getSettings, londonDay, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, OrderError } from './db.js';
+import { phoneUsage } from './phone-limits.js';
 import { storeStatus, openNow, londonClock, recentPrepMinutes, checkDelivery } from './phone.js';
 
 // ---------- Storage ----------
@@ -749,6 +750,7 @@ export function phoneDashboard(db, now = new Date()) {
     calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions,
       (SELECT COUNT(*) FROM phone_transcript t WHERE t.call_id = c.call_id) AS transcript_lines
       FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all().map((c) => ({ ...c, status: callStatus(db, c, now) })),
+    usage: phoneUsage(db, now),
     transfers_today: db.prepare('SELECT COUNT(*) AS n FROM phone_transfers WHERE at >= ?').get(`${today}T00:00:00`).n,
     line_log: (() => { try { return db.prepare('SELECT * FROM phone_line_log ORDER BY id DESC LIMIT 8').all(); } catch { return []; } })(),
     // Which server settings are present (never their values)
