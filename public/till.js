@@ -394,7 +394,7 @@ function callCard(c) {
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
       <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
     </button>
-    ${st.live ? `<button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button>` : ''}
+    ${st.live ? `<div class="call-acts"><button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button><button type="button" class="call-end" data-end-call="${esc(c.call_id)}">✕ End call</button></div>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
     <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
@@ -437,6 +437,7 @@ function renderPhoneDesk() {
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(ukPhone(f.customer_phone))} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
       <h3 class="phone-h">Calls</h3>
+      ${d.usage ? `<p class="muted phone-usage">Last 24 hours: ${d.usage.calls}${d.usage.calls_cap ? ` of ${d.usage.calls_cap}` : ''} calls · ${d.usage.minutes} min · about £${(d.usage.spend_pence / 100).toFixed(2)}${d.usage.spend_cap_pence ? ` of £${(d.usage.spend_cap_pence / 100).toFixed(2)} cap` : ''}</p>` : ''}
       ${d.calls.slice(0, 15).map(callCard).join('') || '<p class="muted">No calls yet.</p>'}
       <h3 class="phone-h">Ring back</h3>
       ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(ukPhone(c.customer_phone))}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
@@ -479,6 +480,13 @@ function renderPhoneDesk() {
       <form id="phoneSetForm" class="phone-grid">
         <label>Staff number to put callers through to<input name="staff_phone_number" value="${esc(p.staff_phone_number || '')}" placeholder="01709 123456"></label>
         <label>Greeting<input name="phone_greeting" value="${esc(p.phone_greeting || '')}" placeholder="Hello, Scran?"></label>
+        <h3 class="phone-h span">Spending caps <small class="muted">Over the last 24 hours. 0 = no limit. A call over a cap hears busy.</small></h3>
+        <label>Calls from one number<input name="phone_cap_calls_per_caller" type="number" min="0" value="${p.phone_cap_calls_per_caller}"></label>
+        <label>Calls in total<input name="phone_cap_calls_per_day" type="number" min="0" value="${p.phone_cap_calls_per_day}"></label>
+        <label>Calls at the same time<input name="phone_cap_live_calls" type="number" min="0" value="${p.phone_cap_live_calls}"></label>
+        <label>Longest call (minutes)<input name="phone_cap_call_minutes" type="number" min="0" value="${p.phone_cap_call_minutes}"></label>
+        <label>Spend cap (£)<input name="phone_cap_spend" type="number" min="0" step="0.01" value="${(p.phone_cap_spend_pence / 100).toFixed(2)}"></label>
+        <label>Cost per minute, estimate (p)<input name="phone_cost_per_minute_pence" type="number" min="0" value="${p.phone_cost_per_minute_pence}"></label>
         <h3 class="phone-h span">Opening hours <small class="muted">Like 08:00-15:00. Empty = closed.</small></h3>
         ${DAYS.map(([k, l]) => `<label>${l}<input name="h_${k}" value="${esc(hrs[k] || '')}" placeholder="closed"></label>`).join('')}
         <label class="span">Special days <small class="muted">One per line: 2026-12-25 closed, or 2026-12-24 09:00-12:00</small>
@@ -555,6 +563,13 @@ $('#phoneBody').addEventListener('click', async (e) => {
     if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
     return;
   }
+  if (b?.dataset.endCall) { // staff hang up a live call
+    if (!confirm('End this call now? The caller will be cut off.')) return;
+    showPhoneError(''); b.disabled = true; b.textContent = 'Ending…';
+    try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.endCall)}/end`, { method: 'POST' }); b.textContent = '✓ Call ended'; }
+    catch (err) { b.disabled = false; b.textContent = '✕ End call'; showPhoneError(err.message); }
+    return;
+  }
   if (b?.dataset.sendStaff) { // staff take over a live call: the AI puts it straight through to the Scran phone
     if (!confirm('Put this caller through to the Scran phone now? The AI will stop and your phone will ring.')) return;
     showPhoneError(''); b.disabled = true; b.textContent = 'Putting through…';
@@ -600,11 +615,13 @@ $('#phoneBody').addEventListener('submit', async (e) => {
       for (const line of String(f.get('special_hours') || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
         const [dte, h = ''] = line.split(/\s+/); special[dte] = /^closed$/i.test(h) ? '' : h;
       }
-      const nums = ['booking_tables', 'booking_table_seats', 'booking_max_party', 'booking_duration_minutes', 'booking_slot_minutes', 'booking_last_minutes', 'booking_days_ahead', 'phone_min_wait_minutes', 'phone_minutes_per_queued_order', 'delivery_extra_minutes'];
+      const nums = ['booking_tables', 'booking_table_seats', 'booking_max_party', 'booking_duration_minutes', 'booking_slot_minutes', 'booking_last_minutes', 'booking_days_ahead', 'phone_min_wait_minutes', 'phone_minutes_per_queued_order', 'delivery_extra_minutes',
+        'phone_cap_calls_per_caller', 'phone_cap_calls_per_day', 'phone_cap_live_calls', 'phone_cap_call_minutes', 'phone_cost_per_minute_pence'];
       const ok = await patchSettings({
         staff_phone_number: f.get('staff_phone_number'), phone_greeting: f.get('phone_greeting'), delivery_postcodes: f.get('delivery_postcodes'),
         opening_hours: Object.fromEntries(DAYS.map(([k]) => [k, String(f.get(`h_${k}`) || '').trim()])), special_hours: special,
         ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
+        phone_cap_spend_pence: pence(f.get('phone_cap_spend')),
         delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
       });
       if (ok) toast('Phone settings saved');

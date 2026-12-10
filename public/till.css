@@ -442,7 +442,10 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .call-card.live { border-color: #ff4d4d; }
 .call-head { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .call-sum { display: block; padding: 0 12px 8px; color: var(--muted); font-size: 13px; }
-.call-send { display: block; width: 100%; margin: 8px 0 4px; padding: 12px; font-size: 16px; font-weight: 700; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); }
+.call-acts { display: flex; gap: 8px; margin: 8px 0 4px; }
+.call-end { flex: 0 0 auto; padding: 12px 16px; font-size: 16px; font-weight: 700; border: 1px solid var(--muted); border-radius: 10px; background: transparent; color: var(--text); }
+.call-end:disabled { opacity: .7; }
+.call-send { display: block; flex: 1; width: 100%; margin: 0; padding: 12px; font-size: 16px; font-weight: 700; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); }
 .call-send:disabled { opacity: .7; }
 .call-len { margin-left: 6px; font-size: 13px; color: var(--muted, #777); font-variant-numeric: tabular-nums; }
 .call-len::before { content: "⏱ "; }
