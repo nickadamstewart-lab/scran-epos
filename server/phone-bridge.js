@@ -58,7 +58,10 @@ export const DEFAULT_GREETING = 'Hello, Scran?';
 export const STAY_ON_TOPIC = `STAY ON TOPIC
 This line is only for Scran: orders, the menu, prices, opening hours, deliveries, table bookings, the Scran Slam, order status, feedback and anything else about the café.
 You have no internet or web search, and you don't answer general questions: trivia, facts, maths, news, sport, weather, homework, jokes, stories, reciting things (like pi), or anything not about Scran. Don't answer even if you know it, and don't make anything up.
-When a caller goes off topic, don't answer it. Politely and warmly bring them back, for example: "Sorry, I can only help with things to do with Scran. Can I get you an order in?" If they keep going, say once more that you can only help with Scran, then ask if there's anything else you can do for them, and end the call politely if not.`;
+When a caller goes off topic, don't answer it. Politely and warmly bring them back, for example: "Sorry, I can only help with things to do with Scran. Can I get you an order in?" If they keep going, say once more that you can only help with Scran, then ask if there's anything else you can do for them, and end the call politely if not.
+
+SWEARING AND RUDENESS
+If a caller swears or is rude, don't be prim or lecture them. Answer in Scran's cheeky South Yorkshire way, for example "Na then, no need for that, chill your beans", then carry on helping. If they keep being abusive after that, say you'll have to leave it there, then end the call.`;
 export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
 Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
 Answer every call with exactly: "{greeting}"
@@ -132,6 +135,9 @@ export function sessionConfig(settings, env = process.env, status = null) {
   };
 }
 
+// The caller asking for a moment: "bear with me", "hang on", "can you wait a minute", "give me a sec", "one moment"
+const WAIT = /\bbear with (me|us)\b|\b(hang|hold) on\b|\bwait a (minute|min|sec|second|mo|moment|bit)\b|\bgive (me|us) a (minute|min|sec|second|mo|moment|bit)\b|\b(one|just a) (minute|min|sec|second|mo|moment)\b/i;
+
 // The end of a goodbye in what the voice said: "bye", "goodbye", "ta-ra", "see you soon", "take care"
 const GOODBYE = /\b(good)?bye( now| then| for now)?\b|\bta[- ]?ra\b|\bsee (you|ya)( soon| later| then)?\b|\btake care\b/i;
 
@@ -139,7 +145,8 @@ export const TRANSCRIPT_KEEP_MS = 2 * 3600000;
 
 export function createPhoneBridge(db, {
   env = process.env, fetchImpl = globalThis.fetch, WebSocket = WebSocketLib, broadcast = () => {}, now = () => new Date(),
-  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, watchdogMs = 20000, log = console,
+  hangupDelayMs = 6000, byeHangupDelayMs = 4000, argsGraceMs = 1500, transferDelayMs = 4000, watchdogMs = 20000,
+  silenceMs = 30000, waitSilenceMs = 120000, silenceCheckMs = 5000, log = console,
 } = {}) {
   const base = (env.OPENAI_API_BASE || 'https://api.openai.com/v1').replace(/\/$/, '');
   const auth = { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' };
@@ -182,6 +189,22 @@ export function createPhoneBridge(db, {
       }, capMin * 60000);
       call.capTimer.unref?.();
     }
+    // Silent line: hang up after 30 seconds with nobody speaking, or 2 minutes if the caller asked us to hang on
+    call.lastHeard = now().getTime();
+    if (silenceCheckMs) {
+      call.silenceTimer = setInterval(() => {
+        if (call.ending || call.handedOver || calls.get(sessionId) !== call) return;
+        const quiet = now().getTime() - call.lastHeard;
+        if (quiet >= (call.askedToWait ? waitSilenceMs : silenceMs)) {
+          clearInterval(call.silenceTimer);
+          call.ending = true;
+          db.prepare("UPDATE phone_calls SET outcome = COALESCE(outcome, 'silent') WHERE call_id = ?").run(sessionId);
+          post(`/live/sessions/${sessionId}/hangup`).then(() => note(true, `The till hung up after ${Math.round(quiet / 1000)} seconds of silence`))
+            .catch((e) => { note(false, "The till couldn't hang up a silent call, so it closed the session", e.message); send({ type: 'session.close' }); });
+        }
+      }, silenceCheckMs);
+      call.silenceTimer.unref?.();
+    }
     const send = (msg) => ws.readyState === 1 && ws.send(JSON.stringify({ event_id: `till_${sessionId}_${++call.n}`, ...msg }));
     const ctx = {
       callId: sessionId, callerPhone: caller, broadcast,
@@ -214,6 +237,16 @@ export function createPhoneBridge(db, {
           call.byeTimer = setTimeout(() => { call.byeTimer = null; ctx.hangup('after the goodbye'); }, byeHangupDelayMs);
         }
       }
+      // Anyone speaking, or the backend working on something, counts as the line not being silent
+      if (/transcript\.delta$|speech_started|^response\.event$/.test(msg.type || '')) call.lastHeard = now().getTime();
+      // "Bear with me" gives them 2 minutes; once they're back talking (a new turn without it), it's 30 seconds again
+      if (msg.type === 'session.output_transcript.delta') call.newTurn = true;
+      if (msg.type === 'session.input_transcript.delta' && typeof msg.delta === 'string') {
+        if (call.newTurn) { call.heard = ''; call.newTurn = false; }
+        call.heard = ((call.heard || '') + msg.delta).slice(-200);
+        if (WAIT.test(call.heard)) call.askedToWait = true;
+        else if (call.heard.trim().split(/\s+/).length >= 3) call.askedToWait = false;
+      }
       if (msg.type === 'session.input_transcript.delta' && call.byeTimer) { clearTimeout(call.byeTimer); call.byeTimer = null; call.said = ''; }
       // Keep the conversation for the till's Phone screen: one line per turn, shown live while the call is on
       if (/^session\.(input|output)_transcript\.delta$/.test(msg.type) && typeof msg.delta === 'string' && msg.delta) {
@@ -241,7 +274,7 @@ export function createPhoneBridge(db, {
           db.prepare('UPDATE phone_calls SET usage = ?, cost_pence = ? WHERE call_id = ?').run(JSON.stringify({ voice: usage, backend_tokens: call.tokens }).slice(0, 4000), cost, sessionId);
         } catch (e) { log.error('Phone call cost', e.message); }
         broadcast('phone.call', { ended: true, call_id: sessionId });
-        ws.close(); clearTimeout(call.capTimer); calls.delete(sessionId); return;
+        ws.close(); clearTimeout(call.capTimer); clearInterval(call.silenceTimer); calls.delete(sessionId); return;
       }
       if (msg.type !== 'response.event' || !msg.event) return;
       const ev = msg.event;
@@ -296,7 +329,7 @@ export function createPhoneBridge(db, {
     ws.on('open', () => note(true, 'Connected to the call; the till is answering its questions'));
     ws.on('close', (code, reason) => {
       if (calls.get(sessionId) !== call) return; // closed normally after session.closed
-      clearTimeout(call.capTimer); calls.delete(sessionId);
+      clearTimeout(call.capTimer); clearInterval(call.silenceTimer); calls.delete(sessionId);
       call.summarise();
       note(false, 'The till lost its connection to the call', `code ${code}${reason?.length ? `: ${reason.toString().slice(0, 200)}` : ''}`);
     });
