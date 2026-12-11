@@ -136,6 +136,9 @@ function connect() {
     if (type === 'phone.alert') { toast(`URGENT from the phone: ${data?.summary || ''}`); loadPhoneDesk().catch(() => {}); }
     if (type === 'phone.transcript') addTranscript(data);
     if (type === 'phone.callback' || type === 'phone.call') loadPhoneDesk().then(() => { if ($('#phoneDialog').open && phoneDesk.tab === 'today') renderPhoneDesk(); }).catch(() => {});
+    if (type === 'booking.alert') toast(data?.kind === 'cancelled'
+      ? `Booking cancelled online: ${data.booking.customer_name}, ${data.booking.party_size} at ${data.booking.time} on ${niceDate(data.booking.date)}`
+      : `New online booking: ${data.booking.customer_name}, ${data.booking.party_size} at ${data.booking.time} on ${niceDate(data.booking.date)}${data.booking.allergy_notes ? `. Allergies: ${data.booking.allergy_notes}` : ''}`);
     if (type === 'bookings.updated' && $('#phoneDialog').open) Promise.all([loadBookings(), loadPhoneDesk()]).then(renderPhoneDesk).catch(() => {});
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; readPhoneSettings(data); renderBasket(); }
     if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
@@ -344,7 +347,7 @@ async function patchSettings(patch) {
 }
 
 // ---------- Phone desk ----------
-const phoneDesk = { tab: 'today', data: null, bookingsDate: null, bookings: [] };
+const phoneDesk = { tab: 'today', data: null, bookingsDate: null, bookings: [], day: null };
 const PHONE_CAPS = [['bookings', 'Table bookings'], ['transfers', 'Put callers through to staff'], ['callbacks', 'Take callback requests'],
   ['feedback', 'Take feedback and complaints'], ['cafe_info', 'Answer café questions'], ['slam_info', 'Answer Scran Slam questions'], ['payment_links', 'Text payment links (not built yet)']];
 const CAFE_TOPICS = ['location', 'parking', 'accessibility', 'facilities', 'table_reservations', 'walk_ins', 'dogs', 'children', 'dietary_options', 'gift_cards', 'events', 'general'];
@@ -383,7 +386,8 @@ loadPhoneDesk().catch(() => {});
 setInterval(() => { if (!document.hidden) loadPhoneDesk().catch(() => {}); }, 15000);
 async function loadBookings() {
   phoneDesk.bookingsDate ||= localDate();
-  phoneDesk.bookings = (await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`)).bookings;
+  phoneDesk.day = await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`);
+  phoneDesk.bookings = phoneDesk.day.bookings;
 }
 
 // The phone line's real bill this month (only when the server has OPENAI_ADMIN_KEY)
@@ -490,16 +494,28 @@ function renderPhoneDesk() {
       </details>`;
     for (const id of phoneDesk.openCalls) loadTranscript(id);
   } else if (phoneDesk.tab === 'bookings') {
+    const day = phoneDesk.day || { blocks: [], slots: [], times: [], tables: 0, closed_dates: [] };
+    const closed = day.closed_dates.includes(phoneDesk.bookingsDate) || !day.times.length;
+    const live = phoneDesk.bookings.filter((b) => b.status !== 'cancelled');
     body.innerHTML = `
       <div class="phone-datebar"><button type="button" class="ghost" data-bday="-1">‹</button><input type="date" id="bkDate" value="${phoneDesk.bookingsDate}"><button type="button" class="ghost" data-bday="1">›</button>
-        <span class="muted">${phoneDesk.bookings.filter((b) => b.status !== 'cancelled').reduce((n, b) => n + b.party_size, 0)} people booked</span></div>
+        <span class="muted">${live.reduce((n, b) => n + b.party_size, 0)} people in ${live.length} ${live.length === 1 ? 'booking' : 'bookings'}${closed ? ' · <b>closed for bookings</b>' : ''}</span></div>
+      ${day.slots.length ? `<div class="bk-grid" aria-label="Tables free at each time">${day.slots.map((x) => `<span class="${x.tables_free ? '' : 'full'}"><b>${esc(x.time)}</b>${x.tables_free}/${day.tables}</span>`).join('')}</div>` : ''}
       ${phoneDesk.bookings.map(bookingRow).join('') || '<p class="muted">No bookings this day.</p>'}
+      ${day.blocks.length ? `<h3 class="phone-h">Not taking bookings</h3>${day.blocks.map((k) => `<div class="phone-row"><div><b>${k.from_time === '00:00' && k.to_time === '24:00' ? 'All day' : `${esc(k.from_time)} to ${esc(k.to_time)}`}</b>${k.reason ? ` · ${esc(k.reason)}` : ''}</div><button type="button" class="ghost" data-unblock="${k.id}">Reopen</button></div>`).join('')}` : ''}
       <h3 class="phone-h">Add a booking</h3>
-      <form id="bkForm" class="phone-form">
-        <input name="time" type="time" required value="12:00"><input name="party_size" type="number" min="1" max="100" required placeholder="People" value="2">
+      ${day.times.length ? `<form id="bkForm" class="phone-form">
+        <select name="time" required>${day.times.map((t) => `<option ${t === '12:00' ? 'selected' : ''}>${t}</option>`).join('')}</select><input name="party_size" type="number" min="1" max="100" required placeholder="People" value="2">
         <input name="customer_name" required placeholder="Name" maxlength="60"><input name="customer_phone" placeholder="Phone" maxlength="30">
-        <input name="requirements" placeholder="Highchair, wheelchair…" maxlength="300"><button type="submit" class="primary">Book</button>
-      </form>`;
+        <input name="requirements" placeholder="Allergies, highchair, wheelchair…" maxlength="300"><button type="submit" class="primary">Book</button>
+      </form>` : '<p class="muted">No booking times this day (closed, or no opening hours).</p>'}
+      <h3 class="phone-h">Stop bookings</h3>
+      <form id="blockForm" class="phone-form">
+        <input name="from_time" type="time" step="1800" aria-label="From"><input name="to_time" type="time" step="1800" aria-label="To">
+        <input name="reason" placeholder="Why (staff only)" maxlength="200"><button type="submit" class="ghost">Block these times</button>
+        <button type="button" class="ghost" data-closeday="1">Close the whole day</button>
+      </form>
+      <p class="muted">Bookings already made stay put: ring them if they need to move. Closing a day also stops the phone line and the website taking bookings for it.</p>`;
   } else if (phoneDesk.tab === 'settings') {
     const caps = p.ai_capabilities || {}; const hrs = p.opening_hours || {};
     body.innerHTML = `
@@ -528,8 +544,9 @@ function renderPhoneDesk() {
         <label class="span">Special days <small class="muted">One per line: 2026-12-25 closed, or 2026-12-24 09:00-12:00</small>
           <textarea name="special_hours" rows="3">${esc(Object.entries(p.special_hours || {}).map(([dte, h]) => `${dte} ${h || 'closed'}`).join('\n'))}</textarea></label>
         <h3 class="phone-h span">Table bookings</h3>
-        <label>Seats we can book at once<input name="booking_seats" type="number" min="1" value="${p.booking_seats}"></label>
-        <label>Biggest party the phone can book<input name="booking_max_party" type="number" min="1" value="${p.booking_max_party}"></label>
+        <label>Tables we take bookings for<input name="booking_tables" type="number" min="1" value="${p.booking_tables}"></label>
+        <label>Seats at each table<input name="booking_table_seats" type="number" min="1" value="${p.booking_table_seats}"></label>
+        <label>Biggest party the phone and website book<input name="booking_max_party" type="number" min="1" value="${p.booking_max_party}"></label>
         <label>A booking lasts (minutes)<input name="booking_duration_minutes" type="number" min="15" value="${p.booking_duration_minutes}"></label>
         <label>Times every (minutes)<input name="booking_slot_minutes" type="number" min="5" value="${p.booking_slot_minutes}"></label>
         <label>Last booking, minutes before close<input name="booking_last_minutes" type="number" min="0" value="${p.booking_last_minutes}"></label>
@@ -559,10 +576,13 @@ function renderPhoneDesk() {
   }
 }
 
+const BOOKED_BY = { online: 'booked online', ai_telephone: 'booked by phone', till: 'booked on the till' };
 function bookingRow(b) {
-  const st = { confirmed: '', arrived: 'Arrived', no_show: 'No show', cancelled: 'Cancelled' }[b.status];
-  return `<div class="phone-row booking ${esc(b.status)}"><div><b>${esc(b.time)}</b> ${esc(b.customer_name)} · ${b.party_size} ${b.party_size === 1 ? 'person' : 'people'}${b.purpose && b.purpose !== 'general_visit' ? ` · ${esc(topicLabel(b.purpose))}` : ''}${st ? ` · <i>${st}</i>` : ''}
-    <small>${esc(b.ref)}${b.date !== localDate() ? ` · ${niceDate(b.date)}` : ''}${b.customer_phone ? ` · ${esc(ukPhone(b.customer_phone))}` : ''}${b.requirements ? ` · ${esc(b.requirements)}` : ''}${b.notes ? ` · ${esc(b.notes)}` : ''}${b.source === 'ai_telephone' ? ' · booked by phone' : ''}</small></div>
+  const st = { confirmed: '', arrived: 'Arrived', no_show: 'No show', cancelled: b.cancelled_by === 'guest' ? 'Cancelled by guest' : 'Cancelled' }[b.status];
+  const tables = b.tables?.length ? ` · table${b.tables.length > 1 ? 's' : ''} ${b.tables.join(' + ')}` : '';
+  return `<div class="phone-row booking ${esc(b.status)}"><div><b>${esc(b.time)}</b> ${esc(b.customer_name)} · ${b.party_size} ${b.party_size === 1 ? 'person' : 'people'}${tables}${b.slam_count ? ` · ${b.slam_count} doing the Slam` : b.purpose && b.purpose !== 'general_visit' ? ` · ${esc(topicLabel(b.purpose))}` : ''}${st ? ` · <i>${st}</i>` : ''}
+    ${b.allergy_notes ? `<small class="bk-allergy">Allergies: ${esc(b.allergy_notes)}</small>` : ''}
+    <small>${esc(b.ref)}${b.date !== localDate() ? ` · ${niceDate(b.date)}` : ''}${b.customer_phone ? ` · ${esc(ukPhone(b.customer_phone))}` : ''}${b.requirements ? ` · ${esc(b.requirements)}` : ''}${b.notes ? ` · ${esc(b.notes)}` : ''}${BOOKED_BY[b.source] ? ` · ${BOOKED_BY[b.source]}` : ''}${b.guest_text && b.guest_text.includes('failed') ? ` · <b>${esc(b.guest_text)}</b>` : ''}</small></div>
     ${b.status === 'confirmed' ? `<span class="phone-acts"><button type="button" class="ghost" data-bk="${b.id}" data-st="arrived">Arrived</button><button type="button" class="ghost" data-bk="${b.id}" data-st="no_show">No show</button><button type="button" class="ghost" data-bk="${b.id}" data-st="cancelled">Cancel</button></span>`
       : `<span class="phone-acts"><button type="button" class="ghost" data-bk="${b.id}" data-st="confirmed">Undo</button></span>`}</div>`;
 }
@@ -625,12 +645,18 @@ $('#phoneBody').addEventListener('click', async (e) => {
     catch (err) { b.disabled = false; b.textContent = '📞 Send to Scran phone'; showPhoneError(err.message); }
     return;
   }
-  if (!b || !(b.dataset.cbDone || b.dataset.fbDone || b.dataset.bk || b.dataset.bday)) return; // e.g. a form's submit button
+  if (!b || !(b.dataset.cbDone || b.dataset.fbDone || b.dataset.bk || b.dataset.bday || b.dataset.unblock || b.dataset.closeday)) return; // e.g. a form's submit button
   showPhoneError('');
   try {
     if (b.dataset.cbDone) { await api(`api/phone-admin/callbacks/${b.dataset.cbDone}/done`, { method: 'POST', body: JSON.stringify({ done_by: state.takenBy || null }) }); await loadPhoneDesk(); }
     if (b.dataset.fbDone) { await api(`api/phone-admin/feedback/${b.dataset.fbDone}/done`, { method: 'POST', body: '{}' }); await loadPhoneDesk(); }
     if (b.dataset.bk) { await api(`api/phone-admin/bookings/${b.dataset.bk}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.st }) }); await Promise.all([loadBookings(), loadPhoneDesk()]); }
+    if (b.dataset.unblock) { await api(`api/phone-admin/blocks/${b.dataset.unblock}`, { method: 'DELETE' }); await loadBookings(); }
+    if (b.dataset.closeday) {
+      const reason = b.closest('form')?.querySelector('[name=reason]')?.value || '';
+      const r = await api('api/phone-admin/blocks', { method: 'POST', body: JSON.stringify({ date: phoneDesk.bookingsDate, reason, created_by: state.takenBy || null }) });
+      await loadBookings(); toast(r.bookings_in_place ? `Closed. ${r.bookings_in_place} booking${r.bookings_in_place > 1 ? 's are' : ' is'} still in place: ring them.` : 'Closed for bookings');
+    }
     if (b.dataset.bday) {
       const d = new Date(`${phoneDesk.bookingsDate}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + Number(b.dataset.bday));
       phoneDesk.bookingsDate = d.toISOString().slice(0, 10); await loadBookings();
@@ -647,12 +673,17 @@ $('#phoneBody').addEventListener('submit', async (e) => {
         customer_name: f.get('customer_name'), customer_phone: f.get('customer_phone'), requirements: f.get('requirements') }) });
       await loadBookings(); renderPhoneDesk(); toast('Booked');
     }
+    if (e.target.id === 'blockForm') {
+      if (!f.get('from_time') || !f.get('to_time')) throw new Error('Pick a from and a to time, or close the whole day');
+      const r = await api('api/phone-admin/blocks', { method: 'POST', body: JSON.stringify({ date: phoneDesk.bookingsDate, from_time: f.get('from_time'), to_time: f.get('to_time'), reason: f.get('reason'), created_by: state.takenBy || null }) });
+      await loadBookings(); renderPhoneDesk(); toast(r.bookings_in_place ? `Blocked. ${r.bookings_in_place} booking${r.bookings_in_place > 1 ? 's are' : ' is'} still in place: ring them.` : 'Blocked');
+    }
     if (e.target.id === 'phoneSetForm') {
       const special = {};
       for (const line of String(f.get('special_hours') || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
         const [dte, h = ''] = line.split(/\s+/); special[dte] = /^closed$/i.test(h) ? '' : h;
       }
-      const nums = ['booking_seats', 'booking_max_party', 'booking_duration_minutes', 'booking_slot_minutes', 'booking_last_minutes', 'booking_days_ahead', 'phone_min_wait_minutes', 'phone_minutes_per_queued_order', 'delivery_extra_minutes',
+      const nums = ['booking_tables', 'booking_table_seats', 'booking_max_party', 'booking_duration_minutes', 'booking_slot_minutes', 'booking_last_minutes', 'booking_days_ahead', 'phone_min_wait_minutes', 'phone_minutes_per_queued_order', 'delivery_extra_minutes',
         'phone_cap_calls_per_caller', 'phone_cap_calls_per_day', 'phone_cap_live_calls', 'phone_cap_call_minutes', 'phone_cost_per_minute_pence', 'phone_max_item_quantity'];
       const ok = await patchSettings({
         staff_phone_number: f.get('staff_phone_number'), phone_greeting: f.get('phone_greeting'), delivery_postcodes: f.get('delivery_postcodes'),
