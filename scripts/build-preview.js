@@ -81,6 +81,17 @@ const shim = `
   };
   let pid = 0;
   const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+  // Scheduled orders (same rules as the server): held off the kitchen until 30 minutes before they're due
+  const LEAD_MS = (settings.scheduled_lead_minutes ?? 30) * 60000;
+  const held = (o) => !!o.scheduled_for && Date.parse(o.scheduled_for) - LEAD_MS > Date.now();
+  const checkWhen = (iso) => {
+    if (!iso) return null;
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) throw new Error('Pick a time for the scheduled order');
+    if (t < Date.now() - 60000) throw new Error('That time has already gone. Pick a later time.');
+    if (t > Date.now() + 8 * 86400000) throw new Error('Orders can only be scheduled up to 7 days ahead');
+    return new Date(t).toISOString();
+  };
   // Pretend cards so the preview shows returning customers (the real reader gives Square's card fingerprint)
   const DEMO_CARDS = [{ fingerprint: 'visa', brand: 'VISA', last4: '4242' }, { fingerprint: 'mc', brand: 'MASTERCARD', last4: '5100' }, { fingerprint: 'amex', brand: 'AMERICAN_EXPRESS', last4: '0005' }];
   const fingerprints = new Map(); // payment id → card fingerprint (kept off the order, like the server)
@@ -149,7 +160,7 @@ const shim = `
   };
   // Takes one payment (cash or card); the order goes to the kitchen once it is fully paid
   const pay = (o, method, amount, extra = {}) => {
-    const topUp = ['new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
+    const topUp = ['scheduled', 'new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
     if (o.status !== 'pending_payment' && !topUp) throw new Error('Order is not waiting for payment');
     const amt = amount == null ? o.remaining_pence : Number(amount);
     if (!(amt > 0)) throw new Error('Enter an amount to pay');
@@ -169,7 +180,8 @@ const shim = `
     if (o.remaining_pence > 0) { setTimeout(() => emit('order.updated', o)); return false; }
     const methods = new Set(o.payments.map(p => p.method));
     o.payment_method = o.payment_method !== 'split' && methods.size === 1 ? method : 'split';
-    o.status = 'new'; refresh(o); setTimeout(() => emit('order.created', o)); return true;
+    o.status = held(o) ? 'scheduled' : 'new'; if (o.scheduled_for && o.status === 'new') o.released_at = new Date().toISOString();
+    refresh(o); setTimeout(() => emit('order.created', o)); return true;
   };
   const cardState = (o) => {
     const c = checkouts.get(o.card_checkout_id);
@@ -214,7 +226,7 @@ const shim = `
   const lineText = (l) => l.quantity + 'x ' + l.name + (l.modifiers && l.modifiers.length ? ', ' + l.modifiers.map(m => m.name).join(', ') : '') + (l.notes ? ' ("' + l.notes + '")' : '');
   // Front of house changes an order in the kitchen (same rules as the server's amendOrder)
   const amend = (o, body) => {
-    if (!['new', 'preparing', 'ready'].includes(o.status)) throw new Error('Only orders in the kitchen can be amended');
+    if (!['scheduled', 'new', 'preparing', 'ready'].includes(o.status)) throw new Error('Only orders in the kitchen can be amended');
     const at = new Date().toISOString(); const changes = [];
     const live = o.lines.filter(l => !l.removed_at);
     const remove = (body.remove || []).map(Number);
@@ -470,7 +482,7 @@ const shim = `
       if (!String(body.reason || '').trim()) throw new Error(m[2] === 'comp' ? 'Say why the bill is comped' : 'Say why the bill is voided');
       if (m[2] === 'comp') {
         if (o.status !== 'pending_payment' || o.paid_pence > 0) throw new Error('Only unpaid bills can be comped. Void a paid bill instead.');
-        Object.assign(o, { loyalty_reward_pence: 0, loyalty_sausages_used: 0, discount_kind: 'comp', discount_value: 100, discount_pence: o.subtotal_pence, discount_reason: body.reason, total_pence: 0, payment_method: 'comp', status: 'new' });
+        Object.assign(o, { loyalty_reward_pence: 0, loyalty_sausages_used: 0, discount_kind: 'comp', discount_value: 100, discount_pence: o.subtotal_pence, discount_reason: body.reason, total_pence: 0, payment_method: 'comp', status: held(o) ? 'scheduled' : 'new' });
         refresh(o); setTimeout(() => emit('order.created', o)); return json(o);
       }
       if (o.status === 'cancelled') throw new Error('Order is already void');
@@ -484,6 +496,20 @@ const shim = `
       if (m[2] === 'card') return json({ checkout: cardState(o), order: o });
       if (m[2] === 'card/cancel') { const c = checkouts.get(o.card_checkout_id); if (Date.now() - c.at < 4000) c.cancelled = true; return json({ checkout: cardState(o), order: o }); }
       if (m[2] === 'cash') { pay(o, 'cash', null, { cash: body.cash_tendered_pence }); return json(o); }
+    }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(release|schedule)$/))) {
+      const o = orders.find(x => x.id === Number(m[1])); const at = new Date().toISOString();
+      if (m[2] === 'release') {
+        if (o.status !== 'scheduled') throw new Error('That order is not waiting for its time');
+        Object.assign(o, { status: 'new', released_at: at, updated_at: at });
+      } else {
+        if (!['scheduled', 'pending_payment', 'new'].includes(o.status)) throw new Error('The kitchen has started this order, so its time can’t be changed');
+        o.scheduled_for = checkWhen(body.scheduled_for);
+        if (!o.scheduled_for) throw new Error('Pick a time for the scheduled order');
+        if (o.status !== 'pending_payment') { o.status = held(o) ? 'scheduled' : 'new'; o.released_at = o.status === 'new' ? (o.released_at || at) : null; }
+        o.updated_at = at;
+      }
+      refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'PATCH') {
       const o = orders.find(x => x.id === Number(m[1])); o.status = body.status; refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
@@ -515,12 +541,15 @@ const shim = `
       const total = subtotal - disc.pence - reward;
       const now = new Date().toISOString();
       const card = body.payment_method === 'card' || body.payment_method === 'split';
+      const scheduledFor = checkWhen(body.scheduled_for);
       const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, taken_by: body.taken_by || null, table_ref: body.table_ref || null, group_id: null, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
+        scheduled_for: scheduledFor, released_at: null,
         status: card ? 'pending_payment' : 'new', payment_method: body.payment_method, subtotal_pence: subtotal, total_pence: total,
         discount_kind: disc.kind, discount_value: disc.value, discount_pence: disc.pence, discount_reason: disc.reason, payments: [],
         customer_id: m0 ? m0.id : null, loyalty_reward_pence: reward, loyalty_sausages_used: reward ? 5 : 0,
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
       if (body.payment_method === 'cash' && total > 0) o.payments.push({ id: ++pid, method: 'cash', amount_pence: total, cash_tendered_pence: body.cash_tendered_pence ?? null, at: now });
+      if (!card && held(o)) o.status = 'scheduled'; else if (!card && scheduledFor) o.released_at = now;
       refresh(o);
       orders.unshift(o); refresh(o);
       if (body.link_to_order_id) group(o, orders.find(x => x.id === body.link_to_order_id));

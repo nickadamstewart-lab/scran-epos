@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { getMenu, importMenu, setCategoryOrder, setItemOrder, addMenuItem, amendOrder, popularItems, customerInsight, planRefund, recordRefunds, listTransactions, LOYALTY, getCustomer, searchCustomers, createCustomer, updateCustomer, setItemSoldOut, setItemStock, stockSignature, createOrder, getOrder, listOrders, setOrderStatus, londonDay,
   setCardCheckout, markCardPaid, payPendingWithCash, getSettings, updateSettings, getTables, setTables, linkOrders, unlinkOrder,
-  recordPayment, compOrder, voidOrder, dayReport, OrderError } from './db.js';
+  recordPayment, compOrder, voidOrder, dayReport, releaseOrder, releaseDueOrders, rescheduleOrder, OrderError } from './db.js';
 
 import { mountKds, getStaff } from './kds.js';
 import { mountManagement } from './management.js';
@@ -163,9 +163,30 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
     res.json(tables);
   });
 
+  // upcoming=1: today's orders plus any scheduled for later days
   app.get('/api/orders', (req, res) => {
     const day = req.query.day === 'all' ? undefined : (req.query.day || londonDay());
-    res.json(listOrders(db, { status: req.query.status, day }));
+    res.json(listOrders(db, { status: req.query.status, day, upcoming: req.query.upcoming === '1' }));
+  });
+
+  // Scheduled orders go to the kitchen screens on their own, 30 minutes before they're due (setting scheduled_lead_minutes)
+  const releaseDue = () => {
+    try { for (const o of releaseDueOrders(db)) broadcast('order.updated', o); } catch (e) { console.error('Releasing scheduled orders', e); }
+  };
+  if (options.scheduleTimer !== false) { releaseDue(); setInterval(releaseDue, options.releaseEveryMs || 15000).unref?.(); }
+  // Staff send a scheduled order through early
+  app.post('/api/orders/:id/release', (req, res) => {
+    const o = releaseOrder(db, Number(req.params.id));
+    if (!o) return res.status(404).json({ error: 'Not found' });
+    broadcast('order.updated', o);
+    res.json(o);
+  });
+  // { scheduled_for: ISO time } change when it's wanted
+  app.put('/api/orders/:id/schedule', (req, res) => {
+    const o = rescheduleOrder(db, Number(req.params.id), req.body.scheduled_for);
+    if (!o) return res.status(404).json({ error: 'Not found' });
+    broadcast('order.updated', o);
+    res.json(o);
   });
 
   app.get('/api/orders/:id', (req, res) => {

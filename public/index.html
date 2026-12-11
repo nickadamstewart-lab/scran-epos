@@ -128,6 +128,14 @@
   <dialog id="payDialog" class="sheet">
     <form method="dialog" id="payForm">
       <header><h2>Take payment</h2><span class="price big" id="payTotal"></span></header>
+      <div class="when-row">
+        <div class="when-seg" id="whenSeg"><button type="button" data-when="now" class="on">Now</button><button type="button" data-when="later">🕒 Schedule for later</button></div>
+        <div class="when-pick" id="whenPick" hidden>
+          <select id="whenDay" aria-label="Day"></select>
+          <input id="whenTime" type="time" step="300" aria-label="Time">
+          <span class="meta" id="whenNote"></span>
+        </div>
+      </div>
       <div id="deliveryFields" hidden>
         <label class="notes">Phone number <input id="custPhone" type="tel" inputmode="tel" maxlength="20" autocomplete="off"></label>
         <label class="notes">Delivery address <input id="custAddress" maxlength="160" autocomplete="off" placeholder="House number, street, postcode"></label>
@@ -138,6 +146,7 @@
         <button type="button" data-pay="cash" class="pay-cash">Cash</button>
         <button type="button" data-pay="split" class="pay-split">Split bill<small>pay in parts</small></button>
         <button type="button" data-pay="comp" class="pay-comp">Comp<small>on the house</small></button>
+        <button type="button" data-pay="unpaid" class="pay-later" id="payLater" hidden>Pay later<small>when they collect</small></button>
       </div>
       <div class="reasons" id="compPanel" hidden>
         <p class="notes">Why is it comped?</p>
@@ -394,7 +403,7 @@
     <header><h2>Orders</h2><div class="floor-head-btns"><button class="ghost" id="ordersClose">Close</button></div></header>
     <div class="orders-bar">
       <div class="order-filter" id="orderFilter">
-        <button data-f="open" class="on">Live <span id="liveCount"></span></button><button data-f="done">Completed</button><button data-f="void">Voided</button><button data-f="all">All</button><button data-f="tx">Transactions</button>
+        <button data-f="open" class="on">Live <span id="liveCount"></span></button><button data-f="scheduled">Scheduled <span id="schedCount"></span></button><button data-f="done">Completed</button><button data-f="void">Voided</button><button data-f="all">All</button><button data-f="tx">Transactions</button>
       </div>
       <div class="orders-find">
         <input id="ordersQ" type="search" maxlength="40" autocomplete="off" placeholder="Order no., name or card last 4">
@@ -403,6 +412,18 @@
     </div>
     <p class="meta" id="ordersNote" hidden></p>
     <ul class="order-list" id="orderList"></ul>
+  </dialog>
+
+  <!-- Change when a scheduled order is wanted -->
+  <dialog id="schedDialog" class="sheet">
+    <header><h2 id="schedTitle">Change time</h2></header>
+    <div class="when-pick">
+      <select id="schedDay" aria-label="Day"></select>
+      <input id="schedTime" type="time" step="300" aria-label="Time">
+      <span class="meta" id="schedNote"></span>
+    </div>
+    <p class="error" id="schedError" hidden></p>
+    <footer><button type="button" class="ghost" id="schedCancel">Cancel</button><button type="button" class="primary" id="schedSave">Save time</button></footer>
   </dialog>
 
   <script type="module" src="till.js"></script>

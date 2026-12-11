@@ -13,6 +13,7 @@ const liveLines = (o) => o.lines.filter((l) => !l.removed_at);
 const chefsOf = (o) => [...new Set(Object.values(o.claims || {}).map((id) => STAFF.find((s) => s.id === id)?.name).filter(Boolean))];
 const stageOf = (o) => {
   if (o.status === 'pending_payment') return 'paying';
+  if (o.status === 'scheduled') return 'scheduled';
   if (['ready', 'collected', 'cancelled'].includes(o.status)) return o.status;
   if (liveLines(o).some((l) => l.done)) return 'cooking';
   return o.status === 'preparing' || Object.keys(o.claims || {}).length ? 'started' : 'placed';
@@ -26,7 +27,7 @@ const trackView = (o) => {
     chefs: settings.chef_names_on_tracker ? chefsOf(o) : [],
     items_done: liveLines(o).filter((l) => l.done).length, items_total: liveLines(o).length,
     lines: liveLines(o).map((l) => ({ qty: l.quantity, name: l.name, done: !!l.done })),
-    placed_at: o.created_at, ready_at: ready?.at || null, today: true,
+    placed_at: o.created_at, scheduled_for: o.scheduled_for || null, ready_at: ready?.at || null, today: true,
     member: m ? { first_name: first(o.customer_name), sausages: m.sausages, earned: Math.floor((o.total_pence - (o.refunded_pence || 0)) / 1000), reward_ready: m.reward_ready } : null,
     would_earn: Math.floor((o.total_pence - (o.refunded_pence || 0)) / 1000),
     loyalty: { per_sausage_pence: 1000, sausages_for_reward: 5, reward_pence: 500 },
@@ -49,6 +50,8 @@ const setStatus = (o, status) => { o.status = status; o.updated_at = new Date().
 setInterval(() => {
   if (window.__kitchenPaused) return;
   const now = Date.now();
+  // Scheduled orders reach the kitchen 30 minutes before they're due
+  for (const o of orders) if (o.status === 'scheduled' && Date.parse(o.scheduled_for) - LEAD_MS <= now) { o.released_at = new Date().toISOString(); setStatus(o, 'new'); emit('order.updated', o); }
   for (const o of orders) {
     if (!['new', 'preparing'].includes(o.status)) { kitchen.delete(o.id); continue; }
     if (!kitchen.has(o.id)) { kitchen.set(o.id, now + 6000); continue; }

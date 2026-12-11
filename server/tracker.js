@@ -57,11 +57,12 @@ export function chefNames(db, order) {
 }
 
 /**
- * Where the order is: paying | placed (in the kitchen, not started) | started (someone's picked it up)
+ * Where the order is: paying | scheduled (booked for later) | placed (in the kitchen, not started) | started (someone's picked it up)
  * | cooking (items being ticked off) | ready | collected | cancelled
  */
 export function trackStage(order) {
   if (order.status === 'pending_payment') return 'paying';
+  if (order.status === 'scheduled') return 'scheduled'; // booked for later, not in the kitchen yet
   if (['ready', 'collected', 'cancelled'].includes(order.status)) return order.status;
   const live = (order.lines || []).filter((l) => !l.removed_at);
   if (live.some((l) => l.done)) return 'cooking';
@@ -90,6 +91,7 @@ export function trackView(db, raw) {
     items_total: live.length,
     lines: live.map((l) => ({ qty: l.quantity, name: l.name, done: l.done })),
     placed_at: order.paid_at || order.created_at,
+    scheduled_for: order.scheduled_for || null,
     ready_at: readyAt,
     today: order.business_day === londonDay(),
     // The name on this order, not the member's: a phone number typed in here mustn't reveal whose it is

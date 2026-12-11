@@ -73,7 +73,8 @@ dialog footer { display: flex; gap: 10px; justify-content: flex-end; align-items
 .qty button { width: 48px; height: 48px; background: var(--panel2); font-size: 22px; }
 .qty span { font-size: 20px; font-weight: 700; min-width: 24px; text-align: center; }
 
-.pay-methods { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 12px; margin-top: 16px; }
+.pay-methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-top: 16px; }
+.pay-methods button[hidden] { display: none; }
 .pay-methods button { padding: 26px; font-size: 22px; font-weight: 800; background: var(--panel2); border: 3px solid transparent; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .pay-methods small { font-size: 13px; color: var(--muted); font-weight: 400; }
 .pay-methods button.on { border-color: var(--accent); }
@@ -479,3 +480,13 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .printer-setup code { background: var(--panel2); padding: 2px 6px; border-radius: 6px; user-select: all; }
 #printerBody .check { display: flex; gap: 10px; align-items: center; font-size: 16px; }
 #printerBody .check input { width: 22px; height: 22px; }
+/* Scheduled orders */
+.when-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 4px; }
+.when-seg { display: flex; gap: 6px; }
+.when-seg button { padding: 10px 16px; background: var(--panel2); font-weight: 600; }
+.when-seg button.on { background: var(--accent); color: var(--on-accent); }
+.when-pick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.when-pick select, .when-pick input { width: auto; margin: 0; font: inherit; font-size: 18px; padding: 10px 12px; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; color-scheme: dark; }
+.status.scheduled { background: #0e7c86; }
+.due { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: #0e7c86; color: #fff; font-weight: 700; font-size: 13px; }
+.sched-note { color: #5fc9d2; }

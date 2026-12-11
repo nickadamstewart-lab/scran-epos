@@ -54,6 +54,7 @@ button:disabled { opacity: .4; cursor: default; }
 .type.takeaway { background: #555; }
 .type.collection { background: #c9861a; color: #111; }
 .type.delivery { background: #8a3fd1; }
+.sched { padding: 2px 9px; border-radius: 999px; font-weight: 800; font-size: 12px; background: #0e7c86; color: #fff; letter-spacing: .03em; }
 .status { color: rgba(255,255,255,.75); }
 .unpaid { background: #fff; color: #111; padding: 2px 8px; border-radius: 999px; font-weight: 800; font-size: 12px; }
 .t-info { padding: 8px 12px 0; font-size: 14px; color: #ffcf8a; }

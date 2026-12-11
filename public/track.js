@@ -72,10 +72,11 @@
     $('#tName').textContent = v.name ? `· ${v.name}` : '';
     const chefs = v.chefs.length ? v.chefs.join(' & ') : null;
     const eatIn = v.order_type === 'eat_in';
-    const stage = v.stage === 'collected' ? 'ready' : v.stage;
+    const stage = v.stage === 'collected' ? 'ready' : v.stage === 'scheduled' ? 'placed' : v.stage;
     const at = ORDER.indexOf(stage);
     const head = {
       paying: ['Waiting for payment', 'Your order goes to the kitchen as soon as it’s paid.'],
+      scheduled: [`Order booked for ${time(v.scheduled_for)}`, 'We’ll start making it shortly before then.'],
       placed: ['Order placed', 'It’s in the queue. The kitchen will pick it up shortly.'],
       started: [chefs ? `${chefs} is on it` : 'The kitchen has your order', 'Your order is being worked on now.'],
       cooking: ['Cooking', `${v.items_done} of ${v.items_total} done${chefs ? `. ${chefs} is making it.` : ''}`],
@@ -89,7 +90,7 @@
     $('#statusCard').className = `card status ${stage}`;
 
     const steps = [
-      ['Order placed', time(v.placed_at)],
+      [v.scheduled_for ? `Order placed, for ${time(v.scheduled_for)}` : 'Order placed', time(v.placed_at)],
       [chefs ? `Being worked on by ${chefs}` : 'Picked up by the kitchen', ''],
       ['Cooking', at >= 2 && v.items_total ? `${v.items_done} of ${v.items_total} done` : '', at === 2 ? v.items_done / Math.max(1, v.items_total) : null],
       [eatIn ? 'Ready' : 'Ready to collect', time(v.ready_at)],
