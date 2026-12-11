@@ -302,13 +302,20 @@
   <dialog id="adminDialog" class="sheet">
     <header><h2>Admin</h2></header>
     <div class="admin-list">
+      <button type="button" class="admin-opt" id="noSaleBtn"><b>Open the drawer</b><span>No sale: give change or check the float (it's logged)</span></button>
       <button type="button" class="admin-opt" id="moveBtn"><b>Paid in / out</b><span>Take cash out for milk, or put some in</span></button>
       <button type="button" class="admin-opt" id="cashBtn"><b>Cash up</b><span>Count the drawer, close the till, set tomorrow's float</span></button>
       <button type="button" class="admin-opt" id="adminZ"><b>Past cash ups</b><span>Z reports from earlier days</span></button>
       <button type="button" class="admin-opt" id="reportBtn"><b>End of day report</b><span>Sales, payments and refunds for the day</span></button>
+      <button type="button" class="admin-opt" id="printerBtn"><b>Receipt printer</b><span>Is it connected, test print, drawer log and set-up</span></button>
       <button type="button" class="admin-opt" id="popReset"><b>Reset popular items</b><span>Start the Popular list again from now, e.g. after test orders</span></button>
     </div>
     <footer><button type="button" class="ghost" id="adminClose">Close</button></footer>
+  </dialog>
+  <!-- Receipt printer (Star CloudPRNT) and the cash drawer plugged into it -->
+  <dialog id="printerDialog" class="sheet wide">
+    <header><h2>Receipt printer</h2><div class="floor-head-btns"><button type="button" class="ghost" id="printerClose">Close</button></div></header>
+    <div id="printerBody"></div>
   </dialog>
   <!-- Cash up: float, paid in/out, count the drawer, Z report -->
   <dialog id="cashDialog" class="sheet wide">
@@ -378,7 +385,7 @@
     <div class="ticket" id="doneNumber"></div>
     <p id="doneDetail"></p>
     <div class="cust-card" id="doneCustomer" hidden></div>
-    <button class="ghost" id="doneReceipt">Receipt</button>
+    <div class="done-receipt"><button class="ghost" id="donePrint">Print receipt</button><button class="ghost" id="doneReceipt">Show receipt</button></div>
     <button class="primary" id="doneBtn">Next order</button>
   </dialog>
 

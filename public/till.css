@@ -465,3 +465,17 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 #phoneToggle.live b { color: #fff; }
 #phoneToggle .live-count { background: #fff; color: #d62828; }
 @keyframes phone-live { 50% { box-shadow: 0 0 0 4px rgba(214, 40, 40, 0.35); } }
+
+/* Receipt printer */
+.done-receipt { display: flex; gap: 8px; justify-content: center; }
+.printer-state { display: flex; align-items: center; gap: 10px; font-size: 18px; margin: 4px 0 12px; }
+.printer-state .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); flex: none; }
+.printer-state.ok .dot { background: #1f9d55; }
+.printer-state.bad .dot { background: #d64545; }
+.printer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
+.printer-log td { padding: 6px 8px 6px 0; }
+.printer-log .failed, .printer-log .expired { color: #d64545; }
+.printer-setup ol { margin: 8px 0; padding-left: 22px; line-height: 1.6; }
+.printer-setup code { background: var(--panel2); padding: 2px 6px; border-radius: 6px; user-select: all; }
+#printerBody .check { display: flex; gap: 10px; align-items: center; font-size: 16px; }
+#printerBody .check input { width: 22px; height: 22px; }

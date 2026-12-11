@@ -291,8 +291,47 @@ const shim = `
     return undefined;
   };
   ${customerSide}
+  // Pretend receipt printer (server/printer.js): always connected, finishes each job after a moment, and shows a
+  // little note in the corner so you can see when the cash drawer would pop
+  const prJobs = []; let prId = 0;
+  const prNote = (msg) => {
+    let el = document.getElementById('pretendPrinter');
+    if (!el) { el = document.createElement('div'); el.id = 'pretendPrinter'; el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:9999;background:#1f9d55;color:#fff;padding:12px 16px;border-radius:12px;font:600 16px system-ui;box-shadow:0 6px 20px rgba(0,0,0,.35);transition:opacity .3s;opacity:0;pointer-events:none'; document.body.append(el); }
+    el.textContent = msg; el.style.opacity = 1; clearTimeout(el._t); el._t = setTimeout(() => { el.style.opacity = 0; }, 3000);
+  };
+  const prQueue = (kind, reason, extra = {}) => {
+    if (kind === 'drawer' && reason !== 'no_sale' && !settings.drawer_on_cash) return null;
+    const j = { id: ++prId, kind, reason, order_id: extra.order_id || null, by: extra.by || null, drawer: kind === 'drawer', status: 'queued', created_at: new Date().toISOString(), done_at: null, result: null };
+    prJobs.unshift(j); setTimeout(() => emit('printer.job', j));
+    setTimeout(() => { j.status = 'done'; j.done_at = new Date().toISOString(); j.result = 'OK';
+      prNote(kind === 'drawer' ? '💷 Cash drawer opened (pretend printer)' : kind === 'test' ? '🧾 Test page printed (pretend printer)' : '🧾 Receipt printed (pretend printer)'); emit('printer.job', j); }, 1200);
+    return { job: j, online: true, ever_seen: true };
+  };
+  const printerRoute = (url, method, body) => {
+    let m;
+    if (url === '/api/printer') return { online: true, ever_seen: true, last_seen: new Date().toISOString(), mac: '00:11:62:00:00:00', status_code: '200 OK', problem: null, waiting: prJobs.filter(j => j.status === 'queued').length, drawer_on_cash: settings.drawer_on_cash, recent: prJobs.slice(0, 30) };
+    if (url === '/api/printer/drawer') return prQueue('drawer', body.reason || 'no_sale', { by: body.by });
+    if (url === '/api/printer/test') return prQueue('test', 'test', { by: body.by });
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/print$/))) return prQueue('receipt', 'receipt', { order_id: Number(m[1]), by: body.by });
+    return undefined;
+  };
+  // Cash in or out of the drawer pops it, as on the real server
+  const cashDrawerAfter = async (url, opts, res) => {
+    if (!res.ok || (opts.method || 'GET') === 'GET') return;
+    url = String(url).replace(/^https?:\\/\\/[^/]+/, '').replace(/^\\.?\\/?/, '/');
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    let m;
+    if (url === '/api/orders') { const o = await res.clone().json(); if (o.status !== 'pending_payment' && o.payments.some(p => p.method === 'cash')) prQueue('drawer', 'cash_sale', { by: o.taken_by, order_id: o.id }); }
+    else if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/payments$/)) && body.method === 'cash') prQueue('drawer', 'cash_sale', { by: body.taken_by, order_id: Number(m[1]) });
+    else if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/cash$/))) prQueue('drawer', 'cash_sale', { order_id: Number(m[1]) });
+    else if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/refunds$/))) { const o = await res.clone().json(); const last = o.refunds[o.refunds.length - 1]; if (last && last.method === 'cash') prQueue('drawer', 'cash_refund', { by: body.by, order_id: o.id }); }
+    else if (url === '/api/cash/movements') prQueue('drawer', body.kind === 'paid_in' ? 'paid_in' : 'paid_out', { by: body.by });
+  };
   window.fetch = async (url, opts = {}) => {
-    try { return route(url, opts); } catch (e) { return json({ error: e.message }, 400); }
+    let res;
+    try { res = route(url, opts); } catch (e) { return json({ error: e.message }, 400); }
+    try { await cashDrawerAfter(url, opts, res); } catch { /* the pretend drawer never stops a sale */ }
+    return res;
   };
   const route = (url, opts) => {
     url = String(url).replace(/^https?:\\/\\/[^/]+/, '').replace(/^\\.?\\/?/, '/');
@@ -300,6 +339,7 @@ const shim = `
     const method = opts.method || 'GET';
     const cs = customerRoute(url, method, body); if (cs) return cs;
     let m;
+    if (url.startsWith('/api/printer') || /^\\/api\\/orders\\/\\d+\\/print$/.test(url)) { const out = printerRoute(url, method, body); if (out !== undefined) return json(out); }
     if (url.startsWith('/api/cash')) { const out = cashRoute(url, method, body); if (out !== undefined) { if (method !== 'GET') setTimeout(() => emit('cash.updated', {})); return json(out); } }
     if (url === '/api/config') return json({ card_mode: 'simulate', loyalty: LOYALTY, ...settings });
     if (url.startsWith('/api/customers?')) {
