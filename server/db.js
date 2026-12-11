@@ -4,7 +4,8 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 // pending_payment: waiting on the card reader; the kitchen never sees these
-export const ORDER_STATUSES = ['pending_payment', 'new', 'preparing', 'ready', 'collected', 'cancelled'];
+// scheduled: booked for a later time (scheduled_for); held off the kitchen screens until SCHEDULE_LEAD before it's due
+export const ORDER_STATUSES = ['pending_payment', 'scheduled', 'new', 'preparing', 'ready', 'collected', 'cancelled'];
 export const ORDER_TYPES = ['eat_in', 'takeaway', 'collection', 'delivery'];
 // card/cash: paid in full at the till. split: several payments (see order_payments).
 // comp: given free (manager's call, reason recorded). unpaid: pay later.
@@ -403,6 +404,14 @@ const MIGRATIONS = [
   { up(db) {
     if (!db.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'source')) db.exec('ALTER TABLE orders ADD COLUMN source TEXT');
   } },
+  // 11: scheduled orders. scheduled_for = when the customer wants it (ISO time); released_at = when it went to the
+  // kitchen screens (the lead time before it's due, or straight away if that's already passed)
+  { up(db) {
+    const cols = db.prepare('PRAGMA table_info(orders)').all().map((c) => c.name);
+    if (!cols.includes('scheduled_for')) db.exec('ALTER TABLE orders ADD COLUMN scheduled_for TEXT');
+    if (!cols.includes('released_at')) db.exec('ALTER TABLE orders ADD COLUMN released_at TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status)');
+  } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
@@ -441,6 +450,18 @@ export function londonDay(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(date);
+}
+/** The UK clock time of a moment, as HH:MM. */
+export const londonHHMM = (date) => date.toLocaleTimeString('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+/** The moment it's HH:MM on a date in the UK ('2026-12-10', '12:30'). */
+export function londonTime(date, hhmm) {
+  const guess = Date.parse(`${date}T${hhmm}:00Z`);
+  // The UK is on GMT or BST (an hour ahead): keep whichever reads back as the wanted clock time
+  for (const off of [0, 60]) {
+    const d = new Date(guess - off * 60000);
+    if (londonDay(d) === date && londonHHMM(d) === hhmm) return d;
+  }
+  return new Date(guess - 60 * 60000); // the hour skipped when the clocks go forward
 }
 
 function tx(db, fn) {
@@ -698,6 +719,68 @@ export function priceLine(db, line, { allowSoldOut = false } = {}) {
   }
 }
 
+// ---------- Scheduled orders ----------
+// The customer picks a time (collection, delivery or eat-in). The order shows on the till's Orders straight away,
+// and goes to the kitchen and front-of-house screens scheduled_lead_minutes (30) before it's due.
+
+/** When a scheduled order goes to the kitchen screens. */
+export const releaseTime = (db, scheduledFor) => new Date(Date.parse(scheduledFor) - getSettings(db).scheduled_lead_minutes * 60000);
+const heldBack = (db, scheduledFor, now) => !!scheduledFor && releaseTime(db, scheduledFor) > now;
+
+/** Check a requested time (ISO). Returns it as ISO, or null for "as soon as possible". */
+export function checkScheduledFor(db, value, now = new Date()) {
+  if (value == null || value === '') return null;
+  const t = Date.parse(value);
+  if (!Number.isFinite(t)) throw new OrderError('Pick a time for the scheduled order');
+  if (t < now.getTime() - 60000) throw new OrderError('That time has already gone. Pick a later time.');
+  const days = getSettings(db).scheduled_days_ahead;
+  if (londonDay(new Date(t)) > londonDay(new Date(now.getTime() + days * 86400000))) throw new OrderError(`Orders can only be scheduled up to ${days} days ahead`);
+  return new Date(t).toISOString();
+}
+
+/** Send a scheduled order to the kitchen screens now. */
+export function releaseOrder(db, id, now = new Date()) {
+  const o = db.prepare('SELECT status FROM orders WHERE id = ?').get(id);
+  if (!o) return null;
+  if (o.status !== 'scheduled') throw new OrderError('That order is not waiting for its time');
+  const ts = now.toISOString();
+  db.prepare("UPDATE orders SET status = 'new', released_at = ?, updated_at = ? WHERE id = ?").run(ts, ts, id);
+  db.prepare("INSERT INTO order_events (order_id, status, at) VALUES (?, 'new', ?)").run(id, ts);
+  return getOrder(db, id);
+}
+
+/** Scheduled orders whose time to go to the kitchen has come. Returns the orders released. */
+export function releaseDueOrders(db, now = new Date()) {
+  const cutoff = new Date(now.getTime() + getSettings(db).scheduled_lead_minutes * 60000).toISOString();
+  return db.prepare("SELECT id FROM orders WHERE status = 'scheduled' AND scheduled_for <= ? ORDER BY scheduled_for, id").all(cutoff)
+    .map((r) => releaseOrder(db, r.id, now));
+}
+
+/**
+ * Change when a scheduled order is wanted (or schedule an order not yet started for later).
+ * It's held back or sent to the kitchen to suit the new time. A new day gets that day's next ticket number.
+ */
+export function rescheduleOrder(db, id, when, now = new Date()) {
+  const o = getOrder(db, id);
+  if (!o) return null;
+  if (!['scheduled', 'pending_payment', 'new'].includes(o.status)) throw new OrderError('The kitchen has started this order, so its time can’t be changed');
+  const at = checkScheduledFor(db, when, now);
+  if (!at) throw new OrderError('Pick a time for the scheduled order');
+  const ts = now.toISOString();
+  return tx(db, () => {
+    const day = londonDay(new Date(at));
+    let number = o.number;
+    if (day !== o.business_day) number = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day).n;
+    const held = heldBack(db, at, now);
+    const status = o.status === 'pending_payment' ? o.status : held ? 'scheduled' : 'new';
+    const released = status === 'new' ? (o.status === 'new' ? o.released_at || ts : ts) : null;
+    db.prepare('UPDATE orders SET scheduled_for = ?, business_day = ?, number = ?, status = ?, released_at = ?, updated_at = ? WHERE id = ?')
+      .run(at, day, number, status, released, ts, id);
+    if (status !== o.status) db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, status, ts);
+    return getOrder(db, id);
+  });
+}
+
 /**
  * Create an order. Prices are always recalculated server-side from the menu;
  * the client only sends ids, quantities and notes.
@@ -713,6 +796,8 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
     if (!db.prepare('SELECT 1 FROM floor_tables WHERE label = ?').get(String(input.table_ref).trim())) throw new OrderError(`No table called ${input.table_ref}`);
   }
   if (input.link_to_order_id != null) openOrderForLink(db, Number(input.link_to_order_id));
+  const scheduledFor = checkScheduledFor(db, input.scheduled_for, now);
+  const held = heldBack(db, scheduledFor, now);
   if (input.order_type === 'delivery') {
     if (!getSettings(db).deliveries_enabled) throw new OrderError('Deliveries are switched off');
     if (!input.customer_name?.trim() || !input.customer_phone?.trim() || !input.delivery_address?.trim()) {
@@ -742,28 +827,31 @@ export function createOrder(db, input, now = new Date(), { awaitCard = false } =
     throw new OrderError('Cash tendered is less than the total');
   }
 
-  const day = londonDay(now);
+  // A scheduled order belongs to the day it's due: that day's ticket number and that day's list
+  const day = londonDay(scheduledFor ? new Date(scheduledFor) : now);
   const ts = now.toISOString();
+  const status = awaitPayment ? 'pending_payment' : held ? 'scheduled' : 'new';
 
   const id = tx(db, () => {
     const { n } = db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM orders WHERE business_day = ?').get(day);
     const { lastInsertRowid } = db.prepare(`INSERT INTO orders
       (number, business_day, order_type, taken_by, discount_kind, discount_value, discount_pence, discount_reason, customer_name, customer_phone, delivery_address, table_ref, notes, status, payment_method,
-       subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at, customer_id, loyalty_reward_pence, loyalty_sausages_used)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+       subtotal_pence, total_pence, cash_tendered_pence, paid_at, created_at, updated_at, customer_id, loyalty_reward_pence, loyalty_sausages_used, scheduled_for, released_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       n, day, input.order_type, input.taken_by || null, disc.kind, disc.value, disc.pence, disc.reason, input.customer_name?.trim() || null,
       input.order_type === 'delivery' ? input.customer_phone.trim() : (input.customer_phone?.trim() || null),
       input.order_type === 'delivery' ? input.delivery_address.trim() : null,
       input.table_ref != null ? (String(input.table_ref).trim() || null) : null,
-      input.notes?.trim() || null, awaitPayment ? 'pending_payment' : 'new', input.payment_method, subtotal, total,
+      input.notes?.trim() || null, status, input.payment_method, subtotal, total,
       input.payment_method === 'cash' ? (input.cash_tendered_pence ?? null) : null,
       awaitPayment || input.payment_method === 'unpaid' ? null : ts, ts, ts,
       member?.id ?? null, reward, reward ? LOYALTY.sausages_for_reward : 0,
+      scheduledFor, scheduledFor && status === 'new' ? ts : null,
     );
     const orderId = Number(lastInsertRowid);
     for (const l of priced) insertLine(db, orderId, l, input.order_type);
     applyStock(db, stockNeeds);
-    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, awaitPayment ? 'pending_payment' : 'new', ts);
+    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(orderId, status, ts);
     // Paid in full at the till: record it in the payments ledger too
     if (!awaitPayment && ['cash', 'card'].includes(input.payment_method) && total > 0) {
       db.prepare(`INSERT INTO order_payments (order_id, method, amount_pence, cash_tendered_pence, taken_by, at) VALUES (?, ?, ?, ?, ?, ?)`)
@@ -807,10 +895,11 @@ export function getOrder(db, id) {
   };
 }
 
-export function listOrders(db, { status, day } = {}) {
+export function listOrders(db, { status, day, upcoming = false } = {}) {
   const where = [];
   const args = [];
-  if (day) { where.push('business_day = ?'); args.push(day); }
+  // upcoming: also orders scheduled for later days, so the till sees them as soon as they're taken
+  if (day) { where.push(upcoming ? 'business_day >= ?' : 'business_day = ?'); args.push(day); }
   if (status) {
     const list = String(status).split(',').filter((s) => ORDER_STATUSES.includes(s));
     if (list.length) { where.push(`status IN (${list.map(() => '?').join(',')})`); args.push(...list); }
@@ -848,7 +937,7 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
     if (!o) throw Object.assign(new Error('Not found'), { status: 404 });
     if (card_payment_id && o.payments.some((p) => p.card_payment_id === card_payment_id)) return { order: o, released: false };
     // Already in the kitchen but something is owed (an amendment added items, or a pay-later bill)
-    const topUp = ['new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
+    const topUp = ['scheduled', 'new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
     if (o.status !== 'pending_payment' && !topUp) throw new OrderError('Order is not waiting for payment');
     const amount = amount_pence == null ? o.remaining_pence : Number(amount_pence);
     if (!Number.isInteger(amount) || amount <= 0) throw new OrderError('Enter an amount to pay');
@@ -878,11 +967,14 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
     }
     const methods = new Set([...o.payments.map((p) => p.method), method]);
     const single = o.payments.length === 0 && o.payment_method !== 'split';
-    db.prepare(`UPDATE orders SET status = 'new', payment_method = ?, card_payment_id = COALESCE(?, card_payment_id),
-      cash_tendered_pence = ?, paid_at = ?, updated_at = ? WHERE id = ?`).run(
+    // Paid: to the kitchen, unless it's scheduled for later
+    const next = heldBack(db, o.scheduled_for, now) ? 'scheduled' : 'new';
+    db.prepare(`UPDATE orders SET status = ?, payment_method = ?, card_payment_id = COALESCE(?, card_payment_id),
+      cash_tendered_pence = ?, paid_at = ?, released_at = ?, updated_at = ? WHERE id = ?`).run(next,
       single || methods.size === 1 && o.payment_method !== 'split' ? method : 'split',
-      card_payment_id ?? null, single && method === 'cash' ? (cash_tendered_pence ?? null) : o.cash_tendered_pence, ts, ts, id);
-    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
+      card_payment_id ?? null, single && method === 'cash' ? (cash_tendered_pence ?? null) : o.cash_tendered_pence, ts,
+      o.scheduled_for && next === 'new' ? ts : null, ts, id);
+    db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, next, ts);
     return { order: getOrder(db, id), released: true };
   });
 }
@@ -890,7 +982,7 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
 // ---------- Amending an order ----------
 
 const lineText = (l) => `${l.quantity}x ${l.name}${l.modifiers?.length ? ', ' + l.modifiers.map((m) => m.name).join(', ') : ''}${l.notes ? ` ("${l.notes}")` : ''}`;
-const AMENDABLE = ['new', 'preparing', 'ready'];
+const AMENDABLE = ['scheduled', 'new', 'preparing', 'ready'];
 
 /**
  * Front of house changes an order that's already in the kitchen.
@@ -1021,10 +1113,11 @@ export function compOrder(db, id, { reason, by } = {}, now = new Date()) {
   if (o.status !== 'pending_payment' || o.paid_pence > 0) throw new OrderError('Only unpaid bills can be comped. Void a paid bill instead.');
   if (!String(reason ?? '').trim()) throw new OrderError('Say why the bill is comped');
   const ts = now.toISOString();
+  const next = heldBack(db, o.scheduled_for, now) ? 'scheduled' : 'new';
   db.prepare(`UPDATE orders SET discount_kind = 'comp', discount_value = 100, discount_pence = subtotal_pence, discount_reason = ?, loyalty_reward_pence = 0, loyalty_sausages_used = 0,
-    total_pence = 0, payment_method = 'comp', status = 'new', paid_at = ?, updated_at = ?, taken_by = COALESCE(taken_by, ?) WHERE id = ?`)
-    .run(String(reason).trim().slice(0, 80), ts, ts, by ?? null, id);
-  db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, 'new', ts);
+    total_pence = 0, payment_method = 'comp', status = ?, paid_at = ?, released_at = ?, updated_at = ?, taken_by = COALESCE(taken_by, ?) WHERE id = ?`)
+    .run(String(reason).trim().slice(0, 80), next, ts, o.scheduled_for && next === 'new' ? ts : null, ts, by ?? null, id);
+  db.prepare('INSERT INTO order_events (order_id, status, at) VALUES (?, ?, ?)').run(id, next, ts);
   return getOrder(db, id);
 }
 
@@ -1511,7 +1604,9 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   booking_seats: 20, booking_max_party: 10, booking_duration_minutes: 90, booking_slot_minutes: 30,
   booking_last_minutes: 60, booking_days_ahead: 60,
   // What the phone agent says first, and its two prompts ('' = the built-in ones in server/phone-bridge.js)
-  phone_greeting: '{good_morning}, Scran?', phone_voice_prompt: '', phone_backend_prompt: '' };
+  phone_greeting: '{good_morning}, Scran?', phone_voice_prompt: '', phone_backend_prompt: '',
+  // Scheduled orders: they go to the kitchen screens this many minutes before they're due, and can be taken this many days ahead
+  scheduled_lead_minutes: 30, scheduled_days_ahead: 7 };
 const PHONE_OBJECTS = { ai_capabilities: 'boolean', cafe_info: 'string', slam_info: 'string' };
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
