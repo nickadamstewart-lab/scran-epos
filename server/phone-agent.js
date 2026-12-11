@@ -7,6 +7,7 @@
 // phone_sandbox: nothing real is created (orders and bookings come back marked sandbox: true).
 import { randomBytes } from 'node:crypto';
 import { getSettings, londonDay, londonTime, londonHHMM, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, OrderError } from './db.js';
+import { phoneUsage } from './phone-limits.js';
 import { storeStatus, openNow, londonClock, recentPrepMinutes, checkDelivery } from './phone.js';
 
 // ---------- Storage ----------
@@ -46,6 +47,12 @@ export function initPhoneAgent(db) {
     CREATE TABLE IF NOT EXISTS phone_transfers (
       id INTEGER PRIMARY KEY, call_id TEXT, reason TEXT NOT NULL, summary TEXT, status TEXT NOT NULL, at TEXT NOT NULL);
   `);
+  // Numbers that hear busy instead of the AI (staff tap "Block number" on a call)
+  db.exec('CREATE TABLE IF NOT EXISTS phone_blocked (number TEXT PRIMARY KEY, at TEXT NOT NULL, call_id TEXT)');
+  // What each call used and cost (from OpenAI's usage when the call ends)
+  for (const col of ['usage TEXT', 'cost_pence REAL']) {
+    try { db.exec(`ALTER TABLE phone_calls ADD COLUMN ${col}`); } catch { /* already there */ }
+  }
 }
 
 // ---------- Small helpers ----------
@@ -114,6 +121,14 @@ function getMenuFn(db) {
   };
 }
 
+/** The live menu for the backend's instructions as a call starts, so it can take the first item without a get_menu round trip */
+export function menuForPrompt(db) {
+  const m = getMenuFn(db);
+  for (const c of m.categories) for (const p of c.products) delete p.description;
+  delete m.notes;
+  return JSON.stringify(m);
+}
+
 // The agent's basket items → till order lines (modifier quantity 2 = that choice twice)
 function toLines(items) {
   if (!Array.isArray(items) || !items.length) throw new PhoneError('empty_basket', 'The basket has no items.');
@@ -123,6 +138,17 @@ function toLines(items) {
     if (it.variation_id != null && it.variation_id !== '') mods.push(Number(it.variation_id));
     return { item_id: Number(it.product_id), quantity: Number(it.quantity ?? 1), modifier_ids: mods, notes: clip(it.special_instructions, 200) || undefined };
   });
+}
+
+/**
+ * How staff would ask a choice at the counter. Bread asks "regular or large breadcake?" first (other breads if they ask);
+ * other groups are already worded as questions on the menu ("Would you like Lurpack butter?").
+ */
+export function counterQuestion(g) {
+  const names = g.modifiers.map((m) => m.name.toLowerCase());
+  if (names.some((n) => n.startsWith('regular breadcake')) && names.some((n) => n.startsWith('large breadcake'))) return 'Is that on a regular or large breadcake?';
+  const q = String(g.name || '').trim();
+  return /\?$/.test(q) ? q : `${q}?`;
 }
 
 /** Prices a basket against the live menu. Returns the response shape plus the till lines. */
@@ -137,14 +163,14 @@ function priceBasket(db, { order_type, postcode, items }) {
     if (!item) { errors.push({ code: 'unknown_product', line: n + 1, message: `Product ${items[n].product_id} is not on the menu.` }); return; }
     const missing = item.modifier_groups.filter((g) => l.modifier_ids.filter((id) => g.modifiers.some((m) => m.id === id)).length < g.min_select);
     for (const g of missing) {
-      errors.push({ code: 'choice_required', line: n + 1, product: item.name, message: `Ask the customer: ${g.name}`, group_id: String(g.id),
+      errors.push({ code: 'choice_required', line: n + 1, product: item.name, message: `Ask the customer: ${counterQuestion(g)}`, question: counterQuestion(g), group_id: String(g.id),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     if (missing.length) return;
     // Optional choices with nothing picked (butter, sauce, extras): the agent must ask these, like staff at the counter
     for (const g of item.modifier_groups) {
       if (g.min_select > 0 || l.modifier_ids.some((id) => g.modifiers.some((m) => m.id === id))) continue;
-      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: g.name,
+      toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: counterQuestion(g),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
     try {
@@ -158,6 +184,16 @@ function priceBasket(db, { order_type, postcode, items }) {
       errors.push({ code: /sold out/.test(err.message) ? 'sold_out' : 'invalid_item', line: n + 1, product: item.name, message: err.message });
     }
   });
+  // Silly quantities (more than phone_max_item_quantity of one thing): the agent gives Scran's cheeky reply
+  const max = s.phone_max_item_quantity;
+  if (max) {
+    const qty = new Map();
+    lines.forEach((l) => { const item = menu.get(l.item_id); if (item) qty.set(item.name, (qty.get(item.name) || 0) + (l.quantity || 0)); });
+    for (const [name, n] of qty) if (n > max) {
+      errors.push({ code: 'too_many', product: name, quantity: n, max,
+        message: `${n} ${name} is more than the ${max} we take by phone. Say exactly: "Nah then, are you taking the mick? Have you got a serious order or are you just messing with me?" If they say it's serious, say it's a big order and offer a callback (request_callback) or to put them through to staff.` });
+    }
+  }
   if (!errors.length) {
     const needs = new Map();
     for (const p of priced) needs.set(p.item.id, (needs.get(p.item.id) || 0) + p.qty);
@@ -184,8 +220,26 @@ function waitFor(db, type, itemCount, now) {
   return { available: true, min, max, ready_at: new Date(now.getTime() + max * 60000).toISOString(), st };
 }
 
+// Silly orders seen on each call (three strikes), kept for the call only
+const sillyStrikes = new Map();
+const SILLY_SAY = [
+  'Nah then, are you taking the mick? Have you got a serious order or are you just messing with me?',
+  "Look, I haven't got time to mess about. Either place a serious order or get on thee bike.",
+  'Get thee sen off.',
+];
+
 function calculateOrder(db, a, ctx) {
   const b = priceBasket(db, a);
+  const silly = b.errors.find((e) => e.code === 'too_many');
+  if (silly) {
+    const key = ctx.callId || 'nocall';
+    const n = (sillyStrikes.get(key) || 0) + 1;
+    sillyStrikes.set(key, n); if (sillyStrikes.size > 500) sillyStrikes.delete(sillyStrikes.keys().next().value);
+    silly.strike = n;
+    silly.message = n === 1 ? `${silly.message.split(' Say exactly')[0]} Say exactly: "${SILLY_SAY[0]}" If they say it's serious, say it's a big order and offer a callback (request_callback) or to put them through to staff.`
+      : n === 2 ? `Second silly order on this call. Say exactly: "${SILLY_SAY[1]}"`
+      : `Third silly order on this call. Say exactly: "${SILLY_SAY[2]}" then call end_call straight away, with no goodbye.`;
+  }
   const valid = b.errors.length === 0;
   let ref = null;
   if (valid) {
@@ -193,7 +247,11 @@ function calculateOrder(db, a, ctx) {
     db.prepare(`INSERT INTO phone_baskets (ref, call_id, order_type, postcode, lines, total_pence, item_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(ref, ctx.callId, b.type, a.postcode || null, JSON.stringify(b.lines), b.subtotal + b.charge, b.itemCount, ctx.now.toISOString());
   }
+  // The one question to ask the caller now: required choices first, then the optional ones, in the menu's order
+  const firstChoice = b.errors.find((e) => e.code === 'choice_required') || b.toAsk[0];
   return {
+    ask_now: firstChoice ? firstChoice.question : null,
+    ask_now_note: firstChoice ? `${firstChoice.product}: ask exactly this now and nothing else. Don't say the item is done or read anything back until ask_now is null.` : null,
     valid, order_type: b.type, items: b.out,
     subtotal_pence: b.subtotal, discount_pence: 0, delivery_charge_pence: b.type === 'delivery' ? b.charge : 0,
     total_pence: b.subtotal + b.charge, total_spoken: pounds(b.subtotal + b.charge),
@@ -349,6 +407,15 @@ function createOrderFn(db, a, ctx) {
   db.prepare('INSERT INTO phone_order_keys (key, order_id, created_at) VALUES (?, ?, ?)').run(key, order.id, ctx.now.toISOString());
   if (ctx.callId) db.prepare('UPDATE phone_calls SET order_id = ? WHERE call_id = ?').run(order.id, ctx.callId);
   ctx.broadcast('order.created', getOrder(db, order.id));
+  // Big phone orders are still taken, but staff ring the caller back (on the number they rang from) to check it's genuine.
+  // The caller isn't told and isn't asked for a number.
+  if (s.phone_order_check_pence && total > s.phone_order_check_pence) {
+    const cbPhone = clip(ctx.callerPhone, 30) || phone;
+    const { lastInsertRowid } = db.prepare(`INSERT INTO phone_callbacks (customer_name, customer_phone, reason, summary, order_ref, call_id, created_at)
+      VALUES (?, ?, 'confirm_order', ?, ?, ?, ?)`).run(name, cbPhone || '', `Check order #${order.number} (${pounds(total)}) is genuine before cooking it`,
+      `ord_${order.id}`, ctx.callId, ctx.now.toISOString());
+    ctx.broadcast('phone.callback', { id: Number(lastInsertRowid), customer_name: name, reason: 'confirm_order' });
+  }
   return { ...orderResult(db, getOrder(db, order.id), ctx, wait, method), duplicate_order: false };
 }
 
@@ -777,7 +844,7 @@ const OUTCOME_LABEL = {
   order_placed: 'Order placed', reservation_created: 'Table booked', reservation_amended: 'Booking changed', reservation_cancelled: 'Booking cancelled',
   enquiry_resolved: 'Question answered', order_status_provided: 'Told them how their order is doing', callback_requested: 'Callback requested',
   feedback_recorded: 'Feedback taken', customer_requested_end: 'Caller finished', no_order_placed: 'No order placed', unresolved: 'Not sorted',
-  not_answered: 'Not answered', other: 'Other',
+  not_answered: 'Not answered', withheld_to_staff: 'Withheld number: sent to the Scran phone', silent: 'Silent line: hung up', blocked: 'Blocked number', ended_by_staff: 'Ended from the till', time_limit: 'Hung up: over the time limit', other: 'Other',
 };
 export function callStatus(db, c, now = new Date()) {
   // No end recorded: live, unless it started hours ago (the server restarted mid-call)
@@ -793,7 +860,7 @@ export function callStatus(db, c, now = new Date()) {
   if (fns.has('transfer_to_staff')) return { label: 'Put through to staff', complete: true };
   if (fns.has('request_callback')) return { label: 'Callback requested', complete: true };
   if (c.outcome && c.outcome !== 'caller_hung_up' && OUTCOME_LABEL[c.outcome]) {
-    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'other'].includes(c.outcome) };
+    return { label: OUTCOME_LABEL[c.outcome], complete: !['no_order_placed', 'unresolved', 'not_answered', 'time_limit', 'silent', 'other'].includes(c.outcome) };
   }
   if (fns.has('calculate_order')) return { label: 'Hung up before ordering', complete: false };
   if (fns.has('get_cafe_information') || fns.has('get_scran_slam_information') || fns.has('get_order_status')) return { label: 'Question answered', complete: true };
@@ -817,6 +884,8 @@ export function phoneDashboard(db, now = new Date()) {
     calls: db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM phone_actions a WHERE a.call_id = c.call_id) AS actions,
       (SELECT COUNT(*) FROM phone_transcript t WHERE t.call_id = c.call_id) AS transcript_lines
       FROM phone_calls c ORDER BY started_at DESC LIMIT 30`).all().map((c) => ({ ...c, status: callStatus(db, c, now) })),
+    usage: phoneUsage(db, now),
+    blocked: db.prepare('SELECT number, at FROM phone_blocked ORDER BY at DESC').all().map((r) => ({ ...r })),
     transfers_today: db.prepare('SELECT COUNT(*) AS n FROM phone_transfers WHERE at >= ?').get(`${today}T00:00:00`).n,
     line_log: (() => { try { return db.prepare('SELECT * FROM phone_line_log ORDER BY id DESC LIMIT 8').all(); } catch { return []; } })(),
     // Which server settings are present (never their values)

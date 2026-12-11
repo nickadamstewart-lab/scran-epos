@@ -33,7 +33,7 @@ const shim = `
 (() => {
   const MENU = ${JSON.stringify(menu)};
   const PREVIEW_PASS = ${JSON.stringify(PASS)};
-  const orders = []; const listeners = new Set();
+  const orders = []; const listeners = new Set(); let popFrom = new Set();
   const items = new Map(MENU.categories.flatMap(c => c.items).map(i => [i.id, i]));
   const emit = (type, data) => listeners.forEach(ws => ws.onmessage?.({ data: JSON.stringify({ type, data }) }));
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -52,16 +52,19 @@ const shim = `
   const pFeedback = [];
   const pCalls = [
     { call_id: 'c2', caller: '+447700900456', started_at: new Date(Date.now() - 60000).toISOString(), ended_at: null, outcome: null, summary: null, sandbox: 0, transcript_lines: 3, status: { live: true, label: 'Live', complete: null } },
-    { call_id: 'c1', caller: '+447700900321', started_at: new Date(Date.now() - 1800000).toISOString(), ended_at: new Date(Date.now() - 1700000).toISOString(), outcome: 'reservation_created', summary: 'Booked a table for 4 for the Scran Slam', sandbox: 0, transcript_lines: 4, status: { label: 'Table booked', complete: true } },
-    { call_id: 'c0', caller: '+447700900987', started_at: new Date(Date.now() - 3600000).toISOString(), ended_at: new Date(Date.now() - 3540000).toISOString(), outcome: 'caller_hung_up', summary: null, sandbox: 0, transcript_lines: 2, status: { label: 'Hung up before ordering', complete: false } }];
+    { call_id: 'c1', caller: '+447700900321', started_at: new Date(Date.now() - 1800000).toISOString(), ended_at: new Date(Date.now() - 1700000).toISOString(), outcome: 'reservation_created', summary: 'Booked a table for 4 for the Scran Slam', sandbox: 0, cost_pence: 7.4, transcript_lines: 4, status: { label: 'Table booked', complete: true } },
+    { call_id: 'c0', caller: '+447700900987', started_at: new Date(Date.now() - 3600000).toISOString(), ended_at: new Date(Date.now() - 3540000).toISOString(), outcome: 'caller_hung_up', summary: null, sandbox: 0, cost_pence: 4.6, transcript_lines: 2, status: { label: 'Hung up before ordering', complete: false } }];
   const pTranscripts = {
     c2: [{ id: 1, who: 'ai', text: 'Hello, Scran?' }, { id: 2, who: 'caller', text: "Hiya, can I get a sausage sandwich for collection?" }, { id: 3, who: 'ai', text: 'Course you can. Is that a large?' }],
     c1: [{ id: 4, who: 'ai', text: 'Hello, Scran?' }, { id: 5, who: 'caller', text: 'Can I book a table for four on Saturday for the Slam?' }, { id: 6, who: 'ai', text: "Twelve o'clock is free. Shall I book that?" }, { id: 7, who: 'caller', text: 'Yes please.' }],
     c0: [{ id: 8, who: 'ai', text: 'Hello, Scran?' }, { id: 9, who: 'caller', text: 'How much is a bacon sandwich?' }],
   };
   const phoneAdmin = (url, method, body) => {
+    if (url === '/api/phone-admin/blocked' && method === 'POST') { (window.pBlocked ||= []).push({ number: body.number, at: new Date().toISOString() }); return { ok: true }; }
+    if (url.startsWith('/api/phone-admin/blocked/') && method === 'DELETE') { const n = decodeURIComponent(url.split('/').pop()); window.pBlocked = (window.pBlocked || []).filter(b => b.number !== n); return { ok: true }; }
+    if (url === '/api/phone-admin/openai-spend') return { available: true, month_usd: 4.82, month_gbp: 3.81, since: new Date().toISOString().slice(0, 8) + '01', project: null };
     if (url.startsWith('/api/phone-admin/calls/')) return { lines: pTranscripts[url.split('/')[4]] || [] };
-    if (url === '/api/phone-admin') return { bookings: pBookings.filter(b => b.status !== 'cancelled'), callbacks: pCallbacks, feedback: pFeedback, calls: pCalls, transfers_today: 0 };
+    if (url === '/api/phone-admin') return { bookings: pBookings.filter(b => b.status !== 'cancelled'), callbacks: pCallbacks, feedback: pFeedback, calls: pCalls, transfers_today: 0, blocked: window.pBlocked || [], usage: { calls: 7, calls_cap: 60, minutes: 23, spend_pence: 345, spend_cap_pence: 1500 } };
     if (url.startsWith('/api/phone-admin/bookings?')) { const d = new URL('http://x' + url).searchParams.get('date'); return { date: d, bookings: pBookings.filter(b => b.date === d).sort((a, b) => a.time.localeCompare(b.time)) }; }
     if (url === '/api/phone-admin/bookings' && method === 'POST') { const b = { id: pBookings.length + 1, ref: 'SCR-' + Math.random().toString(36).slice(2, 6).toUpperCase(), status: 'confirmed', source: 'till', purpose: 'general_visit', notes: null, ...body }; pBookings.push(b); return b; }
     const parts = url.split('/'); // ['', 'api', 'phone-admin', kind, id, action]
@@ -427,9 +430,10 @@ const shim = `
       refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/customer$/))) return json(insight(orders.find(x => x.id === Number(m[1]))));
+    if (url === '/api/popular/reset') { if ((opts.headers || {})['X-Menu-Passcode'] !== PREVIEW_PASS) return json({ error: 'That passcode is wrong' }, 403); popFrom = new Set(orders); setTimeout(() => emit('popular.reset', {})); return json({ at: new Date().toISOString() }); }
     if (url.startsWith('/api/popular')) {
       const counts = new Map();
-      for (const o of orders) if (o.status !== 'cancelled' && o.status !== 'pending_payment') for (const l of o.lines) if (l.item_id) counts.set(l.item_id, (counts.get(l.item_id) || 0) + l.quantity);
+      for (const o of orders) if (!popFrom.has(o)) if (o.status !== 'cancelled' && o.status !== 'pending_payment') for (const l of o.lines) if (l.item_id) counts.set(l.item_id, (counts.get(l.item_id) || 0) + l.quantity);
       return json([...counts].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([item_id, count]) => ({ item_id, count })));
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(payments|comp|void)$/))) {

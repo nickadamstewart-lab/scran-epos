@@ -139,6 +139,7 @@ function connect() {
     if (type === 'bookings.updated' && $('#phoneDialog').open) Promise.all([loadBookings(), loadPhoneDesk()]).then(renderPhoneDesk).catch(() => {});
     if (type === 'settings.updated') { state.deliveriesEnabled = data.deliveries_enabled; readPhoneSettings(data); renderBasket(); }
     if (type === 'order.created' || (type === 'order.updated' && data.status === 'cancelled')) refreshPopular();
+    if (type === 'popular.reset') { state.popular = []; loadPopular(true); }
     if (type === 'order.created' || type === 'order.updated') {
       const i = state.orders.findIndex((o) => o.id === data.id);
       if (i >= 0) state.orders[i] = data; else state.orders.unshift(data);
@@ -350,6 +351,17 @@ const CAFE_TOPICS = ['location', 'parking', 'accessibility', 'facilities', 'tabl
 const SLAM_TOPICS = ['booking_requirements', 'price', 'challenge_contents', 'challenge_rules', 'time_limit', 'prizes', 'eligibility', 'age_restrictions', 'leaderboard', 'current_record', 'filming', 'championship', 'availability', 'general'];
 const DAYS = [['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']];
 const topicLabel = (t) => t.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+// A second tap within 5 seconds confirms a button that can't be undone (block, end call, put through).
+// The browser's own confirm box doesn't show on every till, so the button itself asks.
+const armed = { key: null, until: 0 };
+const isArmed = (key) => armed.key === key && Date.now() < armed.until;
+function armOrGo(b, key, label) {
+  if (isArmed(key)) { armed.key = null; return true; }
+  const was = b.textContent; armed.key = key; armed.until = Date.now() + 5000;
+  b.textContent = label; b.classList.add('armed');
+  setTimeout(() => { if (!isArmed(key) && b.isConnected && b.textContent === label) { b.textContent = was; b.classList.remove('armed'); } }, 5100);
+  return false;
+}
 const localDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(d);
 const niceDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const niceTime = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
@@ -357,13 +369,39 @@ function showPhoneError(msg) { const e = $('#phoneError'); if (!e) return; e.tex
 
 async function loadPhoneDesk() {
   phoneDesk.data = await api('api/phone-admin');
+  if (!phoneDesk.spend || Date.now() - phoneDesk.spendAt > 5 * 60000) { phoneDesk.spendAt = Date.now(); loadSpend(); }
   const open = phoneDesk.data.callbacks.filter((c) => c.status === 'open').length + phoneDesk.data.feedback.filter((f) => f.status === 'open' && f.priority === 'urgent').length;
   $('#phoneBadge').hidden = !open; $('#phoneBadge').textContent = open;
+  // Calls on the line now: the Phone button goes red with the number of calls
+  const live = phoneDesk.data.calls.filter((c) => c.status?.live).length;
+  $('#phoneToggle').classList.toggle('live', live > 0);
+  $('#phoneLive').hidden = !live; $('#phoneLive').textContent = `📞 ${live}`;
+  $('#phoneToggle').title = live ? `${live} call${live > 1 ? 's' : ''} on the line now` : 'Phone line: switches, bookings, callbacks';
 }
+// Keep the Phone button's live-call count right even when nobody opens the phone screen
+loadPhoneDesk().catch(() => {});
+setInterval(() => { if (!document.hidden) loadPhoneDesk().catch(() => {}); }, 15000);
 async function loadBookings() {
   phoneDesk.bookingsDate ||= localDate();
   phoneDesk.bookings = (await api(`api/phone-admin/bookings?date=${phoneDesk.bookingsDate}`)).bookings;
 }
+
+// The phone line's real bill this month (only when the server has OPENAI_ADMIN_KEY)
+// The phone line's real bill this month, in pounds, added to the 24-hour line (staff don't need to know who the supplier is)
+function spendText(s) {
+  return s?.available && s.month_gbp != null ? ` · this month £${s.month_gbp.toFixed(2)}` : '';
+}
+async function loadSpend() {
+  try { phoneDesk.spend = await api('api/phone-admin/openai-spend'); const el = document.getElementById('monthSpend'); if (el) el.textContent = spendText(phoneDesk.spend); } catch { /* leave it */ }
+}
+// What a call cost: the real figure once it has ended, otherwise its length at the estimated rate per minute (~)
+function callCost(c, live) {
+  if (c.cost_pence != null) return ` <span class="call-cost" title="What this call cost">${pennies(c.cost_pence)}</span>`;
+  if (live || !c.ended_at) return '';
+  const est = ((new Date(c.ended_at) - new Date(c.started_at)) / 60000) * (state.phone?.phone_cost_per_minute_pence ?? 5);
+  return ` <span class="call-cost" title="Estimated from the call's length">~${pennies(Math.max(0, est))}</span>`;
+}
+const pennies = (p) => (p == null ? '' : p < 100 ? `${p < 10 ? p.toFixed(1) : Math.round(p)}p` : `£${(p / 100).toFixed(2)}`);
 
 // Call length as 4:05 (or 1:02:10 for anything over an hour)
 function callLength(ms) {
@@ -378,6 +416,8 @@ function callDuration(c, live) {
 // Live calls count up every second
 setInterval(() => { document.querySelectorAll('.call-len[data-since]').forEach((el) => { el.textContent = callLength(Date.now() - new Date(el.dataset.since)); }); }, 1000);
 
+const blockedSet = () => new Set((phoneDesk.data?.blocked || []).map((b) => b.number));
+
 // One card per call: when, who, what it came to (✓ sorted / ! not sorted / LIVE), tap for the conversation
 phoneDesk.openCalls = new Set();
 function callCard(c) {
@@ -388,10 +428,13 @@ function callCard(c) {
   if (st.live) phoneDesk.openCalls.add(c.call_id);
   return `<div class="call-card${st.live ? ' live' : ''}" data-call="${esc(c.call_id)}">
     <button type="button" class="call-head" data-call-toggle="${esc(c.call_id)}">
-      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}</span>${pill}
+      <span><b>${niceTime(c.started_at)}</b> ${esc(c.caller ? ukPhone(c.caller) : 'Withheld number')}${c.sandbox ? ' <small class="muted">test</small>' : ''} ${callDuration(c, st.live)}${callCost(c, st.live)}</span>${pill}
     </button>
-    ${st.live ? `<button type="button" class="call-send" data-send-staff="${esc(c.call_id)}">📞 Send to Scran phone</button>` : ''}
+    ${st.live ? `<div class="call-acts"><button type="button" class="call-send${isArmed(`send:${c.call_id}`) ? ' armed' : ''}" data-send-staff="${esc(c.call_id)}">${isArmed(`send:${c.call_id}`) ? 'Tap again to put through' : '📞 Send to Scran phone'}</button><button type="button" class="call-end${isArmed(`end:${c.call_id}`) ? ' armed' : ''}" data-end-call="${esc(c.call_id)}">${isArmed(`end:${c.call_id}`) ? 'Tap again to end' : '✕ End call'}</button></div>` : ''}
     ${c.summary ? `<small class="call-sum">${esc(c.summary)}</small>` : ''}
+    ${!st.live && c.caller ? `<div class="call-block">${blockedSet().has(c.caller)
+      ? `<span class="muted">Blocked</span> <button type="button" class="ghost" data-unblock-number="${esc(c.caller)}">Unblock</button>`
+      : `<button type="button" class="ghost${isArmed(`block:${c.caller}`) ? ' armed' : ''}" data-block-number="${esc(c.caller)}" data-block-call="${esc(c.call_id)}">${isArmed(`block:${c.caller}`) ? `Tap again to block ${esc(ukPhone(c.caller))}` : 'Block number'}</button>`}</div>` : ''}
     <div class="call-transcript" ${open ? '' : 'hidden'}>${c.transcript_lines || st.live ? '<p class="muted">Loading…</p>' : '<p class="muted">No transcript: they are deleted 2 hours after the call.</p>'}</div>
   </div>`;
 }
@@ -433,9 +476,11 @@ function renderPhoneDesk() {
       </div>
       ${urgent.length ? `<h3 class="phone-h urgent">Urgent</h3>${urgent.map((f) => `<div class="phone-row urgent"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} ${esc(ukPhone(f.customer_phone))} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Dealt with</button></div>`).join('')}` : ''}
       <h3 class="phone-h">Calls</h3>
+      ${d.usage ? `<div class="phone-usage${d.usage.spend_cap_pence && d.usage.spend_pence >= d.usage.spend_cap_pence ? ' over' : ''}"><span class="muted">Last 24 hours: ${d.usage.calls}${d.usage.calls_cap ? ` of ${d.usage.calls_cap}` : ''} calls · ${d.usage.minutes} min · £${(d.usage.spend_pence / 100).toFixed(2)}${d.usage.spend_cap_pence ? ` of £${(d.usage.spend_cap_pence / 100).toFixed(2)} cap` : ''}<span id="monthSpend">${spendText(phoneDesk.spend)}</span></span>
+        ${d.usage.spend_cap_pence ? '<button type="button" class="ghost" data-cap-plus="1000">+£10 to cap</button>' : ''}</div>` : ''}
       ${d.calls.slice(0, 15).map(callCard).join('') || '<p class="muted">No calls yet.</p>'}
       <h3 class="phone-h">Ring back</h3>
-      ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(ukPhone(c.customer_phone))}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
+      ${d.callbacks.filter((c) => c.status === 'open').map((c) => `<div class="phone-row${c.reason === 'confirm_order' ? ' urgent' : ''}"><div><b>${esc(c.customer_name)}</b> <a href="tel:${esc(c.customer_phone)}">${esc(ukPhone(c.customer_phone))}</a> · ${esc(topicLabel(c.reason))}<small>${esc(c.summary || '')}${c.preferred_time ? ` · prefers ${esc(c.preferred_time)}` : ''} · ${niceTime(c.created_at)}</small></div><button type="button" class="ghost" data-cb-done="${c.id}">Done</button></div>`).join('') || '<p class="muted">Nobody to ring back.</p>'}
       <h3 class="phone-h">Booked in today</h3>
       ${bookings.map(bookingRow).join('') || '<p class="muted">No bookings today.</p>'}
       ${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').length ? `<h3 class="phone-h">Feedback</h3>${d.feedback.filter((f) => f.priority !== 'urgent' && f.status === 'open').map((f) => `<div class="phone-row"><div><b>${esc(topicLabel(f.feedback_type))}</b> ${esc(f.summary)}<small>${esc(f.customer_name || 'No name')} · ${niceTime(f.created_at)}</small></div><button type="button" class="ghost" data-fb-done="${f.id}">Read</button></div>`).join('')}` : ''}
@@ -462,7 +507,22 @@ function renderPhoneDesk() {
       <div class="phone-quick">${PHONE_CAPS.map(([k, l]) => `<label class="phone-switch"><input type="checkbox" data-cap="${k}" ${caps[k] ? 'checked' : ''}><span><b>${esc(l)}</b></span></label>`).join('')}</div>
       <form id="phoneSetForm" class="phone-grid">
         <label>Staff number to put callers through to<input name="staff_phone_number" value="${esc(p.staff_phone_number || '')}" placeholder="01709 123456"></label>
-        <label>Greeting<input name="phone_greeting" value="${esc(p.phone_greeting || '')}" placeholder="Hello, Scran?"></label>
+        <label>Greeting <small class="muted">{good_morning} says Good morning or Good afternoon</small><input name="phone_greeting" value="${esc(!p.phone_greeting || p.phone_greeting === 'Hello, Scran?' ? '{good_morning}, Scran?' : p.phone_greeting)}" placeholder="{good_morning}, Scran?"></label>
+        <h3 class="phone-h span">Spending caps <small class="muted">Over the last 24 hours. 0 = no limit. A call over a cap hears busy.</small></h3>
+        <label>Calls from one number<input name="phone_cap_calls_per_caller" type="number" min="0" value="${p.phone_cap_calls_per_caller}"></label>
+        <label>Calls in total<input name="phone_cap_calls_per_day" type="number" min="0" value="${p.phone_cap_calls_per_day}"></label>
+        <label>Calls at the same time<input name="phone_cap_live_calls" type="number" min="0" value="${p.phone_cap_live_calls}"></label>
+        <label>Longest call (minutes)<input name="phone_cap_call_minutes" type="number" min="0" value="${p.phone_cap_call_minutes}"></label>
+        <label>Spend cap (£)<input name="phone_cap_spend" type="number" min="0" step="0.01" value="${(p.phone_cap_spend_pence / 100).toFixed(2)}"></label>
+        <label>Cost per minute, estimate (p)<input name="phone_cost_per_minute_pence" type="number" min="0" value="${p.phone_cost_per_minute_pence}"></label>
+        <label class="span">Our own numbers, never capped <small class="muted">Comma separated, for testing. Still one call at a time from each.</small><input name="phone_cap_exempt_numbers" value="${esc(p.phone_cap_exempt_numbers || '')}" placeholder="07700 900123, 01709 123456"></label>
+        <label>Most of one item per phone order<input name="phone_max_item_quantity" type="number" min="0" value="${p.phone_max_item_quantity ?? 10}"></label>
+        <label>Orders over (£) get a check call<input name="phone_order_check" type="number" min="0" step="0.01" value="${((p.phone_order_check_pence ?? 6000) / 100).toFixed(2)}"></label>
+        <label class="phone-switch span"><input type="checkbox" data-set="phone_withheld_to_staff" ${p.phone_withheld_to_staff ? 'checked' : ''}><span><b>Withheld numbers go to the Scran phone</b><small>Instead of the AI. Needs the staff number above.</small></span></label>
+        ${(phoneDesk.data?.blocked || []).length ? `<div class="span"><b>Blocked numbers</b>${phoneDesk.data.blocked.map((x) => `<div class="phone-row"><div>${esc(ukPhone(x.number))}<small>since ${niceTime(x.at)}</small></div><button type="button" class="ghost" data-unblock-number="${esc(x.number)}">Unblock</button></div>`).join('')}</div>` : ''}
+        <h3 class="phone-h span">Yorkshire voice <small class="muted">One per line. Used from the next call.</small></h3>
+        <label>Words and phrases to use<textarea name="phone_words_use" rows="8" maxlength="4000">${esc(p.phone_words_use || '')}</textarea></label>
+        <label>Words to avoid<textarea name="phone_words_avoid" rows="8" maxlength="4000">${esc(p.phone_words_avoid || '')}</textarea></label>
         <h3 class="phone-h span">Opening hours <small class="muted">Like 08:00-15:00. Empty = closed.</small></h3>
         ${DAYS.map(([k, l]) => `<label>${l}<input name="h_${k}" value="${esc(hrs[k] || '')}" placeholder="closed"></label>`).join('')}
         <label class="span">Special days <small class="muted">One per line: 2026-12-25 closed, or 2026-12-24 09:00-12:00</small>
@@ -535,8 +595,31 @@ $('#phoneBody').addEventListener('click', async (e) => {
     if (box.hidden) phoneDesk.openCalls.delete(id); else { phoneDesk.openCalls.add(id); loadTranscript(id); }
     return;
   }
+  if (b?.dataset.blockNumber) { // blocked numbers hear busy from now on
+    if (!armOrGo(b, `block:${b.dataset.blockNumber}`, `Tap again to block ${ukPhone(b.dataset.blockNumber)}`)) return;
+    try { await api('api/phone-admin/blocked', { method: 'POST', body: JSON.stringify({ number: b.dataset.blockNumber, call_id: b.dataset.blockCall }) }); await loadPhoneDesk(); renderPhoneDesk(); toast('Number blocked'); }
+    catch (err) { showPhoneError(err.message); }
+    return;
+  }
+  if (b?.dataset.unblockNumber) {
+    try { await api(`api/phone-admin/blocked/${encodeURIComponent(b.dataset.unblockNumber)}`, { method: 'DELETE' }); await loadPhoneDesk(); renderPhoneDesk(); toast('Number unblocked'); }
+    catch (err) { showPhoneError(err.message); }
+    return;
+  }
+  if (b?.dataset.capPlus) { // raise the daily spending cap by £10
+    const cur = state.phone?.phone_cap_spend_pence || 0;
+    if (await patchSettings({ phone_cap_spend_pence: cur + Number(b.dataset.capPlus) })) { toast(`Spend cap is now £${((cur + Number(b.dataset.capPlus)) / 100).toFixed(2)}`); await loadPhoneDesk(); renderPhoneDesk(); }
+    return;
+  }
+  if (b?.dataset.endCall) { // staff hang up a live call
+    if (!armOrGo(b, `end:${b.dataset.endCall}`, 'Tap again to end')) return;
+    showPhoneError(''); b.disabled = true; b.textContent = 'Ending…';
+    try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.endCall)}/end`, { method: 'POST' }); b.textContent = '✓ Call ended'; }
+    catch (err) { b.disabled = false; b.textContent = '✕ End call'; showPhoneError(err.message); }
+    return;
+  }
   if (b?.dataset.sendStaff) { // staff take over a live call: the AI puts it straight through to the Scran phone
-    if (!confirm('Put this caller through to the Scran phone now? The AI will stop and your phone will ring.')) return;
+    if (!armOrGo(b, `send:${b.dataset.sendStaff}`, 'Tap again to put through')) return;
     showPhoneError(''); b.disabled = true; b.textContent = 'Putting through…';
     try { await api(`api/phone-admin/calls/${encodeURIComponent(b.dataset.sendStaff)}/send-to-staff`, { method: 'POST' }); b.textContent = '✓ Ringing the Scran phone'; }
     catch (err) { b.disabled = false; b.textContent = '📞 Send to Scran phone'; showPhoneError(err.message); }
@@ -569,12 +652,16 @@ $('#phoneBody').addEventListener('submit', async (e) => {
       for (const line of String(f.get('special_hours') || '').split('\n').map((l) => l.trim()).filter(Boolean)) {
         const [dte, h = ''] = line.split(/\s+/); special[dte] = /^closed$/i.test(h) ? '' : h;
       }
-      const nums = ['booking_seats', 'booking_max_party', 'booking_duration_minutes', 'booking_slot_minutes', 'booking_last_minutes', 'booking_days_ahead', 'phone_min_wait_minutes', 'phone_minutes_per_queued_order', 'delivery_extra_minutes'];
+      const nums = ['booking_seats', 'booking_max_party', 'booking_duration_minutes', 'booking_slot_minutes', 'booking_last_minutes', 'booking_days_ahead', 'phone_min_wait_minutes', 'phone_minutes_per_queued_order', 'delivery_extra_minutes',
+        'phone_cap_calls_per_caller', 'phone_cap_calls_per_day', 'phone_cap_live_calls', 'phone_cap_call_minutes', 'phone_cost_per_minute_pence', 'phone_max_item_quantity'];
       const ok = await patchSettings({
         staff_phone_number: f.get('staff_phone_number'), phone_greeting: f.get('phone_greeting'), delivery_postcodes: f.get('delivery_postcodes'),
         opening_hours: Object.fromEntries(DAYS.map(([k]) => [k, String(f.get(`h_${k}`) || '').trim()])), special_hours: special,
         ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
+        phone_cap_spend_pence: pence(f.get('phone_cap_spend')), phone_order_check_pence: pence(f.get('phone_order_check')),
         delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
+        phone_cap_exempt_numbers: String(f.get('phone_cap_exempt_numbers') || ''),
+        phone_words_use: String(f.get('phone_words_use') || ''), phone_words_avoid: String(f.get('phone_words_avoid') || ''),
       });
       if (ok) toast('Phone settings saved');
     }
@@ -2132,6 +2219,14 @@ $('#adminBtn').onclick = () => $('#adminDialog').showModal();
 $('#adminClose').onclick = () => $('#adminDialog').close();
 $('#adminDialog').addEventListener('click', (e) => { if (e.target.closest('.admin-opt')) $('#adminDialog').close(); }, true);
 $('#adminZ').onclick = async () => { await $('#cashBtn').onclick(); $('#cashHistory').click(); };
+
+// Reset popular items (manager passcode): Popular starts counting again from now
+$('#popReset').onclick = () => withPasscode(async () => {
+  try {
+    await managerApi('api/popular/reset', { method: 'POST' });
+    state.popular = []; await loadPopular(true); toast('Popular items reset. They fill in again as orders come in.');
+  } catch (err) { toast(err.message); }
+});
 
 // Quick paid in / out from Admin, e.g. £3 out for milk, without opening the cash up
 $('#moveBtn').onclick = () => {
