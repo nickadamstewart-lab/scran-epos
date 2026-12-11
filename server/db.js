@@ -1555,6 +1555,8 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   // chef_names_on_*: say who is making an order on the customer's phone tracker / the cafe order screen.
   // ready_texts: text loyalty members when their takeaway or collection order is ready (needs an SMS provider).
   chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false,
+  // Receipt printer (server/printer.js): pop the cash drawer whenever cash goes in or out; characters per line
+  drawer_on_cash: true, printer_columns: 48,
   // ----- AI phone receptionist (server/phone-agent.js) -----
   // phone_agent_enabled: answer calls at all. phone_sandbox: test mode, nothing real is created.
   // ai_capabilities: switch each part off on its own (phone ordering itself is phone_orders_enabled).

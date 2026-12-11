@@ -14,6 +14,7 @@ import { mountPhoneBridge } from './phone-bridge.js';
 import { receiptHtml } from './receipt.js';
 import { mountTracker, trackToken } from './tracker.js';
 import { createSms } from './sms.js';
+import { mountPrinter } from './printer.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -70,6 +71,15 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   });
 
   app.get('/api/menu', (_req, res) => res.json(getMenu(db)));
+
+  // Receipt printer and cash drawer over Star CloudPRNT (server/printer.js). The drawer pops whenever cash goes in
+  // or out: cash sales, cash refunds, paid in / out. A drawer that doesn't open never stops the sale.
+  const printer = mountPrinter(app, db, { broadcast });
+  const drawer = (reason, opts) => { try { printer.openDrawer(reason, opts); } catch (e) { console.error('Cash drawer', e); } };
+  app.post('/api/cash/movements', (req, res, next) => {
+    res.on('finish', () => { if (res.statusCode < 300) drawer(req.body?.kind === 'paid_in' ? 'paid_in' : 'paid_out', { by: req.body?.by }); });
+    next();
+  });
 
   // ----- Customer display -----
   // The till says what the customer should see (their basket, the amount to pay, their order number);
@@ -198,6 +208,9 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
     // Who took the order: a staff id from the team list (GET /api/kds/staff)
     if (req.body.taken_by != null && !getStaff(db).some((p) => p.id === req.body.taken_by)) throw new OrderError('Unknown staff member');
     const order = createOrder(db, req.body, new Date(), { awaitCard });
+    if (order.status !== 'pending_payment' && (order.payment_method === 'cash' || order.payments?.some((p) => p.method === 'cash'))) {
+      drawer('cash_sale', { by: order.taken_by, order_id: order.id });
+    }
     // Only paid (or pay-later) orders go to the kitchen; an unpaid split bill is shared with the tills as an update
     if (order.status !== 'pending_payment') broadcast('order.created', order);
     else if (!awaitCard) broadcast('order.updated', order);
@@ -305,6 +318,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   // Split bill / pay later: take one payment (cash, or card on a standalone card machine)
   app.post('/api/orders/:id/payments', (req, res) => {
     const { order, released } = recordPayment(db, Number(req.params.id), req.body || {});
+    if (req.body?.method === 'cash') drawer('cash_sale', { by: req.body.taken_by, order_id: order.id });
     broadcast(released ? 'order.created' : 'order.updated', order);
     res.json(order);
   });
@@ -379,6 +393,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
     }
     const saved = recordRefunds(db, order.id, done, body);
     broadcast('order.updated', saved);
+    if (done.some((d) => d.how === 'cash')) drawer('cash_refund', { by: body.by, order_id: order.id });
     res.json(saved);
   });
 
@@ -398,6 +413,7 @@ export function createApp(db, broadcast = () => {}, reader = { mode: 'manual' },
   // Card didn't work: take cash for the same order instead
   app.post('/api/orders/:id/cash', (req, res) => {
     const order = payPendingWithCash(db, Number(req.params.id), req.body.cash_tendered_pence);
+    drawer('cash_sale', { by: order.taken_by, order_id: order.id });
     broadcast('order.created', order);
     res.json(order);
   });
