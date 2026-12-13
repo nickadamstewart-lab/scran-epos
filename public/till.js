@@ -2245,9 +2245,144 @@ function afterQueue(r, what) {
   else if (!r.online) toast(`${what}, but the printer hasn’t been in touch. Is it on and plugged into the router?`, 6000);
   else toast(`${what}…`);
 }
+// ----- The printed receipt, drawn here as a picture -----
+// Plain text on the printer is one small font with no £ sign, so the till draws the receipt on a canvas the width
+// of the paper (576 dots = 72 mm at 203 dpi), turns it pure black and white, and sends that PNG to print.
+const RC = { W: 576, PAD: 16 };
+let receiptLogo = null;
+function loadReceiptLogo() {
+  if (receiptLogo) return receiptLogo;
+  receiptLogo = new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img); img.onerror = () => resolve(null);
+    img.src = document.querySelector('.brand img.word')?.src || 'brand/scran-wordmark.png';
+  });
+  return receiptLogo;
+}
+const pounds = (p) => `${p < 0 ? '−' : ''}£${(Math.abs(p) / 100).toFixed(2)}`;
+async function drawReceipt(o, settings, { test = false } = {}) {
+  const logo = await loadReceiptLogo();
+  const W = RC.W, X0 = RC.PAD, X1 = W - RC.PAD;
+  const c = document.createElement('canvas'); c.width = W; c.height = 4000;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, c.height); g.fillStyle = '#000'; g.strokeStyle = '#000'; g.textBaseline = 'alphabetic';
+  const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+  let y = 0;
+  const font = (px, w = 600) => { g.font = `${w} ${px}px ${FONT}`; };
+  const centre = (t, px, w = 600, gap = 8) => { font(px, w); g.textAlign = 'center'; y += px; g.fillText(t, W / 2, y); y += gap; };
+  // Wraps text to a width; returns the lines
+  const wrapText = (t, max) => {
+    const out = []; let line = '';
+    for (const word of String(t).split(/\s+/).filter(Boolean)) {
+      const tryLine = line ? line + ' ' + word : word;
+      if (g.measureText(tryLine).width <= max || !line) line = tryLine; else { out.push(line); line = word; }
+    }
+    if (line) out.push(line);
+    return out;
+  };
+  // Left text that wraps, amount on the right of the first line
+  const row = (left, right, px = 26, w = 600, indent = 0, gap = 6) => {
+    font(px, w);
+    const rw = right ? g.measureText(right).width + 16 : 0;
+    const lines = wrapText(left, X1 - X0 - indent - rw);
+    lines.forEach((l, i) => {
+      y += px + (i ? 4 : 0);
+      g.textAlign = 'left'; g.fillText(l, X0 + indent, y);
+      if (i === 0 && right) { g.textAlign = 'right'; g.fillText(right, X1, y); }
+    });
+    y += gap;
+  };
+  const rule = (thick = 3, gap = 14) => { y += gap; g.fillRect(X0, y, X1 - X0, thick); y += thick + gap; };
+  const dashed = (gap = 12) => { y += gap; for (let x = X0; x < X1; x += 14) g.fillRect(x, y, 8, 2); y += 2 + gap; };
+
+  // Logo (white on clear in the brand file: draw it black)
+  y += 10;
+  if (logo) {
+    const w = 300, h = Math.round(logo.naturalHeight * (w / logo.naturalWidth));
+    const t = document.createElement('canvas'); t.width = w; t.height = h;
+    const tg = t.getContext('2d'); tg.drawImage(logo, 0, 0, w, h);
+    tg.globalCompositeOperation = 'source-in'; tg.fillStyle = '#000'; tg.fillRect(0, 0, w, h);
+    g.drawImage(t, (W - w) / 2, y); y += h + 12;
+  } else centre(settings.business_name || 'Scran', 56, 800);
+  for (const a of String(settings.business_address || '').split('\n')) if (a.trim()) centre(a.trim(), 22, 500, 4);
+  if (settings.vat_number) centre(`VAT reg. no. ${settings.vat_number}`, 22, 500, 4);
+
+  if (test) {
+    rule();
+    centre('Test print', 40, 800);
+    centre(new Date().toLocaleString('en-GB', { timeZone: 'Europe/London', dateStyle: 'medium', timeStyle: 'short' }), 24, 500);
+    rule();
+    row('Bacon Sandwich', pounds(395), 28, 700); row('Regular breadcake, no butter', '', 22, 500, 28);
+    rule(); row('TOTAL', pounds(395), 40, 800);
+    dashed(); centre('If the edges and the £ sign look right, it works.', 22, 500);
+  } else {
+    const when = new Date(o.paid_at || o.created_at).toLocaleString('en-GB', { timeZone: 'Europe/London', dateStyle: 'medium', timeStyle: 'short' });
+    rule();
+    centre(settings.vat_number ? 'VAT RECEIPT' : 'RECEIPT', 22, 700, 2);
+    centre(`Order ${o.number}`, 64, 800, 6);
+    const kind = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection', delivery: 'Delivery' }[o.order_type] || o.order_type;
+    centre([kind, o.table_ref ? `Table ${o.table_ref}` : '', o.customer_name || ''].filter(Boolean).join(' · '), 28, 700, 6);
+    centre(when, 22, 500, 0);
+    if (o.status === 'cancelled') { y += 12; centre('*** VOID ***', 40, 800); }
+    rule();
+    const multiRate = (o.vat?.rates?.length || 0) > 1;
+    for (const l of o.lines.filter((x) => !x.removed_at)) {
+      row(`${l.quantity} × ${l.name}${multiRate ? ` (${l.vat_rate_bp / 100}%)` : ''}`, pounds(l.line_total_pence), 28, 700, 0, 2);
+      const mods = (l.modifiers || []).map((m) => m.name).join(', ');
+      if (mods) row(mods, '', 22, 500, 40, 2);
+      if (l.notes) row(`“${l.notes}”`, '', 22, 500, 40, 2);
+      y += 8;
+    }
+    rule(3, 10);
+    if (o.discount_pence || o.loyalty_reward_pence) row('Subtotal', pounds(o.subtotal_pence), 24, 600);
+    if (o.discount_pence) row(o.discount_kind === 'comp' ? 'Complimentary' : 'Discount', pounds(-o.discount_pence), 24, 600);
+    if (o.loyalty_reward_pence) row('Loyalty reward', pounds(-o.loyalty_reward_pence), 24, 600);
+    row('TOTAL', pounds(o.total_pence), 44, 800, 0, 10);
+    dashed(6);
+    for (const p of o.payments || []) {
+      const name = p.method === 'card' ? `Card${p.card_brand ? ` ${p.card_brand[0] + p.card_brand.slice(1).toLowerCase()}` : ''}${p.card_last4 ? ` ···· ${p.card_last4}` : ''}` : 'Cash';
+      row(name, pounds(p.amount_pence), 26, 700, 0, 2);
+      if (p.method === 'cash' && p.cash_tendered_pence != null && p.cash_tendered_pence > p.amount_pence) {
+        row('Cash given', pounds(p.cash_tendered_pence), 24, 500, 20, 2);
+        row('Change', pounds(p.cash_tendered_pence - p.amount_pence), 24, 500, 20, 2);
+      }
+    }
+    if (!(o.payments || []).length) row(o.payment_method === 'comp' ? 'Complimentary' : o.payment_method === 'unpaid' ? 'To pay' : o.payment_method, pounds(o.total_pence), 26, 700);
+    for (const r of o.refunds || []) row(`Refund (${r.method})`, pounds(-r.amount_pence), 26, 700);
+    // VAT: a small table on a VAT receipt, one line otherwise
+    if (o.vat?.rates?.length) {
+      dashed(6);
+      if (settings.vat_number) {
+        font(20, 600);
+        const cols = [X0, X0 + 230, X0 + 390, X1];
+        const vrow = (a, b, cc, d, w = 500) => { font(20, w); y += 22; g.textAlign = 'left'; g.fillText(a, cols[0], y); g.textAlign = 'right'; g.fillText(b, cols[1], y); g.fillText(cc, cols[2], y); g.fillText(d, cols[3], y); y += 4; };
+        vrow('VAT rate', 'Net', 'VAT', 'Total', 700);
+        for (const r of o.vat.rates) vrow(`${r.rate_bp / 100}%`, pounds(r.net_pence), pounds(r.vat_pence), pounds(r.gross_pence));
+      } else {
+        row('Includes VAT', pounds(o.vat.vat_pence), 20, 500);
+      }
+    }
+    const staff = staffById(o.taken_by);
+    if (staff) { y += 6; centre(`Served by ${staff.name}`, 22, 500, 0); }
+  }
+  const footer = String(settings.receipt_footer || '').trim();
+  if (footer) { y += 14; for (const l of footer.split('\n')) if (l.trim()) { font(26, 700); g.textAlign = 'center'; for (const w of wrapText(l.trim(), X1 - X0)) { y += 26; g.fillText(w, W / 2, y); y += 6; } } }
+  y += 20;
+  // Crop to height and make it pure black and white: crisp, dark text on a thermal printer
+  const out = document.createElement('canvas'); out.width = W; out.height = Math.ceil(y);
+  const og = out.getContext('2d'); og.drawImage(c, 0, 0);
+  const img = og.getImageData(0, 0, W, out.height), d = img.data;
+  for (let i = 0; i < d.length; i += 4) { const v = (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) < 170 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+  og.putImageData(img, 0, 0);
+  return out;
+}
+const canvasPng = (c) => c.toDataURL('image/png').split(',')[1];
 async function printReceipt(id) {
-  try { afterQueue(await api(`api/orders/${id}/print`, { method: 'POST', body: JSON.stringify({ by: state.takenBy || undefined }) }), 'Printing the receipt'); }
-  catch (err) { toast(err.message); }
+  try {
+    const [o, settings] = await Promise.all([api(`api/orders/${id}`), api('api/settings')]);
+    const png = canvasPng(await drawReceipt(o, settings));
+    afterQueue(await api(`api/orders/${id}/print`, { method: 'POST', body: JSON.stringify({ by: state.takenBy || undefined, png }) }), 'Printing the receipt');
+  } catch (err) { toast(err.message); }
 }
 $('#noSaleBtn').onclick = async () => {
   try { afterQueue(await api('api/printer/drawer', { method: 'POST', body: JSON.stringify({ reason: 'no_sale', by: state.takenBy || undefined }) }), 'Opening the drawer'); }
@@ -2272,6 +2407,7 @@ function renderPrinter() {
         <button type="button" class="ghost" id="prTest">Test print</button>
       </div>
       <label class="check"><input type="checkbox" id="prAuto" ${p.drawer_on_cash ? 'checked' : ''}> Open the drawer by itself for cash sales, cash refunds and paid in / out</label>
+      <div class="cash-inline"><label>Bottom of the receipt <input id="prFooter" maxlength="200" size="34" value="${esc(p.receipt_footer || '')}"></label><button type="button" class="ghost" id="prFooterSave">Save</button></div>
     </section>
     <section class="cash-sec">
       <h3>Drawer opened</h3>
@@ -2294,7 +2430,11 @@ $('#printerClose').onclick = () => $('#printerDialog').close();
 $('#printerBody').addEventListener('click', async (e) => {
   try {
     if (e.target.id === 'prDrawer') { afterQueue(await api('api/printer/drawer', { method: 'POST', body: JSON.stringify({ reason: 'no_sale', by: state.takenBy || undefined }) }), 'Opening the drawer'); await loadPrinter(); }
-    if (e.target.id === 'prTest') { afterQueue(await api('api/printer/test', { method: 'POST', body: JSON.stringify({ by: state.takenBy || undefined }) }), 'Printing a test page'); await loadPrinter(); }
+    if (e.target.id === 'prTest') {
+      const png = canvasPng(await drawReceipt(null, await api('api/settings'), { test: true }));
+      afterQueue(await api('api/printer/test', { method: 'POST', body: JSON.stringify({ by: state.takenBy || undefined, png }) }), 'Printing a test page'); await loadPrinter();
+    }
+    if (e.target.id === 'prFooterSave') { await api('api/settings', { method: 'PATCH', body: JSON.stringify({ receipt_footer: $('#prFooter').value }) }); toast('Saved'); }
   } catch (err) { toast(err.message); }
 });
 $('#printerBody').addEventListener('change', async (e) => {

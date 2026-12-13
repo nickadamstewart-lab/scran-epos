@@ -97,8 +97,8 @@ test('a receipt prints as text with a cut, and the confirm-by-GET style works to
     r = await call(`/api/cloudprnt?mac=00:11:62:aa:bb:cc&type=text/plain&token=${r.json.jobToken}`);
     assert.equal(r.headers.get('x-star-cashdrawer'), 'none');
     assert.match(r.headers.get('x-star-cut'), /partial/);
-    assert.match(r.text, /2 x Coke +£3\.00/);
-    assert.match(r.text, /TOTAL +£3\.00/);
+    assert.match(r.text, /2 x Coke +3\.00/);
+    assert.match(r.text, /TOTAL +3\.00/);
     assert.match(r.text, /Table 2/);
     // Some printers confirm with GET ...&delete
     r = await call(`/api/cloudprnt?mac=00:11:62:aa:bb:cc&code=200%20OK&token=${(await call('/api/printer')).json.recent[0].id}&delete`);
@@ -142,7 +142,25 @@ test('receipt text fits the paper width and has the VAT lines', () => {
   for (const line of t.split('\n')) assert.ok(line.length <= 42, `too wide: "${line}"`);
   assert.match(t, /VAT receipt/);
   assert.match(t, /VAT reg\. no\. GB123/);
-  assert.match(t, /Change +£5\.50/);
+  assert.match(t, /Change +5\.50/);
   assert.equal(printerProblem('200 OK'), null);
   assert.equal(printerProblem('420 Cover Open'), 'The cover is open');
+});
+
+test('a receipt drawn by the till prints as a PNG with no dithering; junk is refused', async () => {
+  const db = fresh();
+  await withApp(db, async (call) => {
+    const o = createOrder(db, { order_type: 'takeaway', customer_name: 'Sam', payment_method: 'card', lines: [{ item_id: coke(db).id, quantity: 1 }] });
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of the picture')]);
+    let r = await call(`/api/orders/${o.id}/print`, { png: png.toString('base64') });
+    assert.equal(r.status, 200);
+    r = await poll(call);
+    assert.deepEqual(r.json.mediaTypes, ['image/png']);
+    r = await call(`/api/cloudprnt?mac=m&type=image/png&token=${r.json.jobToken}`);
+    assert.equal(r.headers.get('content-type'), 'image/png');
+    assert.equal(r.headers.get('x-star-imageditherpattern'), 'none');
+    assert.match(r.headers.get('x-star-cut'), /partial/);
+    r = await call(`/api/orders/${o.id}/print`, { png: Buffer.from('not a png').toString('base64') });
+    assert.equal(r.status, 400);
+  });
 });

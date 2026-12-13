@@ -311,6 +311,13 @@ const shim = `
     if (!el) { el = document.createElement('div'); el.id = 'pretendPrinter'; el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:9999;background:#1f9d55;color:#fff;padding:12px 16px;border-radius:12px;font:600 16px system-ui;box-shadow:0 6px 20px rgba(0,0,0,.35);transition:opacity .3s;opacity:0;pointer-events:none'; document.body.append(el); }
     el.textContent = msg; el.style.opacity = 1; clearTimeout(el._t); el._t = setTimeout(() => { el.style.opacity = 0; }, 3000);
   };
+  // What the pretend printer printed: the till's receipt picture on a strip of paper, tap to close
+  const prPaper = (png) => {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.6);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px;cursor:pointer';
+    el.innerHTML = '<div style="text-align:center"><div style="color:#fff;font:600 16px system-ui;margin-bottom:10px">Pretend printer: this is what comes out (80 mm paper). Tap to close.</div><img style="width:320px;background:#fff;box-shadow:0 8px 30px rgba(0,0,0,.5);image-rendering:pixelated" src="data:image/png;base64,' + png + '"></div>';
+    el.onclick = () => el.remove(); document.body.append(el);
+  };
   const prQueue = (kind, reason, extra = {}) => {
     if (kind === 'drawer' && reason !== 'no_sale' && !settings.drawer_on_cash) return null;
     const j = { id: ++prId, kind, reason, order_id: extra.order_id || null, by: extra.by || null, drawer: kind === 'drawer', status: 'queued', created_at: new Date().toISOString(), done_at: null, result: null };
@@ -321,10 +328,10 @@ const shim = `
   };
   const printerRoute = (url, method, body) => {
     let m;
-    if (url === '/api/printer') return { online: true, ever_seen: true, last_seen: new Date().toISOString(), mac: '00:11:62:00:00:00', status_code: '200 OK', problem: null, waiting: prJobs.filter(j => j.status === 'queued').length, drawer_on_cash: settings.drawer_on_cash, recent: prJobs.slice(0, 30) };
+    if (url === '/api/printer') return { receipt_footer: settings.receipt_footer, online: true, ever_seen: true, last_seen: new Date().toISOString(), mac: '00:11:62:00:00:00', status_code: '200 OK', problem: null, waiting: prJobs.filter(j => j.status === 'queued').length, drawer_on_cash: settings.drawer_on_cash, recent: prJobs.slice(0, 30) };
     if (url === '/api/printer/drawer') return prQueue('drawer', body.reason || 'no_sale', { by: body.by });
-    if (url === '/api/printer/test') return prQueue('test', 'test', { by: body.by });
-    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/print$/))) return prQueue('receipt', 'receipt', { order_id: Number(m[1]), by: body.by });
+    if (url === '/api/printer/test') { if (body.png) setTimeout(() => prPaper(body.png), 1200); return prQueue('test', 'test', { by: body.by }); }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/print$/))) { if (body.png) setTimeout(() => prPaper(body.png), 1200); return prQueue('receipt', 'receipt', { order_id: Number(m[1]), by: body.by }); }
     return undefined;
   };
   // Cash in or out of the drawer pops it, as on the real server
@@ -514,7 +521,12 @@ const shim = `
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'PATCH') {
       const o = orders.find(x => x.id === Number(m[1])); o.status = body.status; refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
     }
-    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'GET') return json(orders.find(x => x.id === Number(m[1])));
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'GET') {
+      const o = orders.find(x => x.id === Number(m[1]));
+      // Everything is 20% in the preview: enough for the receipt's VAT line
+      const net = Math.round(o.total_pence / 1.2);
+      return json(Object.assign({}, o, { vat: o.vat || { rates: [{ rate_bp: 2000, net_pence: net, vat_pence: o.total_pence - net, gross_pence: o.total_pence }], net_pence: net, vat_pence: o.total_pence - net } }));
+    }
     if (url.startsWith('/api/orders') && method === 'GET') return json(url.includes('day=') && !url.includes('day=' + today()) ? [] : orders);
     if (url === '/api/orders' && method === 'POST') {
       if (!(body.customer_name || '').trim()) return json({ error: 'Every order needs a customer name' }, 400);

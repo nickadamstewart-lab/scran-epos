@@ -30,7 +30,8 @@ const KINDS = ['drawer', 'receipt', 'test'];
 
 // ---------- Receipt as plain text ----------
 
-const gbp = (p) => `${p < 0 ? '-' : ''}£${(Math.abs(p) / 100).toFixed(2)}`;
+// The printer's plain-text mode has no £ (UTF-8 £ printed as two odd characters), so text receipts show 3.95
+const gbp = (p) => `${p < 0 ? '-' : ''}${(Math.abs(p) / 100).toFixed(2)}`;
 const TYPE = { eat_in: 'Eat in', takeaway: 'Takeaway', collection: 'Collection', delivery: 'Delivery' };
 
 // Word-wraps text to the paper width
@@ -106,7 +107,7 @@ function testText(settings, width = 48) {
   const w = Math.max(24, Math.min(64, Number(width) || 48));
   const when = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', dateStyle: 'medium', timeStyle: 'short' }).format(new Date());
   return [...centre(settings.business_name || 'Scran', w), '-'.repeat(w), ...centre('Test print from the till', w), ...centre(when, w),
-    '', '123456789012345678901234567890123456789012345678'.slice(0, w), ...centre('If this line fits on one row, the width is right.', w), '', ...lr('Pound sign check', '£1.50', w), '', ''].join('\n');
+    '', '123456789012345678901234567890123456789012345678'.slice(0, w), ...centre('If this line fits on one row, the width is right.', w), '', ''].join('\n');
 }
 
 // ---------- Jobs and the CloudPRNT conversation ----------
@@ -124,6 +125,10 @@ export function mountPrinter(app, db, { broadcast = () => {}, now = () => new Da
     created_at TEXT NOT NULL, sent_at TEXT, done_at TEXT, result TEXT, printer_mac TEXT
   );
   CREATE INDEX IF NOT EXISTS print_jobs_status ON print_jobs (status, id);`);
+  // Receipts drawn by the till as a PNG (image/png); everything else is text/plain
+  const cols = db.prepare('PRAGMA table_info(print_jobs)').all().map((c) => c.name);
+  if (!cols.includes('media')) db.exec("ALTER TABLE print_jobs ADD COLUMN media TEXT NOT NULL DEFAULT 'text/plain'");
+  if (!cols.includes('data')) db.exec('ALTER TABLE print_jobs ADD COLUMN data BLOB');
 
   // What we last heard from the printer. Kept in memory: it polls every few seconds, so it is back within moments
   // of a restart. The last-seen time is also saved, so the till knows a printer has been set up.
@@ -157,16 +162,16 @@ export function mountPrinter(app, db, { broadcast = () => {}, now = () => new Da
       online: online(), ever_seen: everSeen(), last_seen: printer.last_seen, mac: printer.mac,
       status_code: printer.status_code, problem: printerProblem(printer.status_code),
       waiting: db.prepare("SELECT COUNT(*) AS n FROM print_jobs WHERE status = 'queued'").get().n,
-      drawer_on_cash: settings.drawer_on_cash,
+      drawer_on_cash: settings.drawer_on_cash, receipt_footer: settings.receipt_footer,
       recent: db.prepare("SELECT * FROM print_jobs ORDER BY id DESC LIMIT 30").all().map(jobOut),
     };
   }
 
   // Queue a job. Returns it with whether the printer looks connected, so the till can warn straight away.
-  function queue({ kind, reason = null, order_id = null, by = null, body = '', drawer = false }) {
+  function queue({ kind, reason = null, order_id = null, by = null, body = '', drawer = false, png = null }) {
     if (!KINDS.includes(kind)) throw new OrderError('Unknown print job');
-    const r = db.prepare('INSERT INTO print_jobs (kind, reason, order_id, by_staff, body, drawer, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(kind, reason, order_id, by ? String(by).slice(0, 40) : null, body, drawer ? 1 : 0, iso());
+    const r = db.prepare('INSERT INTO print_jobs (kind, reason, order_id, by_staff, body, drawer, created_at, media, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(kind, reason, order_id, by ? String(by).slice(0, 40) : null, body, drawer ? 1 : 0, iso(), png ? 'image/png' : 'text/plain', png);
     const job = getJob(r.lastInsertRowid);
     broadcast('printer.job', jobOut(job));
     // If nothing has picked it up shortly, say so on the tills (only once a printer has been set up)
@@ -216,7 +221,7 @@ export function mountPrinter(app, db, { broadcast = () => {}, now = () => new Da
     seen(req);
     const job = nextJob();
     if (!job) return res.json({ jobReady: false });
-    res.json({ jobReady: true, mediaTypes: ['text/plain'], jobToken: String(job.id) });
+    res.json({ jobReady: true, mediaTypes: [job.media || 'text/plain'], jobToken: String(job.id) });
   });
   // 2. Fetch the job (or, on printers set to confirm with GET, the confirmation: it carries ?delete)
   app.get('/api/cloudprnt', (req, res) => {
@@ -230,14 +235,17 @@ export function mountPrinter(app, db, { broadcast = () => {}, now = () => new Da
     if (job && !['queued', 'sent'].includes(job.status)) job = null;
     if (!job) job = nextJob();
     if (!job) return res.status(404).end();
-    if (q.type && !String(q.type).startsWith('text/plain')) return res.status(415).end();
+    const media = job.media || 'text/plain';
+    if (q.type && !String(q.type).startsWith(media)) return res.status(415).end();
     db.prepare("UPDATE print_jobs SET status = 'sent', sent_at = ?, printer_mac = ? WHERE id = ?").run(iso(), printer.mac, job.id);
     res.set({
-      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Type': media === 'image/png' ? 'image/png' : 'text/plain; charset=utf-8',
       'X-Star-CashDrawer': job.drawer ? 'start' : 'none',
       'X-Star-Cut': job.kind === 'drawer' ? 'none' : 'partial; feed=true',
+      // The till sends pure black and white, so no dithering: crisp text
+      ...(media === 'image/png' ? { 'X-Star-ImageDitherPattern': 'none' } : {}),
     });
-    res.send(job.body || '\n');
+    res.send(media === 'image/png' ? Buffer.from(job.data) : (job.body || '\n'));
   });
   // 3. Done (code=OK or 200 OK), or what went wrong
   app.delete('/api/cloudprnt', (req, res) => {
@@ -256,16 +264,26 @@ export function mountPrinter(app, db, { broadcast = () => {}, now = () => new Da
   });
   app.post('/api/printer/test', (req, res) => {
     const s = getSettings(db);
-    res.json(queue({ kind: 'test', reason: 'test', by: req.body?.by, body: testText(s, s.printer_columns), drawer: !!req.body?.drawer }));
+    res.json(queue({ kind: 'test', reason: 'test', by: req.body?.by, body: testText(s, s.printer_columns), drawer: !!req.body?.drawer, png: pngFrom(req.body?.png) }));
   });
   app.post('/api/orders/:id/print', (req, res) => {
     const o = getOrder(db, Number(req.params.id));
     if (!o) return res.status(404).json({ error: 'Not found' });
     const s = getSettings(db);
-    res.json(queue({ kind: 'receipt', reason: 'receipt', order_id: o.id, by: req.body?.by, body: receiptText(o, s, s.printer_columns) }));
+    res.json(queue({ kind: 'receipt', reason: 'receipt', order_id: o.id, by: req.body?.by, body: receiptText(o, s, s.printer_columns), png: pngFrom(req.body?.png) }));
   });
 
   return { openDrawer, queue, status, receiptText };
+}
+
+// A receipt picture from the till: base64 PNG, checked to really be a PNG and not huge
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+function pngFrom(b64) {
+  if (b64 == null || b64 === '') return null;
+  const buf = Buffer.from(String(b64), 'base64');
+  if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_MAGIC)) throw new OrderError('The receipt picture isn’t a PNG');
+  if (buf.length > 700 * 1024) throw new OrderError('The receipt picture is too big');
+  return buf;
 }
 
 // CloudPRNT status codes (2xx is fine, 4xx/5xx need someone to look at the printer)
