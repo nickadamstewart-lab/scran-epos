@@ -1557,6 +1557,8 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   chef_names_on_tracker: true, chef_names_on_board: false, ready_texts: false,
   // Receipt printer (server/printer.js): pop the cash drawer whenever cash goes in or out; characters per line
   drawer_on_cash: true, printer_columns: 48,
+  // Printed at the bottom of every receipt
+  receipt_footer: 'Thanks for coming to Scran!',
   // ----- AI phone receptionist (server/phone-agent.js) -----
   // phone_agent_enabled: answer calls at all. phone_sandbox: test mode, nothing real is created.
   // ai_capabilities: switch each part off on its own (phone ordering itself is phone_orders_enabled).
