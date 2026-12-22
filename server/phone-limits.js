@@ -59,11 +59,11 @@ export function callAllowed(db, caller, liveCallers = [], now = new Date()) {
 
 // ---------- What each call cost ----------
 // OpenAI's published rates (developers.openai.com/api/docs/pricing, Dec 2026), in US dollars:
-// GPT-Live voice $0.05 a minute active, $0.02 a minute on standby; the gpt-6-luna backend $0.05 / $0.005 cached /
-// $0.25 per million input / cached input / output tokens. Twilio's SIP trunk adds about half a penny a minute.
+// GPT-Live voice $0.05 a minute active, $0.02 a minute on standby; the gpt-6-luna backend $0.10 / $0.01 cached /
+// $0.50 per million input / cached input / output tokens. Twilio's SIP trunk adds about half a penny a minute.
 // Override with OPENAI_RATES_JSON='{"active_min":0.05,...}' if prices change.
 export const RATES = {
-  active_min: 0.05, standby_min: 0.02, in_m: 0.05, cached_m: 0.005, out_m: 0.25, twilio_min_gbp: 0.005, usd_gbp: 0.79,
+  active_min: 0.05, standby_min: 0.02, in_m: 0.10, cached_m: 0.01, out_m: 0.50, twilio_min_gbp: 0.005, usd_gbp: 0.79,
   ...(() => { try { return JSON.parse(process.env.OPENAI_RATES_JSON || '{}'); } catch { return {}; } })(),
 };
 

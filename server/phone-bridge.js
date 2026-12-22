@@ -100,11 +100,22 @@ A silly order is more than ${max} of any one item (like 500 breakfasts or 60,000
 3rd silly order: say exactly "${SILLY_LINES[2]}" then end the call straight away (end_call), with no goodbye.`;
 }
 
+// Always added to the backend prompt, custom ones too: the quick way to take an item (one till call per item, not per answer)
+export const ITEM_QUESTIONS = `ITEM QUESTIONS (keep the caller waiting as little as possible)
+As soon as the caller names an item, call calculate_order once with it and any choices they've already said. It returns questions: every choice still to ask for that item, in the counter's order (for a bacon sandwich: "Is that on a regular or large breadcake?", then "Would you like Lurpack butter?", then the bacon, extras and sauce).
+Ask them one at a time, straight from that list, skipping any the caller has already answered. Don't call the till between answers: the list has the options and their ids. Call calculate_order again only when the item's questions are all answered, the caller adds another item, or they change something.
+Keep every reply to one short sentence or question.`;
+
+// Always added to the voice prompt, custom ones too. OpenAI's advice for a voice that acknowledges but never
+// delegates: tell it plainly WHEN to hand over, and leave the rest to the backend.
+export const WHEN_TO_DELEGATE = `WHEN TO HAND OVER
+Delegate to your backend straight away whenever the caller says anything about food or drink, an order, an answer to a question about an item (like "large" or "yes, butter"), a time, a booking, prices, opening or the café. Never answer those yourself and never just acknowledge them. If you say anything first, keep it to one or two words, then hand it over.`;
+
 export const DEFAULT_VOICE_PROMPT = `You answer the phone at Scran, an independent café in Herringthorpe, Rotherham, South Yorkshire.
 Speak natural British English with a warm South Yorkshire manner: short, friendly and efficient. Never use American words or filler such as "like" or "awesome".
 Answer every call with exactly: "{greeting}"
 Don't announce that this is an automated service. If a caller asks whether they're talking to a real person, answer honestly that you're Scran's automated phone assistant and offer to put them through to staff. Never claim to be a person.
-Hand everything to do with orders, bookings, the menu, prices, times and café information to your backend, and only say what it tells you.
+Delegate to your backend straight away, every time the caller says anything about food or drink, an order, a choice for an item (like "large" or "yes, butter"), a time, a booking, prices or the café. Never answer those yourself, and never just acknowledge them: if you say anything first, it must be one or two words, then hand it over. Only say what the backend tells you.
 When the caller names something to eat or drink, never reply "OK, got that", "no problem" or anything that sounds finished: an item isn't done until the backend says so. Say something short that keeps them with you, like "Right, a bacon sandwich...", and then ask the backend's next question, word for word, as soon as it comes (for a bacon sandwich it starts "Is that on a regular or large breadcake?").
 Only talk about Scran. Never answer general-knowledge or off-topic questions yourself; politely steer back to whether they'd like to place an order.
 When the caller has finished, ask your backend to end the call, then say a short goodbye. Never leave the line open after saying goodbye.`;
@@ -114,9 +125,8 @@ The till (EPOS) is the only source of truth. Use the functions for everything; n
 
 ORDERS
 Collection orders are always available, so don't check before taking one. Only call get_store_status when the caller wants a delivery (deliveries get switched on and off) or asks whether we're open. If it says phone orders or deliveries are off, offer collection, a callback or staff.
-The live menu is at the end of these instructions, so you don't need get_menu for ordering. Use its ids in calculate_order. Use calculate_order every time the basket changes.
-As soon as the caller names an item, call calculate_order with it straight away, with any choices they've already said, before you reply. Never just say "OK, got that".
-Take each item like a member of staff would at the counter: calculate_order returns ask_now, the one question to ask next (for a bacon sandwich: "Is that on a regular or large breadcake?", then "Would you like Lurpack butter?", then the bacon, extras and sauce). Ask exactly that, add the answer with calculate_order again, and keep going until ask_now is null. Ask every required group, and the optional ones such as butter and sauce, unless the caller has already said. calculate_order lists any optional choices not yet picked in still_to_ask: ask each one the caller hasn't already answered before reading the order back.
+The live menu is at the end of these instructions, so you don't need get_menu for ordering. Use its ids in calculate_order.
+Take each item like a member of staff would at the counter (see ITEM QUESTIONS below). Never just say "OK, got that".
 If they haven't added any extras, offer the extras from its groups once, for example "Do you want to add anything to it, like cheese or a hash brown?". Don't push if they say no. If calculate_order lists errors, deal with them one question at a time.
 Read the whole order back with the total, then call create_order only after a clear yes, with customer_confirmed true and confirmed_total_pence equal to the total the customer agreed.
 If create_order says price_changed, tell the customer the new total and get a fresh yes. Never say an order is placed unless create_order returns success true.
@@ -161,21 +171,22 @@ function orderingNote(st) {
 export function sessionConfig(settings, env = process.env, status = null, at = new Date(), menu = '') {
   const greeting = greetingFor(settings, at);
   const responses = {
-    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}${menu ? `\n\nTHE MENU, live from the till as this call started (product and modifier ids for calculate_order; choice_group_ids are in the order to ask). You don't need get_menu unless the caller asks about something that isn't here:\n${menu}` : ''}`,
+    instructions: `${settings.phone_backend_prompt || DEFAULT_BACKEND_PROMPT}\n\n${STAY_ON_TOPIC}\n\n${ITEM_QUESTIONS}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}${menu ? `\n\nTHE MENU, live from the till as this call started (product and modifier ids for calculate_order; choice_group_ids are in the order to ask). You don't need get_menu unless the caller asks about something that isn't here:\n${menu}` : ''}`,
     tools: PHONE_FUNCTIONS.map((f) => ({ type: 'function', name: f.name, description: f.description, parameters: f.parameters, strict: true })),
     tool_choice: 'auto',
     parallel_tool_calls: false,
   };
   // OpenAI refuses a Responses delegation without a backend model; gpt-6-luna is the one its guide starts with
   responses.model = env.OPENAI_BACKEND_MODEL || 'gpt-6-luna';
-  // Speed: low reasoning is plenty for a café order (OpenAI: use lower effort when it does the job reliably).
+  // Speed: no reasoning (gpt-6-luna's quickest, 'none') is enough now each item's questions come from the till in one list;
+  // OpenAI: use the lowest effort that does the job reliably. OPENAI_BACKEND_REASONING=low brings thinking back.
   // OPENAI_SERVICE_TIER=priority buys faster replies at a higher price, if the project has it.
-  responses.reasoning = { effort: env.OPENAI_BACKEND_REASONING || 'low' };
+  responses.reasoning = { effort: env.OPENAI_BACKEND_REASONING || 'none' };
   if (env.OPENAI_SERVICE_TIER) responses.service_tier = env.OPENAI_SERVICE_TIER;
   return {
     type: 'live',
     model: env.OPENAI_LIVE_MODEL || 'gpt-live-1',
-    instructions: `${(settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting)}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}`,
+    instructions: `${(settings.phone_voice_prompt || DEFAULT_VOICE_PROMPT).replaceAll('{greeting}', greeting)}\n\n${WHEN_TO_DELEGATE}\n\n${STAY_ON_TOPIC}\n\n${dialectGuide(settings)}${sillyOrderRule(settings)}`,
     audio: { output: { voice: voiceFor(env.OPENAI_VOICE) } },
     delegation: { type: 'responses', responses },
     // Without this the voice waits for the caller to speak first
@@ -268,11 +279,16 @@ export function createPhoneBridge(db, {
     // Which kinds of event OpenAI sent during the call (names only, never what was said), so a silent call shows
     // whether the caller was heard, whether the backend was asked, and whether it answered
     const seenTypes = new Map();
-    const summary = () => `${trail.length ? `Backend: ${trail.join(' · ')}. ` : ''}Events: ${[...seenTypes].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ') || 'none'}`;
+    // How long the caller waited each time: from their last words to the first word back, in seconds
+    const waits = [];
+    const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
+    const waitLine = () => (waits.length ? `Waits after the caller spoke: ${waits.map(secs).join(', ')} (longest ${secs(Math.max(...waits))}, average ${secs(waits.reduce((a, b) => a + b, 0) / waits.length)}). ` : '');
+    const summary = () => `${waitLine()}${trail.length ? `Backend: ${trail.join(' · ')}. ` : ''}Events: ${[...seenTypes].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ') || 'none'}`;
     call.summarise = () => { if (!call.summarised) { call.summarised = true; note(true, `What happened during the call from ${caller || 'a withheld number'}`, summary()); } };
     // Each backend item in order, e.g. "function_call get_store_status → sent", so a stall shows exactly where it stopped
     const trail = [];
-    const step = (s) => { if (trail.length < 40) trail.push(s); };
+    // Each step is stamped with the seconds since the caller last spoke, so the slow link shows
+    const step = (s) => { if (trail.length < 60) trail.push(call.callerAt ? `${s} +${secs(now().getTime() - call.callerAt)}` : s); };
     ws.on('message', (data) => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
       const t = msg.type === 'response.event' && msg.event?.type ? `backend:${msg.event.type}` : msg.type;
@@ -288,7 +304,11 @@ export function createPhoneBridge(db, {
       // Anyone speaking, or the backend working on something, counts as the line not being silent
       if (/transcript\.delta$|speech_started|^response\.event$/.test(msg.type || '')) call.lastHeard = now().getTime();
       // "Bear with me" gives them 2 minutes; once they're back talking (a new turn without it), it's 30 seconds again
-      if (msg.type === 'session.output_transcript.delta') call.newTurn = true;
+      if (msg.type === 'session.output_transcript.delta') {
+        call.newTurn = true;
+        if (call.waitingSince) { waits.push(now().getTime() - call.waitingSince); call.waitingSince = null; }
+      }
+      if (msg.type === 'session.input_transcript.delta') { call.callerAt = now().getTime(); call.waitingSince = call.callerAt; }
       if (msg.type === 'session.input_transcript.delta' && typeof msg.delta === 'string') {
         if (call.newTurn) { call.heard = ''; call.newTurn = false; }
         call.heard = ((call.heard || '') + msg.delta).slice(-200);

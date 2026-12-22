@@ -783,3 +783,35 @@ test('the backend starts each call with the live menu, so the first item needs n
   assert.doesNotMatch(cfg.instructions, /THE MENU/, 'the voice prompt stays short');
   assert.match(cfg.instructions, /never reply "OK, got that", "no problem"/);
 });
+
+test('a bacon sandwich gives every question in one till call, in the counter order, and the backend runs with no reasoning', () => {
+  const db = fresh();
+  const r = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ product_id: String(bacon(db).id), variation_id: null, quantity: 1, modifiers: [], special_instructions: null }] });
+  assert.deepEqual(r.questions.map((q) => q.question), ['Is that on a regular or large breadcake?', 'Would you like Lurpack butter?', 'How would you like your bacon cooked?', 'Do you want to add anything?', 'Would you like any sauce?']);
+  assert.deepEqual(r.questions.map((q) => q.required), [true, true, false, false, false]);
+  assert.ok(r.questions[0].options.some((o) => /Large Breadcake/.test(o.name)), 'options and ids come with each question');
+  assert.match(r.questions_note, /do not call calculate_order between answers/);
+  assert.equal(r.ask_now, 'Is that on a regular or large breadcake?');
+  const cfg = sessionConfig({ ...getSettings(db), phone_backend_prompt: 'Custom backend' }, {});
+  assert.equal(cfg.delegation.responses.reasoning.effort, 'none');
+  assert.match(cfg.delegation.responses.instructions, /ITEM QUESTIONS/, 'even with a custom backend prompt');
+  assert.equal(sessionConfig(getSettings(db), { OPENAI_BACKEND_REASONING: 'low' }).delegation.responses.reasoning.effort, 'low');
+});
+
+test('the call summary shows how long the caller waited after each thing they said', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  let t = NOW.getTime();
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => new Date(t), log: { error() {}, log() {} },
+    fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_w', sip_headers: [{ name: 'From', value: 'sip:+447700900555@x' }] } }, 'wh_w');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const say = (type, delta) => ws.emit('message', Buffer.from(JSON.stringify({ type, delta })));
+  say('session.input_transcript.delta', 'A bacon sandwich please'); t += 4200;
+  say('session.output_transcript.delta', 'Is that on a regular or large breadcake?'); t += 3000;
+  say('session.input_transcript.delta', 'Large'); t += 1500;
+  say('session.output_transcript.delta', 'Would you like Lurpack butter?');
+  ws.emit('close', 1006, Buffer.from(''));
+  const sum = db.prepare('SELECT detail FROM phone_line_log WHERE step LIKE ?').get('What happened during the call from +447700900555%').detail;
+  assert.match(sum, /Waits after the caller spoke: 4\.2s, 1\.5s \(longest 4\.2s, average 2\.9s\)/);
+});
