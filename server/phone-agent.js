@@ -166,13 +166,14 @@ function priceBasket(db, { order_type, postcode, items }) {
       errors.push({ code: 'choice_required', line: n + 1, product: item.name, message: `Ask the customer: ${counterQuestion(g)}`, question: counterQuestion(g), group_id: String(g.id),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
-    if (missing.length) return;
-    // Optional choices with nothing picked (butter, sauce, extras): the agent must ask these, like staff at the counter
+    // Optional choices with nothing picked (butter, sauce, extras): the agent must ask these, like staff at the counter.
+    // Listed even while a required choice is missing, so the agent gets the whole item's questions in one call.
     for (const g of item.modifier_groups) {
       if (g.min_select > 0 || l.modifier_ids.some((id) => g.modifiers.some((m) => m.id === id))) continue;
       toAsk.push({ line: n + 1, product: item.name, group_id: String(g.id), question: counterQuestion(g),
         options: g.modifiers.map((m) => ({ modifier_id: String(m.id), name: m.name, price_pence: m.price_pence })) });
     }
+    if (missing.length) return;
     try {
       const p = priceLine(db, l);
       priced.push(p);
@@ -247,11 +248,18 @@ function calculateOrder(db, a, ctx) {
     db.prepare(`INSERT INTO phone_baskets (ref, call_id, order_type, postcode, lines, total_pence, item_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(ref, ctx.callId, b.type, a.postcode || null, JSON.stringify(b.lines), b.subtotal + b.charge, b.itemCount, ctx.now.toISOString());
   }
-  // The one question to ask the caller now: required choices first, then the optional ones, in the menu's order
-  const firstChoice = b.errors.find((e) => e.code === 'choice_required') || b.toAsk[0];
+  // Every question still to ask, in the counter's order (each item's groups in menu order), so the agent can ask
+  // them one after another without coming back to the till between answers
+  const byName = new Map(getMenu(db).categories.flatMap((c) => c.items).map((i) => [i.name, i]));
+  const menuPos = (q) => byName.get(q.product)?.modifier_groups.findIndex((g) => String(g.id) === q.group_id) ?? 0;
+  const questions = [...b.errors.filter((e) => e.code === 'choice_required'), ...b.toAsk]
+    .map((q) => ({ line: q.line, product: q.product, question: q.question, required: q.code === 'choice_required', group_id: q.group_id, options: q.options }))
+    .sort((x, y) => x.line - y.line || menuPos(x) - menuPos(y));
   return {
-    ask_now: firstChoice ? firstChoice.question : null,
-    ask_now_note: firstChoice ? `${firstChoice.product}: ask exactly this now and nothing else. Don't say the item is done or read anything back until ask_now is null.` : null,
+    ask_now: questions[0]?.question ?? null,
+    questions,
+    questions_note: questions.length ? 'Ask these one at a time, in this order, straight from this list: do not call calculate_order between answers. Skip any the caller has already answered. When they are all answered, call calculate_order once with every choice.' : null,
+    ask_now_note: questions.length ? `${questions[0].product}: ask exactly this now, then the rest of questions in order. Don't say the item is done or read anything back until they're all answered.` : null,
     valid, order_type: b.type, items: b.out,
     subtotal_pence: b.subtotal, discount_pence: 0, delivery_charge_pence: b.type === 'delivery' ? b.charge : 0,
     total_pence: b.subtotal + b.charge, total_spoken: pounds(b.subtotal + b.charge),
