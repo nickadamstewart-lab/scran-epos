@@ -837,3 +837,15 @@ test('diagnostics feed: needs its own token, masks callers', async () => {
     assert.match(d.calls[0].summary, /Waits/);
   } finally { server.close(); }
 });
+
+test('counter questions: menu labels become questions the voice can say', async () => {
+  const { counterQuestion } = await import('../server/phone-agent.js');
+  const g = (name, mods, min = 0) => ({ name, min_select: min, modifiers: mods.map((n) => ({ name: n })) });
+  assert.equal(counterQuestion(g('Coffee Syrup', ['Vanilla', 'Hazelnut', 'Caramel'])), "Would you like any coffee syrup? We've got Vanilla, Hazelnut or Caramel.");
+  assert.equal(counterQuestion(g('Milk Choice', ['Whole', 'Oat'])), "Would you like any milk? We've got Whole or Oat.");
+  assert.equal(counterQuestion(g('Extra Coffee', ['Extra shot'])), 'Would you like an extra shot?');
+  assert.equal(counterQuestion(g('Cream Add-on', ['Whipped cream'])), 'Would you like whipped cream?');
+  assert.equal(counterQuestion(g('Portion size', ['Small', 'Large'], 1)), 'Which portion size would you like? Small or Large.');
+  assert.equal(counterQuestion(g('Would you like any sauce?', ['Ketchup'])), 'Would you like any sauce?');
+  assert.equal(counterQuestion(g('Regular', ['Regular breadcake', 'Large breadcake'], 1)), 'Is that on a regular or large breadcake?');
+});

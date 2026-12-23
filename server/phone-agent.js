@@ -148,7 +148,14 @@ export function counterQuestion(g) {
   const names = g.modifiers.map((m) => m.name.toLowerCase());
   if (names.some((n) => n.startsWith('regular breadcake')) && names.some((n) => n.startsWith('large breadcake'))) return 'Is that on a regular or large breadcake?';
   const q = String(g.name || '').trim();
-  return /\?$/.test(q) ? q : `${q}?`;
+  if (/\?$/.test(q)) return q;
+  // A label like "Coffee Syrup" or "Milk Choice" isn't something to say out loud: make it a question with the choices
+  const opts = g.modifiers.map((m) => m.name.trim()).filter(Boolean);
+  const list = opts.length > 1 ? `${opts.slice(0, -1).join(', ')} or ${opts[opts.length - 1]}` : opts[0] || '';
+  const what = q.toLowerCase().replace(/\s+(choice|options?|add-?ons?)$/, '') || 'anything';
+  if (opts.length === 1) return `Would you like ${opts[0].toLowerCase()}?`.replace(/^Would you like (extra|add)\b/, (_m, w) => `Would you like ${w === 'extra' ? 'an extra' : 'to add'}`);
+  if (opts.length > 6) return g.min_select > 0 ? `Which ${what} would you like?` : `Would you like any ${what}?`;
+  return g.min_select > 0 ? `Which ${what} would you like? ${list}.` : `Would you like any ${what}? We've got ${list}.`;
 }
 
 /** Prices a basket against the live menu. Returns the response shape plus the till lines. */
