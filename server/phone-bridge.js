@@ -178,10 +178,10 @@ export function sessionConfig(settings, env = process.env, status = null, at = n
   };
   // OpenAI refuses a Responses delegation without a backend model; gpt-6-luna is the one its guide starts with
   responses.model = env.OPENAI_BACKEND_MODEL || 'gpt-6-luna';
-  // Speed: no reasoning (gpt-6-luna's quickest, 'none') is enough now each item's questions come from the till in one list;
-  // OpenAI: use the lowest effort that does the job reliably. OPENAI_BACKEND_REASONING=low brings thinking back.
+  // Speed: 'low' is the lowest effort a live delegation accepts: 'none' made every backend reply fail with
+  // invalid_request_error (23 Dec 2026 test call). OPENAI_BACKEND_REASONING overrides it.
   // OPENAI_SERVICE_TIER=priority buys faster replies at a higher price, if the project has it.
-  responses.reasoning = { effort: env.OPENAI_BACKEND_REASONING || 'none' };
+  responses.reasoning = { effort: env.OPENAI_BACKEND_REASONING || 'low' };
   if (env.OPENAI_SERVICE_TIER) responses.service_tier = env.OPENAI_SERVICE_TIER;
   return {
     type: 'live',
@@ -325,7 +325,10 @@ export function createPhoneBridge(db, {
           broadcast('phone.transcript', { call_id: sessionId, line_id: call.line.id, who, delta: msg.delta });
         } catch (e) { log.error('Phone transcript', e.message); }
       }
-      if (msg.type === 'error' || msg.event?.type === 'error') step(`error ${(msg.error || msg.event?.error || {}).code || ''}`.trim());
+      if (msg.type === 'error' || msg.event?.type === 'error') {
+        const e = msg.error || msg.event?.error || {};
+        step(`error ${[e.code || e.type, e.param, e.message && String(e.message).slice(0, 160)].filter(Boolean).join(': ')}`.trim());
+      }
       if (msg.type === 'error' || /\.failed$/.test(msg.type || '') || msg.event?.type === 'error') {
         const err = msg.error || msg.event?.error || {};
         note(false, msg.type === 'transport.failed' ? 'The call dropped' : 'OpenAI reported a problem during the call', [err.code, err.message].filter(Boolean).join(': ') || JSON.stringify(msg).slice(0, 300));

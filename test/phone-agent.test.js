@@ -784,7 +784,7 @@ test('the backend starts each call with the live menu, so the first item needs n
   assert.match(cfg.instructions, /never reply "OK, got that", "no problem"/);
 });
 
-test('a bacon sandwich gives every question in one till call, in the counter order, and the backend runs with no reasoning', () => {
+test('a bacon sandwich gives every question in one till call, in the counter order, and the backend reasons at low', () => {
   const db = fresh();
   const r = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ product_id: String(bacon(db).id), variation_id: null, quantity: 1, modifiers: [], special_instructions: null }] });
   assert.deepEqual(r.questions.map((q) => q.question), ['Is that on a regular or large breadcake?', 'Would you like Lurpack butter?', 'How would you like your bacon cooked?', 'Do you want to add anything?', 'Would you like any sauce?']);
@@ -793,9 +793,9 @@ test('a bacon sandwich gives every question in one till call, in the counter ord
   assert.match(r.questions_note, /do not call calculate_order between answers/);
   assert.equal(r.ask_now, 'Is that on a regular or large breadcake?');
   const cfg = sessionConfig({ ...getSettings(db), phone_backend_prompt: 'Custom backend' }, {});
-  assert.equal(cfg.delegation.responses.reasoning.effort, 'none');
+  assert.equal(cfg.delegation.responses.reasoning.effort, 'low');
   assert.match(cfg.delegation.responses.instructions, /ITEM QUESTIONS/, 'even with a custom backend prompt');
-  assert.equal(sessionConfig(getSettings(db), { OPENAI_BACKEND_REASONING: 'low' }).delegation.responses.reasoning.effort, 'low');
+  assert.equal(sessionConfig(getSettings(db), { OPENAI_BACKEND_REASONING: 'medium' }).delegation.responses.reasoning.effort, 'medium');
 });
 
 test('the call summary shows how long the caller waited after each thing they said', async () => {
