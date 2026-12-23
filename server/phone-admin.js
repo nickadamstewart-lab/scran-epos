@@ -1,13 +1,49 @@
 // Staff side of the AI phone receptionist, used by the till's Phone screen (behind the till's own sign-in,
 // not the phone agent's key): what the agent has done, table bookings, callbacks to make, feedback to read.
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { londonDay, OrderError, getSettings } from './db.js';
 import { phoneDashboard, phoneDigits, callTranscript } from './phone-agent.js';
 import { bookingsOn, createBooking, changeBooking, setBookingStatus, staffView, slotsOn, blocksOn, addBlock, removeBlock, startTimes, closedDates, BookingError } from './bookings.js';
 import { openaiSpend } from './phone-limits.js';
+
+// Read-only call diagnostics for Claude, who maintains the phone line and can't see the till's password-protected
+// screens. Sits under /api/phone/ (outside the café password) but needs its own token. Only the token's SHA-256 is
+// here, so the public repo gives nothing away; PHONE_DIAG_TOKEN_SHA256 on the server overrides it, '' turns it off.
+const DIAG_TOKEN_SHA256 = 'bd57a73b3ce6c3555869700f25f7758977c7f78ecb44b321934a94436785b4cf';
+export function diagAllowed(req, env = process.env) {
+  const want = env.PHONE_DIAG_TOKEN_SHA256 ?? DIAG_TOKEN_SHA256;
+  const auth = req.get('authorization') || '';
+  const given = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  if (!want || !given || !/^[0-9a-f]{64}$/i.test(want)) return false;
+  return timingSafeEqual(createHash('sha256').update(given).digest(), Buffer.from(want.toLowerCase(), 'hex'));
+}
+const maskNumber = (n) => (n ? String(n).replace(/\d(?=\d{3})/g, '•') : n);
+
+/** Recent calls with their timing summary, tool steps and (while kept, 2 hours) transcripts. Caller numbers masked. */
+export function phoneDiagnostics(db, now = new Date(), { limit = 5 } = {}) {
+  const calls = db.prepare('SELECT * FROM phone_calls ORDER BY started_at DESC LIMIT ?').all(Math.min(Math.max(Number(limit) || 5, 1), 30));
+  const lineLog = (() => { try { return db.prepare('SELECT * FROM phone_line_log ORDER BY id DESC LIMIT 60').all(); } catch { return []; } })();
+  return {
+    at: now.toISOString(),
+    calls: calls.map((c) => ({
+      ...c, caller: maskNumber(c.caller),
+      actions: db.prepare('SELECT fn, ok, note, at FROM phone_actions WHERE call_id = ? ORDER BY id').all(c.call_id),
+      transcript: callTranscript(db, c.call_id, now).map(({ who, text, at }) => ({ who, text, at })),
+    })),
+    line_log: lineLog.map((l) => ({ ...l, detail: l.detail ? String(l.detail).replace(/\+?\d{7,15}/g, (m) => maskNumber(m)) : l.detail })),
+  };
+}
+
+const BOOKING_STATUSES = ['confirmed', 'arrived', 'no_show', 'cancelled'];
 const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n) || null);
 
 export function mountPhoneAdmin(app, db, { now = () => new Date(), broadcast = () => {} } = {}) {
   app.get('/api/phone-admin', (_req, res) => res.json(phoneDashboard(db, now())));
+  // Registered before the phone agent's key check on /api/phone, so it takes the diagnostics token instead
+  app.get('/api/phone/diag/calls', (req, res) => {
+    if (!diagAllowed(req)) return res.status(401).json({ error: 'Bad or missing diagnostics token' });
+    res.set('cache-control', 'no-store').json(phoneDiagnostics(db, now(), { limit: req.query.limit }));
+  });
   // OpenAI's real spend this month (needs OPENAI_ADMIN_KEY on the server; the key never leaves it)
   app.get('/api/phone-admin/openai-spend', async (_req, res) => {
     try { res.json(await openaiSpend({ now: now() })); } catch (e) { res.json({ available: false, error: e.message }); }

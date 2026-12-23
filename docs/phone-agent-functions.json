@@ -163,7 +163,7 @@
   },
   {
     "name": "get_available_time_slots",
-    "description": "Retrieve available collection or delivery time slots from the live Scran EPOS. Check whether scheduled ordering is enabled, opening hours, kitchen capacity, existing scheduled orders, service availability and scheduling restrictions. Use this function whenever a customer requests an order for a specific time or future date. Never offer unavailable time slots or promise a scheduled order without EPOS validation.",
+    "description": "Retrieve available collection or delivery times from the live Scran EPOS for an order the customer wants at a later time or on another day (up to 7 days ahead). Checks opening hours and how soon the kitchen could have it ready. Use this whenever a customer asks for an order for a specific time or future date; only offer times it returns, and pass the agreed slot_id to create_order as scheduled_slot_id. Never promise a scheduled order without it.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -176,7 +176,7 @@
         },
         "requested_date": {
           "type": "string",
-          "description": "The requested date in YYYY-MM-DD format."
+          "description": "The requested date in YYYY-MM-DD format (today's date for later today)."
         },
         "requested_time": {
           "type": [
@@ -212,7 +212,7 @@
   },
   {
     "name": "create_order",
-    "description": "Submit a confirmed customer order to the live Scran EPOS. Only call this function after the complete basket has been validated, the final price has been communicated, and the customer has explicitly confirmed the order. Revalidate product availability, pricing, service availability, delivery eligibility and kitchen capacity before submission. Never create duplicate orders or claim an order has been placed unless the EPOS confirms successful creation. Phone orders are paid on collection, or to the driver on delivery, so never ask how the customer will pay. Once it succeeds, tell the customer when it will be ready using the estimated wait it returns.",
+    "description": "Submit a confirmed customer order to the live Scran EPOS. Only call this function after the complete basket has been validated, the final price has been communicated, and the customer has explicitly confirmed the order. Revalidate product availability, pricing, service availability, delivery eligibility and kitchen capacity before submission. Never create duplicate orders or claim an order has been placed unless the EPOS confirms successful creation. Phone orders are paid on collection, or to the driver on delivery, so never ask how the customer will pay. Once it succeeds, tell the customer when it will be ready using the estimated wait it returns, or for a scheduled order the time it was booked for (scheduled_for_spoken).",
     "parameters": {
       "type": "object",
       "properties": {
@@ -280,7 +280,7 @@
             "string",
             "null"
           ],
-          "description": "Validated scheduled time slot ID, or null for an ASAP order."
+          "description": "The slot_id from get_available_time_slots for the time the customer agreed, or null for as soon as possible."
         },
         "confirmed_total_pence": {
           "type": "integer",

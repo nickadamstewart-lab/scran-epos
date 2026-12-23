@@ -76,6 +76,7 @@ export function storeStatus(db, now = new Date()) {
     todays_hours: hours.today,
     closes_at: hours.closes_at ?? null,
     telephone_orders_enabled: accepting,
+    ordering_switched_on: s.phone_orders_enabled, // on, even if closed right now: orders for a later time can still be booked
     collection_enabled: accepting,
     delivery_enabled: accepting && s.deliveries_enabled,
     average_completion_minutes: prep.avg_minutes,
@@ -86,7 +87,7 @@ export function storeStatus(db, now = new Date()) {
     estimated_collection_range: accepting ? `${collection}-${collection + 5} minutes` : null,
     estimated_delivery_minutes: accepting && delivery != null ? delivery : null,
     estimated_delivery_range: accepting && delivery != null ? `${delivery}-${delivery + 10} minutes` : null,
-    scheduled_orders_enabled: false,
+    scheduled_orders_enabled: true, // the phone agent books them with get_available_time_slots
     payment_methods: ['cash', 'card'],
     payment_timing: 'Paid on collection, or to the driver on delivery.',
     temporary_restrictions: restrictions,

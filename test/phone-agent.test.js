@@ -749,3 +749,92 @@ test('more than 10 of one item gets "Nah then, are you taking the mick?" and no 
   assert.equal(e.quantity, 11); assert.match(e.message, /Nah then, are you taking the mick\?/);
   assert.equal(run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 10 }] }).valid, true);
 });
+
+test('both prompts carry the silly-order line, with the till\'s limit', () => {
+  const s = getSettings(fresh());
+  const cfg = sessionConfig({ ...s, phone_voice_prompt: 'Custom voice' }, {});
+  for (const t of [cfg.instructions, cfg.delegation.responses.instructions]) {
+    assert.match(t, /more than 10 of any one item/);
+    assert.match(t, /Nah then, are you taking the mick\? Have you got a serious order or are you just messing with me\?/);
+  }
+  assert.doesNotMatch(sessionConfig({ ...s, phone_max_item_quantity: 0 }, {}).instructions, /SILLY ORDERS/);
+});
+
+test('silly orders get three strikes on a call: the mick, the bike, then "Get thee sen off" and hang up', () => {
+  const db = fresh();
+  const silly = (callId) => runPhoneFunction(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ ...baconItem(db), quantity: 500 }] }, { callId, now: new Date() })
+    .errors.find((e) => e.code === 'too_many');
+  assert.match(silly('callA').message, /taking the mick/);
+  assert.match(silly('callA').message, /get on thee bike/);
+  const third = silly('callA');
+  assert.match(third.message, /Get thee sen off\./); assert.match(third.message, /end_call/);
+  assert.match(silly('callB').message, /taking the mick/, 'a new call starts again');
+  const prompt = sessionConfig(getSettings(db), {}).instructions;
+  assert.match(prompt, /2nd silly order: say exactly "Look, I haven't got time to mess about\. Either place a serious order or get on thee bike\."/);
+  assert.match(prompt, /3rd silly order: say exactly "Get thee sen off\." then end the call/);
+});
+
+test('the backend starts each call with the live menu, so the first item needs no get_menu round trip', async () => {
+  const { menuForPrompt } = await import('../server/phone-agent.js');
+  const db = fresh();
+  const menu = menuForPrompt(db);
+  assert.match(menu, /Bacon Sandwich/); assert.doesNotMatch(menu, /3 rashers/, 'descriptions left out to keep it short');
+  const cfg = sessionConfig(getSettings(db), {}, null, new Date(), menu);
+  assert.match(cfg.delegation.responses.instructions, /THE MENU, live from the till[\s\S]*Bacon Sandwich/);
+  assert.doesNotMatch(cfg.instructions, /THE MENU/, 'the voice prompt stays short');
+  assert.match(cfg.instructions, /never reply "OK, got that", "no problem"/);
+});
+
+test('a bacon sandwich gives every question in one till call, in the counter order, and the backend reasons at low', () => {
+  const db = fresh();
+  const r = run(db, 'calculate_order', { order_type: 'collection', postcode: null, items: [{ product_id: String(bacon(db).id), variation_id: null, quantity: 1, modifiers: [], special_instructions: null }] });
+  assert.deepEqual(r.questions.map((q) => q.question), ['Is that on a regular or large breadcake?', 'Would you like Lurpack butter?', 'How would you like your bacon cooked?', 'Do you want to add anything?', 'Would you like any sauce?']);
+  assert.deepEqual(r.questions.map((q) => q.required), [true, true, false, false, false]);
+  assert.ok(r.questions[0].options.some((o) => /Large Breadcake/.test(o.name)), 'options and ids come with each question');
+  assert.match(r.questions_note, /do not call calculate_order between answers/);
+  assert.equal(r.ask_now, 'Is that on a regular or large breadcake?');
+  const cfg = sessionConfig({ ...getSettings(db), phone_backend_prompt: 'Custom backend' }, {});
+  assert.equal(cfg.delegation.responses.reasoning.effort, 'low');
+  assert.match(cfg.delegation.responses.instructions, /ITEM QUESTIONS/, 'even with a custom backend prompt');
+  assert.equal(sessionConfig(getSettings(db), { OPENAI_BACKEND_REASONING: 'medium' }).delegation.responses.reasoning.effort, 'medium');
+});
+
+test('the call summary shows how long the caller waited after each thing they said', async () => {
+  const db = fresh(); updateSettings(db, { phone_agent_enabled: true });
+  let t = NOW.getTime();
+  const bridge = createPhoneBridge(db, { env: { OPENAI_API_KEY: 'sk-test', OPENAI_WEBHOOK_SECRET: SECRET }, WebSocket: FakeWs, now: () => new Date(t), log: { error() {}, log() {} },
+    fetchImpl: async () => ({ ok: true, text: async () => '' }) });
+  const { raw, headers } = signed({ type: 'live.transport.incoming', data: { type: 'sip', session_id: 'live_w', sip_headers: [{ name: 'From', value: 'sip:+447700900555@x' }] } }, 'wh_w');
+  await bridge.handleWebhook(raw, headers);
+  const ws = FakeWs.last;
+  const say = (type, delta) => ws.emit('message', Buffer.from(JSON.stringify({ type, delta })));
+  say('session.input_transcript.delta', 'A bacon sandwich please'); t += 4200;
+  say('session.output_transcript.delta', 'Is that on a regular or large breadcake?'); t += 3000;
+  say('session.input_transcript.delta', 'Large'); t += 1500;
+  say('session.output_transcript.delta', 'Would you like Lurpack butter?');
+  ws.emit('close', 1006, Buffer.from(''));
+  const sum = db.prepare('SELECT detail FROM phone_line_log WHERE step LIKE ?').get('What happened during the call from +447700900555%').detail;
+  assert.match(sum, /Waits after the caller spoke: 4\.2s, 1\.5s \(longest 4\.2s, average 2\.9s\)/);
+});
+
+test('diagnostics feed: needs its own token, masks callers', async () => {
+  const { diagAllowed, phoneDiagnostics } = await import('../server/phone-admin.js');
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256').update('secret-token').digest('hex');
+  const req = (h) => ({ get: (k) => (k === 'authorization' ? h : undefined) });
+  assert.equal(diagAllowed(req('Bearer secret-token'), { PHONE_DIAG_TOKEN_SHA256: hash }), true);
+  assert.equal(diagAllowed(req('Bearer wrong'), { PHONE_DIAG_TOKEN_SHA256: hash }), false);
+  assert.equal(diagAllowed(req(''), { PHONE_DIAG_TOKEN_SHA256: hash }), false);
+  assert.equal(diagAllowed(req('Bearer secret-token'), { PHONE_DIAG_TOKEN_SHA256: '' }), false, "'' turns it off");
+  const db = openDb(':memory:'); importMenu(db, seed);
+  const app = createApp(db, undefined, undefined, { phone: { apiKey: 'k', now: () => NOW } });
+  db.prepare("INSERT INTO phone_calls (call_id, caller, started_at, summary) VALUES ('d1', '+447700900123', ?, 'Waits after the caller spoke: 1.2s')").run(NOW.toISOString());
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await fetch(`${base}/api/phone/diag/calls`)).status, 401, 'no token, no data (and the phone key is not asked for)');
+    const d = phoneDiagnostics(db, NOW);
+    assert.equal(d.calls[0].caller, '+•••••••••123');
+    assert.match(d.calls[0].summary, /Waits/);
+  } finally { server.close(); }
+});

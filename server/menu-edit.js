@@ -5,7 +5,7 @@
 // to use a different code without a code change.
 
 import { scryptSync, timingSafeEqual } from 'node:crypto';
-import { getMenu, OrderError, cleanSubgroup } from './db.js';
+import { getMenu, OrderError, cleanSubgroup, resetPopular } from './db.js';
 
 const SALT = '45aeece64d4fe95eddc94921105b3299';
 const HASH = '61058f8a5ba583358e582b70826f3a5ba6ca89b3f38e71c9a7588b050d8fa13d';
@@ -91,6 +91,13 @@ export function mountMenuEdit(app, db, broadcast = () => {}) {
   mountItemEdit(app, db, broadcast);
   // Lets the till check the code before showing the editor
   app.post('/api/menu/unlock', (req, res) => { checkPasscode(req.body?.passcode); res.json({ ok: true }); });
+  // Admin → Reset popular items: Popular starts counting again from now (orders are kept)
+  app.post('/api/popular/reset', (req, res) => {
+    checkPasscode(req.get('x-menu-passcode'));
+    const at = resetPopular(db);
+    broadcast('popular.reset', { at });
+    res.json({ at });
+  });
   app.put('/api/items/:id/choices', (req, res) => {
     checkPasscode(req.get('x-menu-passcode'));
     const menu = setItemChoices(db, req.params.id, req.body?.groups);

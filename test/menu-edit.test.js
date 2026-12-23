@@ -134,3 +134,18 @@ test('without MENU_PASSCODE the stored hash is used and refuses a wrong code', (
   try { assert.throws(() => checkPasscode('000000'), /wrong/); assert.throws(() => checkPasscode(CODE), /wrong/); }
   finally { process.env.MENU_PASSCODE = saved; }
 });
+
+test('resetting popular items needs the passcode and tells the tills', async () => {
+  const db = fresh(); const events = [];
+  const server = createServer(createApp(db, (t) => events.push(t))).listen(0);
+  const base = `http://localhost:${server.address().port}`;
+  const reset = (code) => fetch(`${base}/api/popular/reset`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(code ? { 'X-Menu-Passcode': code } : {}) } });
+  try {
+    assert.equal((await reset()).status, 403);
+    assert.equal((await reset('000000')).status, 403);
+    const res = await reset(CODE);
+    assert.equal(res.status, 200);
+    assert.ok((await res.json()).at);
+    assert.ok(events.includes('popular.reset'));
+  } finally { server.close(); }
+});

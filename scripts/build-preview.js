@@ -33,7 +33,7 @@ const shim = `
 (() => {
   const MENU = ${JSON.stringify(menu)};
   const PREVIEW_PASS = ${JSON.stringify(PASS)};
-  const orders = []; const listeners = new Set();
+  const orders = []; const listeners = new Set(); let popFrom = new Set();
   const items = new Map(MENU.categories.flatMap(c => c.items).map(i => [i.id, i]));
   const emit = (type, data) => listeners.forEach(ws => ws.onmessage?.({ data: JSON.stringify({ type, data }) }));
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -104,6 +104,17 @@ const shim = `
   };
   let pid = 0;
   const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+  // Scheduled orders (same rules as the server): held off the kitchen until 30 minutes before they're due
+  const LEAD_MS = (settings.scheduled_lead_minutes ?? 30) * 60000;
+  const held = (o) => !!o.scheduled_for && Date.parse(o.scheduled_for) - LEAD_MS > Date.now();
+  const checkWhen = (iso) => {
+    if (!iso) return null;
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) throw new Error('Pick a time for the scheduled order');
+    if (t < Date.now() - 60000) throw new Error('That time has already gone. Pick a later time.');
+    if (t > Date.now() + 8 * 86400000) throw new Error('Orders can only be scheduled up to 7 days ahead');
+    return new Date(t).toISOString();
+  };
   // Pretend cards so the preview shows returning customers (the real reader gives Square's card fingerprint)
   const DEMO_CARDS = [{ fingerprint: 'visa', brand: 'VISA', last4: '4242' }, { fingerprint: 'mc', brand: 'MASTERCARD', last4: '5100' }, { fingerprint: 'amex', brand: 'AMERICAN_EXPRESS', last4: '0005' }];
   const fingerprints = new Map(); // payment id → card fingerprint (kept off the order, like the server)
@@ -172,7 +183,7 @@ const shim = `
   };
   // Takes one payment (cash or card); the order goes to the kitchen once it is fully paid
   const pay = (o, method, amount, extra = {}) => {
-    const topUp = ['new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
+    const topUp = ['scheduled', 'new', 'preparing', 'ready', 'collected'].includes(o.status) && o.remaining_pence > 0;
     if (o.status !== 'pending_payment' && !topUp) throw new Error('Order is not waiting for payment');
     const amt = amount == null ? o.remaining_pence : Number(amount);
     if (!(amt > 0)) throw new Error('Enter an amount to pay');
@@ -192,7 +203,8 @@ const shim = `
     if (o.remaining_pence > 0) { setTimeout(() => emit('order.updated', o)); return false; }
     const methods = new Set(o.payments.map(p => p.method));
     o.payment_method = o.payment_method !== 'split' && methods.size === 1 ? method : 'split';
-    o.status = 'new'; refresh(o); setTimeout(() => emit('order.created', o)); return true;
+    o.status = held(o) ? 'scheduled' : 'new'; if (o.scheduled_for && o.status === 'new') o.released_at = new Date().toISOString();
+    refresh(o); setTimeout(() => emit('order.created', o)); return true;
   };
   const cardState = (o) => {
     const c = checkouts.get(o.card_checkout_id);
@@ -237,7 +249,7 @@ const shim = `
   const lineText = (l) => l.quantity + 'x ' + l.name + (l.modifiers && l.modifiers.length ? ', ' + l.modifiers.map(m => m.name).join(', ') : '') + (l.notes ? ' ("' + l.notes + '")' : '');
   // Front of house changes an order in the kitchen (same rules as the server's amendOrder)
   const amend = (o, body) => {
-    if (!['new', 'preparing', 'ready'].includes(o.status)) throw new Error('Only orders in the kitchen can be amended');
+    if (!['scheduled', 'new', 'preparing', 'ready'].includes(o.status)) throw new Error('Only orders in the kitchen can be amended');
     const at = new Date().toISOString(); const changes = [];
     const live = o.lines.filter(l => !l.removed_at);
     const remove = (body.remove || []).map(Number);
@@ -314,8 +326,54 @@ const shim = `
     return undefined;
   };
   ${customerSide}
+  // Pretend receipt printer (server/printer.js): always connected, finishes each job after a moment, and shows a
+  // little note in the corner so you can see when the cash drawer would pop
+  const prJobs = []; let prId = 0;
+  const prNote = (msg) => {
+    let el = document.getElementById('pretendPrinter');
+    if (!el) { el = document.createElement('div'); el.id = 'pretendPrinter'; el.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:9999;background:#1f9d55;color:#fff;padding:12px 16px;border-radius:12px;font:600 16px system-ui;box-shadow:0 6px 20px rgba(0,0,0,.35);transition:opacity .3s;opacity:0;pointer-events:none'; document.body.append(el); }
+    el.textContent = msg; el.style.opacity = 1; clearTimeout(el._t); el._t = setTimeout(() => { el.style.opacity = 0; }, 3000);
+  };
+  // What the pretend printer printed: the till's receipt picture on a strip of paper, tap to close
+  const prPaper = (png) => {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.6);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px;cursor:pointer';
+    el.innerHTML = '<div style="text-align:center"><div style="color:#fff;font:600 16px system-ui;margin-bottom:10px">Pretend printer: this is what comes out (80 mm paper). Tap to close.</div><img style="width:320px;background:#fff;box-shadow:0 8px 30px rgba(0,0,0,.5);image-rendering:pixelated" src="data:image/png;base64,' + png + '"></div>';
+    el.onclick = () => el.remove(); document.body.append(el);
+  };
+  const prQueue = (kind, reason, extra = {}) => {
+    if (kind === 'drawer' && reason !== 'no_sale' && !settings.drawer_on_cash) return null;
+    const j = { id: ++prId, kind, reason, order_id: extra.order_id || null, by: extra.by || null, drawer: kind === 'drawer', status: 'queued', created_at: new Date().toISOString(), done_at: null, result: null };
+    prJobs.unshift(j); setTimeout(() => emit('printer.job', j));
+    setTimeout(() => { j.status = 'done'; j.done_at = new Date().toISOString(); j.result = 'OK';
+      prNote(kind === 'drawer' ? '💷 Cash drawer opened (pretend printer)' : kind === 'test' ? '🧾 Test page printed (pretend printer)' : '🧾 Receipt printed (pretend printer)'); emit('printer.job', j); }, 1200);
+    return { job: j, online: true, ever_seen: true };
+  };
+  const printerRoute = (url, method, body) => {
+    let m;
+    if (url === '/api/printer') return { receipt_footer: settings.receipt_footer, online: true, ever_seen: true, last_seen: new Date().toISOString(), mac: '00:11:62:00:00:00', status_code: '200 OK', problem: null, waiting: prJobs.filter(j => j.status === 'queued').length, drawer_on_cash: settings.drawer_on_cash, recent: prJobs.slice(0, 30) };
+    if (url === '/api/printer/drawer') return prQueue('drawer', body.reason || 'no_sale', { by: body.by });
+    if (url === '/api/printer/test') { if (body.png) setTimeout(() => prPaper(body.png), 1200); return prQueue('test', 'test', { by: body.by }); }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/print$/))) { if (body.png) setTimeout(() => prPaper(body.png), 1200); return prQueue('receipt', 'receipt', { order_id: Number(m[1]), by: body.by }); }
+    return undefined;
+  };
+  // Cash in or out of the drawer pops it, as on the real server
+  const cashDrawerAfter = async (url, opts, res) => {
+    if (!res.ok || (opts.method || 'GET') === 'GET') return;
+    url = String(url).replace(/^https?:\\/\\/[^/]+/, '').replace(/^\\.?\\/?/, '/');
+    const body = opts.body ? JSON.parse(opts.body) : {};
+    let m;
+    if (url === '/api/orders') { const o = await res.clone().json(); if (o.status !== 'pending_payment' && o.payments.some(p => p.method === 'cash')) prQueue('drawer', 'cash_sale', { by: o.taken_by, order_id: o.id }); }
+    else if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/payments$/)) && body.method === 'cash') prQueue('drawer', 'cash_sale', { by: body.taken_by, order_id: Number(m[1]) });
+    else if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/cash$/))) prQueue('drawer', 'cash_sale', { order_id: Number(m[1]) });
+    else if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/refunds$/))) { const o = await res.clone().json(); const last = o.refunds[o.refunds.length - 1]; if (last && last.method === 'cash') prQueue('drawer', 'cash_refund', { by: body.by, order_id: o.id }); }
+    else if (url === '/api/cash/movements') prQueue('drawer', body.kind === 'paid_in' ? 'paid_in' : 'paid_out', { by: body.by });
+  };
   window.fetch = async (url, opts = {}) => {
-    try { return route(url, opts); } catch (e) { return json({ error: e.message }, 400); }
+    let res;
+    try { res = route(url, opts); } catch (e) { return json({ error: e.message }, 400); }
+    try { await cashDrawerAfter(url, opts, res); } catch { /* the pretend drawer never stops a sale */ }
+    return res;
   };
   const route = (url, opts) => {
     url = String(url).replace(/^https?:\\/\\/[^/]+/, '').replace(/^\\.?\\/?/, '/');
@@ -323,6 +381,7 @@ const shim = `
     const method = opts.method || 'GET';
     const cs = customerRoute(url, method, body); if (cs) return cs;
     let m;
+    if (url.startsWith('/api/printer') || /^\\/api\\/orders\\/\\d+\\/print$/.test(url)) { const out = printerRoute(url, method, body); if (out !== undefined) return json(out); }
     if (url.startsWith('/api/cash')) { const out = cashRoute(url, method, body); if (out !== undefined) { if (method !== 'GET') setTimeout(() => emit('cash.updated', {})); return json(out); } }
     if (url === '/api/config') return json({ card_mode: 'simulate', loyalty: LOYALTY, ...settings });
     if (url.startsWith('/api/customers?')) {
@@ -441,9 +500,10 @@ const shim = `
       refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/customer$/))) return json(insight(orders.find(x => x.id === Number(m[1]))));
+    if (url === '/api/popular/reset') { if ((opts.headers || {})['X-Menu-Passcode'] !== PREVIEW_PASS) return json({ error: 'That passcode is wrong' }, 403); popFrom = new Set(orders); setTimeout(() => emit('popular.reset', {})); return json({ at: new Date().toISOString() }); }
     if (url.startsWith('/api/popular')) {
       const counts = new Map();
-      for (const o of orders) if (o.status !== 'cancelled' && o.status !== 'pending_payment') for (const l of o.lines) if (l.item_id) counts.set(l.item_id, (counts.get(l.item_id) || 0) + l.quantity);
+      for (const o of orders) if (!popFrom.has(o)) if (o.status !== 'cancelled' && o.status !== 'pending_payment') for (const l of o.lines) if (l.item_id) counts.set(l.item_id, (counts.get(l.item_id) || 0) + l.quantity);
       return json([...counts].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([item_id, count]) => ({ item_id, count })));
     }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(payments|comp|void)$/))) {
@@ -452,7 +512,7 @@ const shim = `
       if (!String(body.reason || '').trim()) throw new Error(m[2] === 'comp' ? 'Say why the bill is comped' : 'Say why the bill is voided');
       if (m[2] === 'comp') {
         if (o.status !== 'pending_payment' || o.paid_pence > 0) throw new Error('Only unpaid bills can be comped. Void a paid bill instead.');
-        Object.assign(o, { loyalty_reward_pence: 0, loyalty_sausages_used: 0, discount_kind: 'comp', discount_value: 100, discount_pence: o.subtotal_pence, discount_reason: body.reason, total_pence: 0, payment_method: 'comp', status: 'new' });
+        Object.assign(o, { loyalty_reward_pence: 0, loyalty_sausages_used: 0, discount_kind: 'comp', discount_value: 100, discount_pence: o.subtotal_pence, discount_reason: body.reason, total_pence: 0, payment_method: 'comp', status: held(o) ? 'scheduled' : 'new' });
         refresh(o); setTimeout(() => emit('order.created', o)); return json(o);
       }
       if (o.status === 'cancelled') throw new Error('Order is already void');
@@ -467,10 +527,29 @@ const shim = `
       if (m[2] === 'card/cancel') { const c = checkouts.get(o.card_checkout_id); if (Date.now() - c.at < 4000) c.cancelled = true; return json({ checkout: cardState(o), order: o }); }
       if (m[2] === 'cash') { pay(o, 'cash', null, { cash: body.cash_tendered_pence }); return json(o); }
     }
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)\\/(release|schedule)$/))) {
+      const o = orders.find(x => x.id === Number(m[1])); const at = new Date().toISOString();
+      if (m[2] === 'release') {
+        if (o.status !== 'scheduled') throw new Error('That order is not waiting for its time');
+        Object.assign(o, { status: 'new', released_at: at, updated_at: at });
+      } else {
+        if (!['scheduled', 'pending_payment', 'new'].includes(o.status)) throw new Error('The kitchen has started this order, so its time can’t be changed');
+        o.scheduled_for = checkWhen(body.scheduled_for);
+        if (!o.scheduled_for) throw new Error('Pick a time for the scheduled order');
+        if (o.status !== 'pending_payment') { o.status = held(o) ? 'scheduled' : 'new'; o.released_at = o.status === 'new' ? (o.released_at || at) : null; }
+        o.updated_at = at;
+      }
+      refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
+    }
     if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'PATCH') {
       const o = orders.find(x => x.id === Number(m[1])); o.status = body.status; refresh(o); setTimeout(() => emit('order.updated', o)); return json(o);
     }
-    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'GET') return json(orders.find(x => x.id === Number(m[1])));
+    if ((m = url.match(/^\\/api\\/orders\\/(\\d+)$/)) && method === 'GET') {
+      const o = orders.find(x => x.id === Number(m[1]));
+      // Everything is 20% in the preview: enough for the receipt's VAT line
+      const net = Math.round(o.total_pence / 1.2);
+      return json(Object.assign({}, o, { vat: o.vat || { rates: [{ rate_bp: 2000, net_pence: net, vat_pence: o.total_pence - net, gross_pence: o.total_pence }], net_pence: net, vat_pence: o.total_pence - net } }));
+    }
     if (url.startsWith('/api/orders') && method === 'GET') return json(url.includes('day=') && !url.includes('day=' + today()) ? [] : orders);
     if (url === '/api/orders' && method === 'POST') {
       if (!(body.customer_name || '').trim()) return json({ error: 'Every order needs a customer name' }, 400);
@@ -497,12 +576,15 @@ const shim = `
       const total = subtotal - disc.pence - reward;
       const now = new Date().toISOString();
       const card = body.payment_method === 'card' || body.payment_method === 'split';
+      const scheduledFor = checkWhen(body.scheduled_for);
       const o = { id: orders.length + 1, number: orders.length + 1, order_type: body.order_type, taken_by: body.taken_by || null, table_ref: body.table_ref || null, group_id: null, customer_name: body.customer_name || null, customer_phone: body.customer_phone || null, delivery_address: body.delivery_address || null,
+        scheduled_for: scheduledFor, released_at: null,
         status: card ? 'pending_payment' : 'new', payment_method: body.payment_method, subtotal_pence: subtotal, total_pence: total,
         discount_kind: disc.kind, discount_value: disc.value, discount_pence: disc.pence, discount_reason: disc.reason, payments: [],
         customer_id: m0 ? m0.id : null, loyalty_reward_pence: reward, loyalty_sausages_used: reward ? 5 : 0,
         cash_tendered_pence: body.payment_method === 'cash' ? body.cash_tendered_pence : null, created_at: now, updated_at: now, lines };
       if (body.payment_method === 'cash' && total > 0) o.payments.push({ id: ++pid, method: 'cash', amount_pence: total, cash_tendered_pence: body.cash_tendered_pence ?? null, at: now });
+      if (!card && held(o)) o.status = 'scheduled'; else if (!card && scheduledFor) o.released_at = now;
       refresh(o);
       orders.unshift(o); refresh(o);
       if (body.link_to_order_id) group(o, orders.find(x => x.id === body.link_to_order_id));
