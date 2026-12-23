@@ -125,6 +125,24 @@ till  ⇄ wss …/live/sessions/<id>/attach    (function calls in, results out)
   `Authorization: Bearer <PHONE_API_KEY>` (optional `X-Call-Id`, `X-Caller-Phone`). The older single-purpose routes
   (`/api/phone/store-status`, `menu`, `calculate-order`, …) still work.
 
+## Table bookings (one diary)
+
+`server/bookings.js` is the café's one booking diary. The AI phone line, staff on **Phone → Bookings**, and the
+website's booking page (scran.cafe/book, once it's switched over) all book through it, so they share the same
+tables and can't double-book. The rules are the ones the website always used: `booking_tables` tables of
+`booking_table_seats` (7 of 4), a party takes the fewest tables that seat it (1-4 one, 5-6 two), a booking holds
+them for `booking_duration_minutes` (60), start times every `booking_slot_minutes` (30) from opening until
+`booking_last_minutes` (60) before close. Opening hours and special days come from Settings; with none saved,
+bookings run 09:00-14:00. Staff can block times or close a whole day; the phone and the website then refuse it.
+
+The Bookings tab shows tables free at each time, each booking's tables, allergies, and who booked it (online, by
+phone, on the till). New online bookings and guest cancellations pop up on the till.
+
+The website talks to `/api/book/*` (server/book-api.js) server to server over the Docker network with
+`BOOKING_API_KEY`: rules, availability, closed dates, book, cancel link, whether the guest's text went, and a
+one-off import that copies the website's future bookings in with their references and cancel links. See
+scran-website's docs/booking-operations.md, "Moving bookings to the till", for the switch-over.
+
 ## Customer display
 
 Open **scran.cafe/till/display.html** on any tablet facing the customer. It shows the basket live as staff
