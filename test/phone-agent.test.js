@@ -815,3 +815,25 @@ test('the call summary shows how long the caller waited after each thing they sa
   const sum = db.prepare('SELECT detail FROM phone_line_log WHERE step LIKE ?').get('What happened during the call from +447700900555%').detail;
   assert.match(sum, /Waits after the caller spoke: 4\.2s, 1\.5s \(longest 4\.2s, average 2\.9s\)/);
 });
+
+test('diagnostics feed: needs its own token, masks callers', async () => {
+  const { diagAllowed, phoneDiagnostics } = await import('../server/phone-admin.js');
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256').update('secret-token').digest('hex');
+  const req = (h) => ({ get: (k) => (k === 'authorization' ? h : undefined) });
+  assert.equal(diagAllowed(req('Bearer secret-token'), { PHONE_DIAG_TOKEN_SHA256: hash }), true);
+  assert.equal(diagAllowed(req('Bearer wrong'), { PHONE_DIAG_TOKEN_SHA256: hash }), false);
+  assert.equal(diagAllowed(req(''), { PHONE_DIAG_TOKEN_SHA256: hash }), false);
+  assert.equal(diagAllowed(req('Bearer secret-token'), { PHONE_DIAG_TOKEN_SHA256: '' }), false, "'' turns it off");
+  const db = openDb(':memory:'); importMenu(db, seed);
+  const app = createApp(db, undefined, undefined, { phone: { apiKey: 'k', now: () => NOW } });
+  db.prepare("INSERT INTO phone_calls (call_id, caller, started_at, summary) VALUES ('d1', '+447700900123', ?, 'Waits after the caller spoke: 1.2s')").run(NOW.toISOString());
+  const server = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    assert.equal((await fetch(`${base}/api/phone/diag/calls`)).status, 401, 'no token, no data (and the phone key is not asked for)');
+    const d = phoneDiagnostics(db, NOW);
+    assert.equal(d.calls[0].caller, '+•••••••••123');
+    assert.match(d.calls[0].summary, /Waits/);
+  } finally { server.close(); }
+});
