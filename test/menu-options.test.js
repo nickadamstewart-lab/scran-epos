@@ -54,7 +54,7 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
   // Chopped Tomato Juice is for sandwiches only; the rest of the extras are the same everywhere
   const extras = (db, name) => find(db, name).modifier_groups.find((g) => /add anything/.test(g.name)).modifiers.map((m) => `${m.name} ${m.price_pence}`);
   const checkJuice = (db) => {
-    const all = extras(db, 'Bacon Sandwich'); assert.equal(all.length, 15); assert.ok(all.includes('Chopped Tomato Juice 25'));
+    const all = extras(db, 'Bacon Sandwich'); assert.equal(all.length, 15); assert.ok(all.includes('1 Bacon 100')); assert.ok(all.includes('Chopped Tomato Juice 25'));
     for (const name of ['Large Breakfast', 'Medium Breakfast', 'Small Breakfast', 'Beans on Toast', 'Egg on Toast', 'Cheese on Toast', 'Spam on Toast']) {
       assert.deepEqual(extras(db, name), all.filter((x) => !/Juice/.test(x)), name);
     }
@@ -79,7 +79,8 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
     const oldSides = old.categories.find((c) => c.name === 'Extras & Sides').items, oldToast = old.categories.find((c) => c.name === 'Toast & Light Bites').items;
     const was = (name, now) => Object.assign(oldSides.find((i) => i.name === now), { name });
     was('1 Scran Sausage', 'Scran Sausage'); was('1 Slice of Spam', 'Slice of Spam'); was('Fried Bread - 2 Slices', 'Slice of Fried Bread').price = 1.5;
-    delete was('1 Rasher of Bacon', 'Rasher of Bacon').modifiers;
+    const rasher = was('1 Rasher of Bacon', 'Rasher of Bacon'); delete rasher.modifiers; rasher.price = 1.25;
+    old.modifier_groups.do_you_want_to_add_anything.options.find((o) => o.name === '1 Bacon').price = 1.25;
     oldSides.push({ name: '2 Scran Sausages', price: 2.5 }, { name: '2 Rashers of Bacon', price: 2.5, modifiers: ['how_would_you_like_your_bacon_cooked'] });
     oldToast.push({ name: 'Fried Bread - 2 Slices', price: 1.5 });
     let db = openDb(file); importMenu(db, old); assert.ok(extras(db, 'Large Breakfast').includes('Chopped Tomato Juice 25')); assert.equal(milks(db).length, 6); assert.equal(breads(db).length, 7);

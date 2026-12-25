@@ -418,6 +418,7 @@ const MIGRATIONS = [
   // Chopped Tomato Juice is for sandwiches, so breakfasts and things on toast get their own copy of the extras without it.
   // The only swaps are beans for tomatoes or tomatoes for beans, one or the other.
   // Nothing is sold in twos on Extras & Sides, as you just add another: one sausage, rasher or slice of fried bread each.
+  // A rasher of bacon is £1, as a side or as an extra.
   // A new database gets the same from data/menu.seed.json.
   { up(db) {
     const live = `active = 1 AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Milk Choice')`;
@@ -456,6 +457,8 @@ const MIGRATIONS = [
         WHERE group_id = ? AND active = 1 AND name <> 'Chopped Tomato Juice' ORDER BY sort, id`).run(copy, g.id);
       for (const i of items) db.prepare('UPDATE item_modifier_groups SET group_id = ? WHERE item_id = ? AND group_id = ?').run(copy, i.id, g.id);
     }
+    db.exec(`UPDATE items SET price_pence = 100 WHERE ${inCat('Extras & Sides')} AND name = 'Rasher of Bacon';
+      UPDATE modifiers SET price_pence = 100 WHERE active = 1 AND name = '1 Bacon' AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Do you want to add anything?');`);
   } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;

@@ -55,11 +55,11 @@ test('extras can be had up to 4 times each, are charged each time, and read natu
   assert.equal(opt('1 Bacon').up_to, 4); assert.equal(opt('Salt').up_to, null);
   const need = bf.groups.filter((x) => x.min).flatMap((x) => x.options.slice(0, x.min)).map((o) => o.id);
   const send = (k) => s.call('orders', order(s.db, { items: [{ item_id: bf.id, quantity: 1, modifier_ids: [...need, ...Array(k).fill(opt('1 Bacon').id), opt('Cheese').id, opt('Cheese').id] }],
-    expected_total_pence: bf.price_pence + k * 125 + 250 }));
+    expected_total_pence: bf.price_pence + k * 100 + 250 }));
   assert.match((await send(5)).error, /up to 4 of each/);
   const r = await send(3); assert.equal(r.status, 201);
   const paid = await s.call(`orders/${r.token}/pretend`, { ok: true });
-  assert.equal(paid.total_pence, bf.price_pence + 625);
+  assert.equal(paid.total_pence, bf.price_pence + 550);
   assert.ok(['3 Bacon', '2 × Cheese'].every((x) => paid.bill[0].options.includes(x)));
 });
 
