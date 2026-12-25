@@ -132,7 +132,7 @@ function withCategory(db, order) {
   return { ...order, lines: order.lines.map((l) => ({ ...l, category: cats.get(l.id) ?? null })) };
 }
 
-/** Adds `done` (true/false) to every line of an order. */
+/** Adds `done` (true/false) to every line of an order. A delivery charge (station 'none') has nothing to make. */
 export function withDone(db, order) {
   if (!order) return order;
   const done = new Set(db.prepare(`SELECT d.line_id FROM kds_line_done d JOIN order_lines l ON l.id = d.line_id WHERE l.order_id = ?`)
@@ -145,7 +145,7 @@ export function withDone(db, order) {
     if (row && row.done_at < at) { db.prepare('DELETE FROM kds_line_done WHERE line_id = ?').run(lineId); done.delete(lineId); }
   }
   const claims = Object.fromEntries(db.prepare('SELECT screen, staff_id FROM kds_claims WHERE order_id = ?').all(order.id).map((r) => [r.screen, r.staff_id]));
-  return withCategory(db, { ...order, claims, lines: order.lines.map((l) => ({ ...l, done: done.has(l.id) })) });
+  return withCategory(db, { ...order, claims, lines: order.lines.map((l) => ({ ...l, done: done.has(l.id) || l.station === 'none' })) });
 }
 
 /** Open kitchen orders, oldest first. Includes yesterday's if still open (late-night shifts). */

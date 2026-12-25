@@ -64,7 +64,7 @@ export function trackStage(order) {
   if (order.status === 'pending_payment') return 'paying';
   if (order.status === 'scheduled') return 'scheduled'; // booked for later, not in the kitchen yet
   if (['ready', 'collected', 'cancelled'].includes(order.status)) return order.status;
-  const live = (order.lines || []).filter((l) => !l.removed_at);
+  const live = (order.lines || []).filter((l) => !l.removed_at && l.station !== 'none');
   if (live.some((l) => l.done)) return 'cooking';
   if (order.status === 'preparing' || Object.keys(order.claims || {}).length) return 'started';
   return 'placed';
@@ -74,7 +74,7 @@ export function trackStage(order) {
 export function trackView(db, raw) {
   const order = withDone(db, raw);
   const settings = getSettings(db);
-  const live = order.lines.filter((l) => !l.removed_at);
+  const live = order.lines.filter((l) => !l.removed_at && l.station !== 'none');
   const member = order.customer_id != null ? getCustomer(db, order.customer_id) : null;
   const pref = db.prepare('SELECT no_text FROM tracker_prefs WHERE order_id = ?').get(order.id);
   const text = db.prepare('SELECT status, at FROM sms_log WHERE order_id = ?').get(order.id);

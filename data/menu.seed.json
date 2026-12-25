@@ -20,16 +20,21 @@
      "name": "Brown Sliced Bread"
     },
     {
-     "name": "Fried White Sliced Bread",
-     "price": 1
-    },
-    {
      "name": "Eggy Sliced Bread",
      "price": 1.25
+    }
+   ]
+  },
+  "what_type_of_bread_would_you_like_toast": {
+   "name": "What type of bread would you like?",
+   "min": 1,
+   "max": 1,
+   "options": [
+    {
+     "name": "White Sliced Bread"
     },
     {
-     "name": "Eggy Breadcake",
-     "price": 1.25
+     "name": "Brown Sliced Bread"
     }
    ]
   },
@@ -55,6 +60,10 @@
      "name": "Lightly done"
     },
     {
+     "name": "Regular",
+     "default": true
+    },
+    {
      "name": "Well done"
     }
    ]
@@ -70,7 +79,7 @@
     },
     {
      "name": "1 Bacon",
-     "price": 1.25
+     "price": 1
     },
     {
      "name": "1 Spam Slice",
@@ -115,6 +124,67 @@
     {
      "name": "Chopped Tomato Juice",
      "price": 0.25
+    },
+    {
+     "name": "Salt"
+    },
+    {
+     "name": "Pepper"
+    }
+   ]
+  },
+  "do_you_want_to_add_anything_no_juice": {
+   "name": "Do you want to add anything?",
+   "min": 0,
+   "max": 15,
+   "options": [
+    {
+     "name": "1 Sausage",
+     "price": 1.25
+    },
+    {
+     "name": "1 Bacon",
+     "price": 1
+    },
+    {
+     "name": "1 Spam Slice",
+     "price": 1.25
+    },
+    {
+     "name": "1 Black Pudding",
+     "price": 1
+    },
+    {
+     "name": "1 Egg",
+     "price": 1
+    },
+    {
+     "name": "1 Fried Bread",
+     "price": 1
+    },
+    {
+     "name": "1 Slice of Toast",
+     "price": 0.75
+    },
+    {
+     "name": "Cheese",
+     "price": 1.25
+    },
+    {
+     "name": "Hash Brown",
+     "price": 1
+    },
+    {
+     "name": "Mushrooms",
+     "price": 0.75
+    },
+    {
+     "name": "Beans",
+     "price": 0.75
+    },
+    {
+     "name": "Chopped Tomatoes",
+     "price": 0.75
     },
     {
      "name": "Salt"
@@ -246,40 +316,13 @@
   "do_you_want_to_swap_anything": {
    "name": "Do you want to swap anything?",
    "min": 0,
-   "max": 11,
+   "max": 1,
    "options": [
-    {
-     "name": "Bacon for Sausage"
-    },
-    {
-     "name": "Bacon for Spam"
-    },
-    {
-     "name": "Sausage for Bacon"
-    },
-    {
-     "name": "Sausage for Spam"
-    },
     {
      "name": "Beans for Chopped Tomatoes"
     },
     {
      "name": "Chopped Tomatoes for Beans"
-    },
-    {
-     "name": "Mushrooms for Beans"
-    },
-    {
-     "name": "Mushrooms for Chopped Tomatoes"
-    },
-    {
-     "name": "Black Pudding for Hash Brown"
-    },
-    {
-     "name": "Beans for Mushrooms"
-    },
-    {
-     "name": "Egg for Hash brown"
     }
    ]
   },
@@ -289,22 +332,13 @@
    "max": 1,
    "options": [
     {
-     "name": "Whole"
+     "name": "Whole Milk"
     },
     {
      "name": "Skimmed"
     },
     {
      "name": "Oat"
-    },
-    {
-     "name": "Soya"
-    },
-    {
-     "name": "Almond"
-    },
-    {
-     "name": "None"
     }
    ]
   },
@@ -762,7 +796,7 @@
       "would_you_like_scrambled_egg_instead_of_",
       "how_would_you_like_your_bacon_cooked",
       "which_toast_would_you_like",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "do_you_want_to_remove_anything",
       "do_you_want_to_swap_anything",
       "egg_cooked"
@@ -776,7 +810,7 @@
       "would_you_like_scrambled_egg_instead_of_",
       "how_would_you_like_your_bacon_cooked",
       "which_toast_would_you_like",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "do_you_want_to_remove_anything",
       "do_you_want_to_swap_anything",
       "egg_cooked"
@@ -788,7 +822,7 @@
      "price": 5.95,
      "modifiers": [
       "do_you_want_to_swap_anything",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "do_you_want_to_remove_anything",
       "how_would_you_like_your_bacon_cooked",
       "which_toast_would_you_like",
@@ -1188,19 +1222,19 @@
      "name": "Beans on Toast",
      "price": 2.95,
      "modifiers": [
-      "what_type_of_bread_would_you_like",
+      "what_type_of_bread_would_you_like_toast",
       "would_you_like_lurpack_butter",
-      "do_you_want_to_add_anything"
+      "do_you_want_to_add_anything_no_juice"
      ]
     },
     {
      "name": "Egg on Toast",
      "price": 2.95,
      "modifiers": [
-      "what_type_of_bread_would_you_like",
+      "what_type_of_bread_would_you_like_toast",
       "would_you_like_lurpack_butter",
       "would_you_like_scrambled_egg_instead_of_",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "egg_cooked"
      ]
     },
@@ -1208,25 +1242,25 @@
      "name": "Cheese on Toast",
      "price": 2.95,
      "modifiers": [
-      "what_type_of_bread_would_you_like",
+      "what_type_of_bread_would_you_like_toast",
       "would_you_like_lurpack_butter",
-      "do_you_want_to_add_anything"
+      "do_you_want_to_add_anything_no_juice"
      ]
     },
     {
      "name": "Spam on Toast",
      "price": 2.95,
      "modifiers": [
-      "what_type_of_bread_would_you_like",
+      "what_type_of_bread_would_you_like_toast",
       "would_you_like_lurpack_butter",
-      "do_you_want_to_add_anything"
+      "do_you_want_to_add_anything_no_juice"
      ]
     },
     {
      "name": "Toast - 2 Slices",
      "price": 1.5,
      "modifiers": [
-      "what_type_of_bread_would_you_like",
+      "what_type_of_bread_would_you_like_toast",
       "would_you_like_lurpack_butter",
       "toast_add_ons"
      ]
@@ -1243,10 +1277,6 @@
      "name": "Sausage Roll",
      "price": 1.75,
      "sold_out": true
-    },
-    {
-     "name": "Fried Bread - 2 Slices",
-     "price": 1.5
     },
     {
      "name": "Cheese Toastie",
@@ -1282,7 +1312,7 @@
      "price": 1
     },
     {
-     "name": "1 Slice of Spam",
+     "name": "Slice of Spam",
      "price": 1.25
     },
     {
@@ -1313,27 +1343,19 @@
      "price": 0.75
     },
     {
-     "name": "1 Rasher of Bacon",
-     "price": 1.25
-    },
-    {
-     "name": "1 Scran Sausage",
-     "price": 1.25
-    },
-    {
-     "name": "Fried Bread - 2 Slices",
-     "price": 1.5
-    },
-    {
-     "name": "2 Scran Sausages",
-     "price": 2.5
-    },
-    {
-     "name": "2 Rashers of Bacon",
-     "price": 2.5,
+     "name": "Rasher of Bacon",
+     "price": 1,
      "modifiers": [
       "how_would_you_like_your_bacon_cooked"
      ]
+    },
+    {
+     "name": "Scran Sausage",
+     "price": 1.25
+    },
+    {
+     "name": "Slice of Fried Bread",
+     "price": 0.75
     },
     {
      "name": "Slice Of Toast",

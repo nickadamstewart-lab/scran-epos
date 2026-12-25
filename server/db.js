@@ -400,7 +400,7 @@ const MIGRATIONS = [
   { up(db) {
     if (!db.prepare('PRAGMA table_info(items)').all().some((c) => c.name === 'stock_count')) db.exec('ALTER TABLE items ADD COLUMN stock_count INTEGER');
   } },
-  // 10: where an order came from: NULL = the till, 'ai_telephone' = the AI phone agent (for reports)
+  // 10: where an order came from: NULL = the till, 'ai_telephone' = the AI phone agent, 'online' = scran.cafe/order (for reports)
   { up(db) {
     if (!db.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'source')) db.exec('ALTER TABLE orders ADD COLUMN source TEXT');
   } },
@@ -411,6 +411,57 @@ const MIGRATIONS = [
     if (!cols.includes('scheduled_for')) db.exec('ALTER TABLE orders ADD COLUMN scheduled_for TEXT');
     if (!cols.includes('released_at')) db.exec('ALTER TABLE orders ADD COLUMN released_at TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status)');
+  } },
+  // 12: menu fixes asked for by Nick (Dec 2026). The only milks are Whole Milk, Skimmed and Oat: the others are switched
+  // off, not deleted, so old orders still read right. Bacon is Lightly done, Regular (ticked to start with) or Well done.
+  // Fried White Sliced Bread and Eggy Breadcake are off the bread choices.
+  // Chopped Tomato Juice is for sandwiches, so breakfasts and things on toast get their own copy of the extras without it.
+  // The only swaps are beans for tomatoes or tomatoes for beans, one or the other.
+  // Nothing is sold in twos on Extras & Sides, as you just add another: one sausage, rasher or slice of fried bread each.
+  // A rasher of bacon is £1, as a side or as an extra. Things on toast come on white or brown, so they get their own bread question.
+  // A new database gets the same from data/menu.seed.json.
+  { up(db) {
+    const live = `active = 1 AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Milk Choice')`;
+    db.exec(`UPDATE modifiers SET name = 'Whole Milk' WHERE ${live} AND name = 'Whole';
+      UPDATE modifiers SET active = 0 WHERE ${live} AND name NOT IN ('Whole Milk', 'Skimmed', 'Oat');`);
+    db.exec(`UPDATE modifiers SET active = 0 WHERE active = 1 AND name IN ('Fried White Sliced Bread', 'Eggy Breadcake')
+      AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'What type of bread would you like?')`);
+    const inCat = (cat) => `active = 1 AND category_id IN (SELECT id FROM categories WHERE active = 1 AND name = '${cat}')`;
+    const bacon2 = db.prepare(`SELECT id FROM items WHERE ${inCat('Extras & Sides')} AND name = '2 Rashers of Bacon'`).get()?.id;
+    const bacon1 = db.prepare(`SELECT id FROM items WHERE ${inCat('Extras & Sides')} AND name = '1 Rasher of Bacon'`).get()?.id;
+    if (bacon1 && bacon2) db.prepare('INSERT OR IGNORE INTO item_modifier_groups (item_id, group_id, sort) SELECT ?, group_id, sort FROM item_modifier_groups WHERE item_id = ?').run(bacon1, bacon2);
+    db.exec(`UPDATE items SET active = 0 WHERE ${inCat('Extras & Sides')} AND name IN ('2 Scran Sausages', '2 Rashers of Bacon');
+      UPDATE items SET active = 0 WHERE ${inCat('Toast & Light Bites')} AND name = 'Fried Bread - 2 Slices';
+      UPDATE items SET name = 'Slice of Fried Bread', price_pence = price_pence / 2 WHERE ${inCat('Extras & Sides')} AND name = 'Fried Bread - 2 Slices';
+      UPDATE items SET name = 'Scran Sausage' WHERE ${inCat('Extras & Sides')} AND name = '1 Scran Sausage';
+      UPDATE items SET name = 'Rasher of Bacon' WHERE ${inCat('Extras & Sides')} AND name = '1 Rasher of Bacon';
+      UPDATE items SET name = 'Slice of Spam' WHERE ${inCat('Extras & Sides')} AND name = '1 Slice of Spam';`);
+    const swaps = "SELECT id FROM modifier_groups WHERE name = 'Do you want to swap anything?'";
+    db.exec(`UPDATE modifiers SET active = 0 WHERE group_id IN (${swaps}) AND name NOT IN ('Beans for Chopped Tomatoes', 'Chopped Tomatoes for Beans');
+      UPDATE modifier_groups SET max_select = 1 WHERE id IN (${swaps});`);
+    const put = db.prepare('INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) VALUES (?, ?, 0, 1, 1)');
+    for (const { id } of db.prepare("SELECT id FROM modifier_groups WHERE name = 'How would you like your bacon cooked?'").all()) {
+      const now = db.prepare('SELECT name FROM modifiers WHERE group_id = ? AND active = 1').all(id).map((m) => m.name);
+      if (!now.includes('Lightly done') || now.includes('Regular')) continue; // an old copy, or already done by hand on the till
+      db.prepare("UPDATE modifiers SET is_default = 0, sort = CASE name WHEN 'Lightly done' THEN 0 ELSE sort + 2 END WHERE group_id = ?").run(id);
+      put.run(id, 'Regular');
+    }
+    // Give some of a question's items their own copy of it, with only the choices that fit them
+    const splitOff = (question, has, whichItems, whichChoices) => {
+      const groups = db.prepare(`SELECT * FROM modifier_groups WHERE name = ? AND id IN (SELECT group_id FROM modifiers WHERE name = ? AND active = 1)`).all(question, has);
+      for (const g of groups) {
+        const items = db.prepare(`SELECT i.id FROM items i JOIN item_modifier_groups l ON l.item_id = i.id WHERE l.group_id = ? AND i.active = 1 AND (${whichItems})`).all(g.id);
+        if (!items.length) continue;
+        const copy = Number(db.prepare('INSERT INTO modifier_groups (name, min_select, max_select) VALUES (?, ?, ?)').run(g.name, g.min_select, g.max_select).lastInsertRowid);
+        db.prepare(`INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) SELECT ?, name, price_pence, sort, is_default FROM modifiers
+          WHERE group_id = ? AND active = 1 AND (${whichChoices}) ORDER BY sort, id`).run(copy, g.id);
+        for (const i of items) db.prepare('UPDATE item_modifier_groups SET group_id = ? WHERE item_id = ? AND group_id = ?').run(copy, i.id, g.id);
+      }
+    };
+    splitOff('Do you want to add anything?', 'Chopped Tomato Juice', "i.name LIKE '%Breakfast' OR i.name LIKE '% on Toast'", "name <> 'Chopped Tomato Juice'");
+    splitOff('What type of bread would you like?', 'White Sliced Bread', "i.name LIKE '% on Toast' OR i.name = 'Toast - 2 Slices'", "name IN ('White Sliced Bread', 'Brown Sliced Bread')");
+    db.exec(`UPDATE items SET price_pence = 100 WHERE ${inCat('Extras & Sides')} AND name = 'Rasher of Bacon';
+      UPDATE modifiers SET price_pence = 100 WHERE active = 1 AND name = '1 Bacon' AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Do you want to add anything?');`);
   } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -896,7 +947,8 @@ export function getOrder(db, id) {
 }
 
 export function listOrders(db, { status, day, upcoming = false } = {}) {
-  const where = [];
+  // A web order isn't an order until it's paid: unpaid and abandoned ones never show on any screen (server/online.js)
+  const where = ["NOT (source IS 'online' AND paid_at IS NULL AND voided_at IS NULL AND (status = 'pending_payment' OR (status = 'cancelled' AND payment_method = 'card')))"];
   const args = [];
   // upcoming: also orders scheduled for later days, so the till sees them as soon as they're taken
   if (day) { where.push(upcoming ? 'business_day >= ?' : 'business_day = ?'); args.push(day); }
@@ -981,7 +1033,12 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
 
 // ---------- Amending an order ----------
 
-const lineText = (l) => `${l.quantity}x ${l.name}${l.modifiers?.length ? ', ' + l.modifiers.map((m) => m.name).join(', ') : ''}${l.notes ? ` ("${l.notes}")` : ''}`;
+/** The choices on a line as people read them: "1 White sugar" picked three times is "3 White sugar". */
+export const optionNames = (mods = []) => {
+  const n = new Map(); for (const m of mods) n.set(m.name, (n.get(m.name) || 0) + 1);
+  return [...n].map(([name, k]) => (k === 1 ? name : /^1 /.test(name) ? `${k} ${name.slice(2)}` : `${k} × ${name}`));
+};
+const lineText = (l) => `${l.quantity}x ${l.name}${l.modifiers?.length ? ', ' + optionNames(l.modifiers).join(', ') : ''}${l.notes ? ` ("${l.notes}")` : ''}`;
 const AMENDABLE = ['scheduled', 'new', 'preparing', 'ready'];
 
 /**
@@ -1609,6 +1666,9 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   booking_last_minutes: 60, booking_days_ahead: 60,
   // What the phone agent says first, and its two prompts ('' = the built-in ones in server/phone-bridge.js)
   phone_greeting: '{good_morning}, Scran?', phone_voice_prompt: '', phone_backend_prompt: '',
+  // Online ordering (server/online.js). online_contact_phone is shown on the page for allergies and big orders;
+  // online_pay_on_collection lets collection orders be paid at the counter instead of by card on the page.
+  online_orders_enabled: false, online_pay_on_collection: false, online_contact_phone: '',
   // Scheduled orders: they go to the kitchen screens this many minutes before they're due, and can be taken this many days ahead
   scheduled_lead_minutes: 30, scheduled_days_ahead: 7 };
 const PHONE_OBJECTS = { ai_capabilities: 'boolean', cafe_info: 'string', slam_info: 'string' };

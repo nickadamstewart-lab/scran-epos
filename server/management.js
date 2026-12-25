@@ -213,7 +213,8 @@ export function listRangeOrders(db, { from, to, q, limit = 300 }) {
       o.total_pence, o.refunded_pence, o.discount_kind, o.taken_by,
       (SELECT GROUP_CONCAT(COALESCE(p.card_last4, ''), ',') FROM order_payments p WHERE p.order_id = o.id) AS last4s,
       (SELECT SUM(l.quantity) FROM order_lines l WHERE l.order_id = o.id AND l.removed_at IS NULL) AS items
-    FROM orders o WHERE o.status != 'pending_payment' AND o.business_day BETWEEN ? AND ? ORDER BY o.id DESC`).all(from, to);
+    FROM orders o WHERE o.status != 'pending_payment'
+      AND NOT (o.source IS 'online' AND o.status = 'cancelled' AND o.paid_at IS NULL AND o.voided_at IS NULL AND o.payment_method = 'card') AND o.business_day BETWEEN ? AND ? ORDER BY o.id DESC`).all(from, to);
   const hits = text ? rows.filter((o) => String(o.number) === text || (o.customer_name || '').toLowerCase().includes(text) || (o.last4s || '').split(',').includes(text)) : rows;
   return {
     total: hits.length,

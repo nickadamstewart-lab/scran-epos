@@ -129,9 +129,9 @@ dialog.card-wait footer { justify-content: center; flex-wrap: wrap; }
 .status.pending_payment { background: #6b21a8; }
 
 .order-type button.off { opacity: .35; text-decoration: line-through; }
-#deliveryToggle { background: #14532d; color: #dcfce7; border: 1px solid var(--ok); } /* green when deliveries are on */
+#deliveryToggle, #onlineToggle { background: #14532d; color: #dcfce7; border: 1px solid var(--ok); } /* green when deliveries or online orders are on */
 .delivery-toggle b { color: #fff; }
-#deliveryToggle.off { background: #7f1d1d; color: #fee2e2; border-color: var(--bad); } /* red when off */
+#deliveryToggle.off, #onlineToggle.off { background: #7f1d1d; color: #fee2e2; border-color: var(--bad); } /* red when off */
 .order-card .addr { color: var(--text); font-size: 14px; margin-top: 4px; }
 .kitchen-link { text-decoration: none; display: inline-flex; align-items: center; border-radius: var(--radius); font-weight: 600; color: var(--text); }
 
@@ -490,3 +490,4 @@ dialog.sheet.narrow { width: min(380px, 94vw); }
 .status.scheduled { background: #0e7c86; }
 .due { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; background: #0e7c86; color: #fff; font-weight: 700; font-size: 13px; }
 .sched-note { color: #5fc9d2; }
+.order-card .grp.web { background: #B81B0E; color: #fff; }

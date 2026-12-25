@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Order online | Scran, Rotherham</title>
+<meta name="description" content="Order your Scran online. Banging brekkie, stacked sarnies and reyt good coffee to collect from Browning Road, Herringthorpe, Rotherham.">
+<meta name="theme-color" content="#B81B0E">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="img/mark.png">
+<link rel="stylesheet" href="order.css">
+</head>
+<body>
+<a class="skip" href="#menu">Skip to the menu</a>
+<header class="nav">
+  <div class="bar">
+    <a class="logo" href="https://scran.cafe/" aria-label="Scran café, home"><img src="img/mark.png" alt="" width="231" height="300"><span><b>Scran</b><small class="mono">Order online</small></span></a>
+    <button class="btn cream sm" id="navBasket" type="button">Basket <span id="navCount">0</span></button>
+  </div>
+</header>
+<p class="testbar mono" id="testbar" hidden>Test page: no real food, no real money</p>
+
+<!-- 1. The menu -->
+<main id="shopView">
+  <section class="hero grain">
+    <div class="in">
+      <div class="herotext">
+        <h1><span>What’re you</span> <span class="slab">having?</span></h1>
+        <p class="openline" id="openLine">Checking the kitchen…</p>
+        <div class="how" id="how" role="group" aria-label="Collection or delivery"></div>
+        <button class="when" id="whenBtn" type="button" hidden><span class="mono">When</span><b id="whenText"></b><i>Change</i></button>
+      </div>
+      <img class="nick" src="img/nick.webp" width="1313" height="1900" alt="Nick in a red Scran hoodie, holding a full English and a bottle of Scran Sauce">
+    </div>
+  </section>
+  <nav class="cats" id="cats" aria-label="Menu sections"></nav>
+  <div class="shop">
+    <div id="menu"><p class="loading">Getting the menu…</p></div>
+    <aside class="side" id="side" aria-label="Your basket"></aside>
+  </div>
+</main>
+
+<!-- 2. Paying, then following the order -->
+<main id="orderView" hidden></main>
+
+<footer class="foot">
+  <div class="in">
+    <p><b>Scran</b><br>89 Browning Road, Herringthorpe, Rotherham S65 2NW</p>
+    <p id="footContact"></p>
+    <p>Got an allergy? Speak to us before you order.</p>
+    <p class="fine">Yorkshire Cafe Group Ltd</p>
+  </div>
+</footer>
+
+<button class="bar-basket" id="barBasket" type="button" hidden></button>
+<dialog id="itemDlg" class="sheet" aria-labelledby="itemName"></dialog>
+<dialog id="whenDlg" class="sheet small" aria-labelledby="whenTitle"></dialog>
+<dialog id="basketDlg" class="sheet" aria-label="Your basket"></dialog>
+<dialog id="checkoutDlg" class="sheet" aria-labelledby="coTitle"></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="order.js"></script>
+</body>
+</html>

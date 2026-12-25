@@ -241,3 +241,4 @@ dialog h3 { margin: 20px 0 4px; font-size: 16px; }
 
 /* Back to the till, for an iPad that switches between till and kitchen */
 .till-link { text-decoration: none; display: inline-flex; align-items: center; gap: 4px; padding: 10px 14px; border-radius: 12px; font-weight: 700; color: var(--text); flex: none; }
+.online { padding: 2px 9px; border-radius: 999px; font-weight: 800; font-size: 12px; background: #B81B0E; color: #fff; letter-spacing: .03em; }

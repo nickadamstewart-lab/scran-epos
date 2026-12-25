@@ -211,7 +211,7 @@ function stationScreen(station) {
 const screenName = (id) => state.config.screens.find((s) => s.id === id)?.name || id;
 const onScreen = (line, sc = state.screen) => sc === 'all' || !state.config.default || screenOf(line) === sc;
 // Items taken off by an amendment (removed_at) are shown struck through but never count as work
-const visibleLines = (o, sc) => o.lines.filter((l) => !l.removed_at && onScreen(l, sc));
+const visibleLines = (o, sc) => o.lines.filter((l) => !l.removed_at && l.station !== 'none' && onScreen(l, sc));
 const removedLines = (o, sc) => o.lines.filter((l) => l.removed_at && onScreen(l, sc));
 
 // ---------- Amended orders ----------
@@ -333,7 +333,7 @@ function claimHtml(o) {
 
 function ticketHtml(o) {
   const lines = visibleLines(o);
-  const others = o.lines.filter((l) => !onScreen(l));
+  const others = o.lines.filter((l) => l.station !== 'none' && !onScreen(l));
   const e = elapsed(o);
   const info = [
     o.table_ref && `Table ${esc(o.table_ref)}`,
@@ -352,6 +352,7 @@ function ticketHtml(o) {
       <span class="t-time">⏱ ${e.text}</span>
       <div class="t-meta"><span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span>
         ${o.source === 'just_eat' ? `<span class="je">JUST EAT${o.external_ref ? ' #' + esc(o.external_ref) : ''}</span>` : ''}
+        ${o.source === 'online' ? '<span class="online">ONLINE</span>' : ''}
         ${o.scheduled_for ? `<span class="sched">FOR ${esc(clock(o.scheduled_for))}</span>` : ''}
         ${o.payment_method === 'unpaid' ? '<span class="unpaid">NOT PAID</span>' : ''}
         ${person(o.taken_by) ? `<span class="taker" style="--c:${esc(person(o.taken_by).colour)}">Taken by ${esc(person(o.taken_by).name)}</span>` : ''}
@@ -364,7 +365,7 @@ function ticketHtml(o) {
     <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done || fin?.lineId === l.id ? 'done' : ''} ${isNewLine(o, l) ? 'is-new' : ''}" data-l="${l.id}">
       <span class="q">${l.quantity}×</span>
       <div><span class="n">${esc(l.name)}</span>
-        ${l.modifiers?.length ? `<div class="m">${l.modifiers.map((m) => `<div>${esc(m.name)}</div>`).join('')}</div>` : ''}
+        ${l.modifiers?.length ? `<div class="m">${optionNames(l.modifiers).map((m) => `<div>${esc(m)}</div>`).join('')}</div>` : ''}
         ${l.notes ? `<div class="note">⚠ ${esc(l.notes)}</div>` : ''}</div>
     </li>`).join('')}${removedLines(o).filter((l) => pendingAmendment(o)).map((l) => `<li class="t-line removed">
       <span class="q">${l.quantity}×</span><div><span class="n">${esc(l.name)}</span> <span class="rm-tag">REMOVED</span></div></li>`).join('')}</ul>
@@ -567,7 +568,7 @@ function doneRow(o) {
     <div class="dr-head"><b class="dr-num">${o.number}</b> <b>${esc(o.customer_name || '')}</b>
       <span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span> ${status}
       <span class="dr-time">${t(o.finished_at)} · ${mins} min${w ? ` · <b style="color:${esc(w.colour)}">${esc(w.name)}</b>` : ''}</span></div>
-    <div class="dr-items">${visibleLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers?.length ? ` <span class="muted">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}`).join(' · ')}</div>
+    <div class="dr-items">${visibleLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers?.length ? ` <span class="muted">(${optionNames(l.modifiers).map(esc).join(', ')})</span>` : ''}`).join(' · ')}</div>
     ${canRecall ? `<button class="ghost dr-recall" data-recall="${o.id}">↶ Bring back</button>` : ''}
   </li>`;
 }
@@ -654,13 +655,18 @@ function chime() {
 // Read new orders aloud, e.g. "New eat in order for Alex. 1 Bacon and Sausage Sandwich, White, Butter. 1 Americano."
 // Each screen only reads out its own items. Uses the device's built-in voice (British English if it has one).
 const SPOKEN_TYPE = { eat_in: 'eat in', takeaway: 'takeaway', collection: 'collection', delivery: 'delivery' };
+// The choices on a line as people read them: "1 White sugar" picked three times is "3 White sugar".
+const optionNames = (mods = []) => {
+  const n = new Map(); for (const m of mods) n.set(m.name, (n.get(m.name) || 0) + 1);
+  return [...n].map(([name, k]) => (k === 1 ? name : /^1 /.test(name) ? `${k} ${name.slice(2)}` : `${k} × ${name}`));
+};
 const sayable = (t) => String(t).replace(/&/g, ' and ').replace(/\s+/g, ' ').trim();
 function orderSpeech(order, lines) {
   // Each item is its own sentence so the voice pauses between them: "1 Bacon Sandwich, White, Butter."
-  const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...(l.modifiers || []).map((m) => sayable(m.name)),
+  const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...optionNames(l.modifiers).map(sayable),
     ...(l.notes ? [sayable(l.notes)] : [])].join(', ') + '.');
   const who = order.customer_name ? ` for ${sayable(order.customer_name)}` : '';
-  const via = order.source === 'just_eat' ? 'Just Eat ' : '';
+  const via = order.source === 'just_eat' ? 'Just Eat ' : order.source === 'online' ? 'online ' : '';
   const when = order.scheduled_for ? ` It's wanted for ${clock(order.scheduled_for)}.` : '';
   return `New ${order.scheduled_for ? 'scheduled ' : ''}${via}${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order${who}.${when} ${items.join(' ')}`;
 }

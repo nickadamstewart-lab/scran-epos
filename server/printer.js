@@ -15,7 +15,7 @@
 // Safety: a drawer job is only good for DRAWER_TTL_MS. If the printer is off or offline it is dropped, so the
 // drawer never pops by itself minutes later when the printer comes back.
 
-import { getOrder, getSettings, OrderError } from './db.js';
+import { getOrder, getSettings, optionNames, OrderError } from './db.js';
 
 export const DRAWER_TTL_MS = 60 * 1000;
 export const PRINT_TTL_MS = 10 * 60 * 1000;
@@ -73,7 +73,7 @@ export function receiptText(o, settings, width = 48) {
   for (const l of lines) {
     const rate = o.vat?.rates?.length > 1 ? ` (${l.vat_rate_bp / 100}%)` : '';
     out.push(...lr(`${l.quantity} x ${l.name}${rate}`, gbp(l.line_total_pence), w));
-    if (l.modifiers?.length) out.push(...wrap(l.modifiers.map((m) => m.name).join(', '), w, '    '));
+    if (l.modifiers?.length) out.push(...wrap(optionNames(l.modifiers).join(', '), w, '    '));
   }
   out.push(rule);
   if (o.discount_pence || o.loyalty_reward_pence) out.push(...lr('Subtotal', gbp(o.subtotal_pence), w));
