@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { openDb, importMenu, getMenu, updateSettings, listOrders, setItemStock, setOrderStatus, dayReport, getOrder, voidOrder } from '../server/db.js';
+import { openDb, optionNames, importMenu, getMenu, updateSettings, listOrders, setItemStock, setOrderStatus, dayReport, getOrder, voidOrder } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { pretendOnline, sumupOnline } from '../server/online-pay.js';
 import { onlineSlots } from '../server/online.js';
@@ -26,6 +26,25 @@ const item = (db, name) => getMenu(db).categories.flatMap((c) => c.items).find((
 let n = 0;
 const order = (db, extra = {}) => ({ request_id: `test-request-${String(++n).padStart(8, '0')}`, order_type: 'collection', when: 'asap', pay: 'online', name: 'Sam', phone: '07700 900123',
   items: [{ item_id: item(db, 'Hash Brown').id, quantity: 2, modifier_ids: [] }], expected_total_pence: 200, ...extra });
+
+test('sugars are counted, and the kitchen and bill read the number', async (t) => {
+  const s = await shop(); t.after(s.close);
+  const tea = (await s.call('menu')).categories.flatMap((c) => c.items).find((i) => i.name === 'Tea');
+  const g = tea.groups.find((x) => /sugar/i.test(x.name));
+  assert.equal(g.counted, true); assert.equal(g.max, 4);
+  assert.ok(!g.options.some((o) => o.name === 'None'));
+  assert.ok(tea.groups.filter((x) => x !== g).every((x) => !x.counted));
+  const white = g.options.find((o) => o.name === '1 White sugar').id;
+  const need = tea.groups.filter((x) => x.min).flatMap((x) => x.options.slice(0, x.min)).map((o) => o.id);
+  const send = (k) => s.call('orders', order(s.db, { items: [{ item_id: tea.id, quantity: 1, modifier_ids: [...need, ...Array(k).fill(white)] }], expected_total_pence: tea.price_pence }));
+  assert.match((await send(5)).error, /at most 4/);
+  const r = await send(3); assert.equal(r.status, 201);
+  const paid = await s.call(`orders/${r.token}/pretend`, { ok: true });
+  assert.ok(paid.bill[0].options.includes('3 White sugar'));
+  const line = kdsOrders(s.db)[0].lines[0];
+  assert.equal(line.modifiers.filter((m) => m.modifier_id === white).length, 3);
+  assert.ok(optionNames(line.modifiers).includes('3 White sugar'));
+});
 
 test('a web order reaches the till and kitchen only once it is paid', async (t) => {
   const s = await shop(); t.after(s.close);

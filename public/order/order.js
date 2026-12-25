@@ -47,7 +47,13 @@
 
   // ---------- Basket ----------
   const count = () => state.basket.reduce((t, l) => t + l.quantity, 0);
-  const optionsOf = (l) => { const item = state.items.get(l.item_id); return item ? item.groups.flatMap((g) => g.options).filter((o) => l.modifier_ids.includes(o.id)) : []; };
+  const optionsOf = (l) => { const item = state.items.get(l.item_id); return item ? item.groups.flatMap((g) => g.options).flatMap((o) => l.modifier_ids.filter((id) => id === o.id).map(() => o)) : []; };
+  // The choices on a line as people read them: "1 White sugar" picked three times is "3 White sugar".
+  const optionNames = (mods = []) => {
+    const n = new Map(); for (const m of mods) n.set(m.name, (n.get(m.name) || 0) + 1);
+    return [...n].map(([name, k]) => (k === 1 ? name : /^1 /.test(name) ? `${k} ${name.slice(2)}` : `${k} × ${name}`));
+  };
+  const pickedIn = (g, ids) => ids.filter((id) => g.options.some((o) => o.id === id)).length;
   const unit = (l) => (state.items.get(l.item_id)?.price_pence ?? 0) + optionsOf(l).reduce((t, o) => t + o.price_pence, 0);
   const food = () => state.basket.reduce((t, l) => t + unit(l) * l.quantity, 0);
   const charge = () => (state.type === 'delivery' ? state.shop.delivery.charge_pence : 0);
@@ -62,7 +68,7 @@
       const item = state.items.get(l.item_id);
       const ok = item && !item.sold_out && Number.isInteger(l.quantity) && l.quantity > 0 && Array.isArray(l.modifier_ids)
         && l.modifier_ids.every((id) => item.groups.some((g) => g.options.some((o) => o.id === id)))
-        && item.groups.every((g) => { const n = g.options.filter((o) => l.modifier_ids.includes(o.id)).length; return n >= g.min && n <= g.max; });
+        && item.groups.every((g) => { const n = pickedIn(g, l.modifier_ids); return n >= g.min && n <= g.max; });
       if (!ok) gone.push(item?.name || 'Something');
       return ok;
     });
@@ -85,7 +91,7 @@
   function basketHtml(inDialog) {
     const lines = state.basket.map((l, i) => {
       const item = state.items.get(l.item_id);
-      const extra = [...optionsOf(l).map((o) => o.name), l.notes && `“${l.notes}”`].filter(Boolean).join(', ');
+      const extra = [...optionNames(optionsOf(l)), l.notes && `“${l.notes}”`].filter(Boolean).join(', ');
       return `<li><b>${esc(item.name)}</b><b>${gbp(unit(l) * l.quantity)}</b>${extra ? `<span class="o">${esc(extra)}</span>` : ''}
         <span class="step"><button type="button" data-less="${i}" aria-label="One less ${esc(item.name)}">−</button><span>${l.quantity}</span><button type="button" data-more="${i}" aria-label="One more ${esc(item.name)}">+</button></span>
         <button type="button" class="link ed" data-edit="${i}">Change</button></li>`;
@@ -183,16 +189,24 @@
 
   // ---------- One item and its choices ----------
   const dlg = { item: null, at: null, qty: 1 };
-  const picked = () => $$('#itemDlg [data-opt]:checked').map((i) => Number(i.value));
+  const picked = () => [...$$('#itemDlg [data-opt]:checked').map((i) => Number(i.value)),
+    ...$$('#itemDlg [data-count]').flatMap((c) => Array(Number(c.dataset.n)).fill(Number(c.dataset.count)))];
+  // "1 White sugar" becomes a White sugar row with minus and plus
+  const countRows = (g, ids) => `<div class="opts count">${g.options.map((o) => {
+    const name = o.name.replace(/^1 /, '');
+    return `<div class="opt" data-count="${o.id}" data-n="${ids.filter((id) => id === o.id).length}"><span>${esc(name[0].toUpperCase() + name.slice(1))}</span>${o.price_pence ? `<em>+${gbp(o.price_pence)} each</em>` : ''}
+      <span class="step"><button type="button" data-c="-1" aria-label="Less ${esc(name)}">−</button><output></output><button type="button" data-c="1" aria-label="More ${esc(name)}">+</button></span></div>`;
+  }).join('')}</div>`;
   function openItem(id, at = null) {
     const item = state.items.get(id); if (!item) return;
     const line = at != null ? state.basket[at] : null;
     Object.assign(dlg, { item, at, qty: line?.quantity ?? 1 });
-    const chosen = new Set(line ? line.modifier_ids : item.groups.flatMap((g) => g.options).filter((o) => o.is_default).map((o) => o.id));
-    const need = (g) => (g.min ? 'Pick one' : g.max === 1 ? 'Optional' : `Up to ${Math.min(g.max, g.options.length)}`);
+    const start = line ? line.modifier_ids : item.groups.flatMap((g) => g.options).filter((o) => o.is_default).map((o) => o.id);
+    const chosen = new Set(start);
+    const need = (g) => (g.min ? 'Pick one' : g.max === 1 ? 'Optional' : `Up to ${g.counted ? g.max : Math.min(g.max, g.options.length)}`);
     $('#itemDlg').innerHTML = `<div class="sh-head"><h2 id="itemName">${esc(item.name)}</h2>${item.description ? `<p>${esc(item.description)}</p>` : ''}<button class="x" type="button" data-close aria-label="Close">×</button></div>
       <div class="sh-body">${item.groups.map((g) => `<fieldset data-group="${g.id}"><legend>${esc(g.name)}<small data-need="${esc(need(g))}">${esc(need(g))}</small></legend>
-        <div class="opts${g.options.some((o) => o.name.length > 18) ? ' long' : ''}">${g.options.map((o) => `<label class="opt"><input type="${g.max === 1 ? 'radio' : 'checkbox'}" name="g${g.id}" value="${o.id}" data-opt ${chosen.has(o.id) ? 'checked' : ''}><span>${esc(o.name)}</span>${o.price_pence ? `<em>+${gbp(o.price_pence)}</em>` : ''}</label>`).join('')}</div></fieldset>`).join('')}
+        ${g.counted ? countRows(g, start) : `<div class="opts${g.options.some((o) => o.name.length > 18) ? ' long' : ''}">${g.options.map((o) => `<label class="opt"><input type="${g.max === 1 ? 'radio' : 'checkbox'}" name="g${g.id}" value="${o.id}" data-opt ${chosen.has(o.id) ? 'checked' : ''}><span>${esc(o.name)}</span>${o.price_pence ? `<em>+${gbp(o.price_pence)}</em>` : ''}</label>`).join('')}</div>`}</fieldset>`).join('')}
         <label class="f">Owt else we should know? <small>Optional</small><textarea id="itemNotes" maxlength="140" placeholder="No salt, extra crispy">${esc(line?.notes || '')}</textarea></label></div>
       <div class="sh-foot"><span class="step"><button type="button" data-q="-1" aria-label="One less">−</button><span id="itemQty"></span><button type="button" data-q="1" aria-label="One more">+</button></span><button class="btn big" type="button" id="itemAdd"></button></div>`;
     showItemTotal();
@@ -203,10 +217,14 @@
     const { item, qty, at } = dlg;
     const ids = picked();
     for (const g of item.groups) {
-      const f = $(`#itemDlg [data-group="${g.id}"]`); const n = g.options.filter((o) => ids.includes(o.id)).length;
+      const f = $(`#itemDlg [data-group="${g.id}"]`); const n = pickedIn(g, ids);
       if (g.min && n >= g.min) f.classList.remove('miss');
       const s = $('small', f); const ok = g.min > 0 && n >= g.min; s.classList.toggle('done', ok); s.textContent = ok ? 'Done' : s.dataset.need;
-      if (g.max > 1) $$('input', f).forEach((i) => { i.disabled = !i.checked && n >= g.max; });
+      if (g.counted) $$('[data-count]', f).forEach((c) => {
+        c.classList.toggle('on', c.dataset.n > 0); $('output', c).textContent = c.dataset.n;
+        $('[data-c="-1"]', c).disabled = c.dataset.n === '0'; $('[data-c="1"]', c).disabled = n >= g.max;
+      });
+      else if (g.max > 1) $$('input', f).forEach((i) => { i.disabled = !i.checked && n >= g.max; });
     }
     $('#itemQty').textContent = qty;
     $('#itemAdd').innerHTML = `<span>${at != null ? 'Save' : 'Add'}</span><span>${gbp(unit({ item_id: item.id, modifier_ids: ids }) * qty)}</span>`;
@@ -218,13 +236,16 @@
     const r = e.target.matches('input[type=radio]') ? e.target : null;
     if (r?.dataset.was === '1') { r.dataset.was = ''; const g = dlg.item.groups.find((x) => r.name === `g${x.id}`); if (!g.min) { r.checked = false; showItemTotal(); } }
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.c) {
+      const row = b.closest('[data-count]'); row.dataset.n = Math.max(0, Number(row.dataset.n) + Number(b.dataset.c)); return showItemTotal();
+    }
     if (b.dataset.q) {
       const left = dlg.item.left ?? state.shop.max_quantity;
       dlg.qty = Math.max(1, Math.min(state.shop.max_quantity, left, dlg.qty + Number(b.dataset.q))); return showItemTotal();
     }
     if (b.id !== 'itemAdd') return;
     const ids = picked();
-    const miss = dlg.item.groups.filter((g) => g.options.filter((o) => ids.includes(o.id)).length < g.min);
+    const miss = dlg.item.groups.filter((g) => pickedIn(g, ids) < g.min);
     if (miss.length) {
       miss.forEach((g) => $(`#itemDlg [data-group="${g.id}"]`).classList.add('miss'));
       const f = $(`#itemDlg [data-group="${miss[0].id}"]`); f.scrollIntoView({ block: 'start', behavior: 'smooth' }); $('input', f).focus({ preventScroll: true });

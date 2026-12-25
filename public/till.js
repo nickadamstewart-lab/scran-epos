@@ -75,6 +75,11 @@ function display(view, extra = {}) {
   clearTimeout(disp.timer);
   disp.timer = setTimeout(() => { fetch('api/display', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).catch(() => {}); }, 120);
 }
+// The choices on a line as people read them: "1 White sugar" picked three times is "3 White sugar".
+const optionNames = (mods = []) => {
+  const n = new Map(); for (const m of mods) n.set(m.name, (n.get(m.name) || 0) + 1);
+  return [...n].map(([name, k]) => (k === 1 ? name : /^1 /.test(name) ? `${k} ${name.slice(2)}` : `${k} × ${name}`));
+};
 const displayLine = (name, qty, total, mods = [], notes = '') => ({ name, qty, total_pence: total, mods, notes: notes || '' });
 // The basket being rung up (and, in the pay screen, the total after any loyalty reward)
 function displayBasket() {
@@ -84,7 +89,7 @@ function displayBasket() {
   const paying = $('#payDialog')?.open;
   const sub = basketSubtotal();
   display('basket', {
-    lines: state.basket.map((l) => displayLine(l.item.name, l.qty, l.unit * l.qty, l.mods.map((m) => m.name), l.notes)),
+    lines: state.basket.map((l) => displayLine(l.item.name, l.qty, l.unit * l.qty, optionNames(l.mods), l.notes)),
     subtotal_pence: sub, discount_pence: discountOf(sub) || null,
     reward_pence: paying ? rewardOf() || null : null,
     total_pence: paying ? payTotal() : basketTotal(),
@@ -94,7 +99,7 @@ function displayBasket() {
 function displayOrder(view, order, extra = {}) {
   disp.sticky = true;
   display(view, {
-    lines: liveLines(order).map((l) => displayLine(l.name, l.quantity, l.line_total_pence, (l.modifiers || []).map((m) => m.name), l.notes)),
+    lines: liveLines(order).map((l) => displayLine(l.name, l.quantity, l.line_total_pence, optionNames(l.modifiers), l.notes)),
     subtotal_pence: order.subtotal_pence ?? null, discount_pence: order.discount_pence || null, reward_pence: order.loyalty_reward_pence || null,
     total_pence: order.total_pence, order_id: order.id, order_number: order.number, customer_name: order.customer_name || '', ...extra,
   });
@@ -703,6 +708,8 @@ function openMods(item, existing) {
   modCtx = {
     item,
     selected: new Set(existing ? existing.mods.map((m) => m.id) : item.modifier_groups.flatMap((g) => g.modifiers.filter((m) => m.is_default).map((m) => m.id))),
+    // How many of each, when an online or phone order has the same one more than once (3 sugars)
+    times: new Map((existing?.mods || []).map((m) => [m.id, existing.mods.filter((x) => x.id === m.id).length])),
     qty: existing?.qty ?? 1,
     editKey: existing?.key ?? null,
   };
@@ -713,14 +720,14 @@ function openMods(item, existing) {
   $('#modDialog').showModal();
 }
 function selectedMods() {
-  return modCtx.item.modifier_groups.flatMap((g) => g.modifiers.filter((m) => modCtx.selected.has(m.id)).map((m) => ({ ...m, group_id: g.id, group_name: g.name })));
+  return modCtx.item.modifier_groups.flatMap((g) => g.modifiers.filter((m) => modCtx.selected.has(m.id)).flatMap((m) => Array(modCtx.times.get(m.id) || 1).fill({ ...m, group_id: g.id, group_name: g.name })));
 }
 function renderMods() {
   const { item, selected, qty } = modCtx;
   $('#modGroups').innerHTML = item.modifier_groups.map((g) => {
     const rule = g.min_select > 0 ? `<span class="req">${g.min_select === g.max_select ? `choose ${g.min_select}` : `choose ${g.min_select}–${g.max_select}`}</span>` : (g.max_select > 1 ? `up to ${g.max_select}` : 'optional');
     return `<div class="group"><h3>${esc(g.name)} · ${rule}</h3><div class="opts">${g.modifiers.map((m) =>
-      `<button type="button" class="opt ${selected.has(m.id) ? 'on' : ''}" data-g="${g.id}" data-m="${m.id}"><span>${esc(m.name)}</span>${m.price_pence ? `<small>+${gbp(m.price_pence)}</small>` : ''}</button>`).join('')}</div></div>`;
+      `<button type="button" class="opt ${selected.has(m.id) ? 'on' : ''}" data-g="${g.id}" data-m="${m.id}"><span>${esc(selected.has(m.id) ? optionNames(Array(modCtx.times.get(m.id) || 1).fill(m))[0] : m.name)}</span>${m.price_pence ? `<small>+${gbp(m.price_pence)}</small>` : ''}</button>`).join('')}</div></div>`;
   }).join('');
   const unit = item.price_pence + selectedMods().reduce((s, m) => s + m.price_pence, 0);
   $('#modPrice').textContent = gbp(unit * qty);
@@ -731,9 +738,9 @@ $('#modGroups').addEventListener('click', (e) => {
   const b = e.target.closest('[data-m]'); if (!b) return;
   const g = modCtx.item.modifier_groups.find((x) => x.id === Number(b.dataset.g));
   const id = Number(b.dataset.m);
-  const inGroup = g.modifiers.filter((m) => modCtx.selected.has(m.id));
+  const inGroup = selectedMods().filter((m) => m.group_id === g.id);
   if (modCtx.selected.has(id)) {
-    if (!(g.max_select === 1 && g.min_select === 1)) modCtx.selected.delete(id);
+    if (!(g.max_select === 1 && g.min_select === 1)) { modCtx.selected.delete(id); modCtx.times.delete(id); }
   } else if (g.max_select === 1) {
     inGroup.forEach((m) => modCtx.selected.delete(m.id)); modCtx.selected.add(id);
   } else if (inGroup.length < g.max_select) {
@@ -1106,7 +1113,7 @@ function renderBasket() {
       <div class="q"><button data-d="1">+</button><span>${l.qty}</span><button data-d="-1">−</button></div>
       <div data-edit>
         <div class="n">${esc(l.item.name)}</div>
-        ${l.mods.length ? `<div class="m">${l.mods.map((m) => esc(m.name)).join(', ')}</div>` : ''}
+        ${l.mods.length ? `<div class="m">${optionNames(l.mods).map(esc).join(', ')}</div>` : ''}
         ${l.notes ? `<div class="note">“${esc(l.notes)}”</div>` : ''}
       </div>
       <div class="lp">${gbp(l.unit * l.qty)}</div>
@@ -1636,7 +1643,7 @@ function renderOrders() {
         ${o.status === 'cancelled' && o.void_reason ? `<div class="meta">Void · ${esc(o.void_reason)}</div>` : ''}
         ${o.refunded_pence ? `<div class="meta refunded">Refunded ${gbp(o.refunded_pence)} · ${o.refunds.map((r) => esc(r.reason)).filter((v, i, a) => a.indexOf(v) === i).join(', ')}</div>` : ''}
         ${o.status === 'cancelled' && o.refundable_pence > 0 ? `<div class="meta refund-due">Refund due ${gbp(o.refundable_pence)}</div>` : ''}
-        <div class="items-line">${liveLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}`).join(' · ')}</div>
+        <div class="items-line">${liveLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers.length ? ` <span class="meta">(${optionNames(l.modifiers).map(esc).join(', ')})</span>` : ''}${l.notes ? ` <span class="meta">“${esc(l.notes)}”</span>` : ''}`).join(' · ')}</div>
       </div>
       <div class="acts">
         ${NEXT[o.status] ? `<button data-o="${o.id}" data-s="${NEXT[o.status]}">${NEXT_LABEL[o.status]}</button>` : ''}
@@ -2338,7 +2345,7 @@ async function drawReceipt(o, settings, { test = false } = {}) {
     const multiRate = (o.vat?.rates?.length || 0) > 1;
     for (const l of o.lines.filter((x) => !x.removed_at)) {
       row(`${l.quantity} × ${l.name}${multiRate ? ` (${l.vat_rate_bp / 100}%)` : ''}`, pounds(l.line_total_pence), 28, 700, 0, 2);
-      const mods = (l.modifiers || []).map((m) => m.name).join(', ');
+      const mods = optionNames(l.modifiers).join(', ');
       if (mods) row(mods, '', 22, 500, 40, 2);
       if (l.notes) row(`“${l.notes}”`, '', 22, 500, 40, 2);
       y += 8;

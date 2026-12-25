@@ -2,7 +2,7 @@
 // The till is the source of truth: the agent never invents opening times, waits or whether deliveries are on.
 // Every call needs PHONE_API_KEY, sent as "Authorization: Bearer <key>" or "X-Api-Key: <key>".
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { getSettings, londonDay, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, OrderError } from './db.js';
+import { getSettings, londonDay, WEEKDAYS, getMenu, priceLine, checkStock, createOrder, getOrder, optionNames, OrderError } from './db.js';
 import { initPhoneAgent, runPhoneFunction } from './phone-agent.js';
 import { mountPhoneAdmin } from './phone-admin.js';
 
@@ -304,7 +304,7 @@ function phoneOrderSummary(o, now = new Date()) {
     customer_name: o.customer_name,
     status: o.status,
     status_words: STATUS_WORDS[o.status] || o.status,
-    items: o.lines.filter((l) => !l.removed_at).map((l) => `${l.quantity} × ${l.name}${l.modifiers.length ? ` (${l.modifiers.map((m) => m.name).join(', ')})` : ''}`),
+    items: o.lines.filter((l) => !l.removed_at).map((l) => `${l.quantity} × ${l.name}${l.modifiers.length ? ` (${optionNames(l.modifiers).join(', ')})` : ''}`),
     total: pounds(o.total_pence), total_pence: o.total_pence,
     to_pay: pounds(o.remaining_pence ?? o.total_pence),
     placed_today: o.business_day === londonDay(now),

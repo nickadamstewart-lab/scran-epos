@@ -982,7 +982,12 @@ export function recordPayment(db, id, { method, amount_pence, cash_tendered_penc
 
 // ---------- Amending an order ----------
 
-const lineText = (l) => `${l.quantity}x ${l.name}${l.modifiers?.length ? ', ' + l.modifiers.map((m) => m.name).join(', ') : ''}${l.notes ? ` ("${l.notes}")` : ''}`;
+/** The choices on a line as people read them: "1 White sugar" picked three times is "3 White sugar". */
+export const optionNames = (mods = []) => {
+  const n = new Map(); for (const m of mods) n.set(m.name, (n.get(m.name) || 0) + 1);
+  return [...n].map(([name, k]) => (k === 1 ? name : /^1 /.test(name) ? `${k} ${name.slice(2)}` : `${k} × ${name}`));
+};
+const lineText = (l) => `${l.quantity}x ${l.name}${l.modifiers?.length ? ', ' + optionNames(l.modifiers).join(', ') : ''}${l.notes ? ` ("${l.notes}")` : ''}`;
 const AMENDABLE = ['scheduled', 'new', 'preparing', 'ready'];
 
 /**

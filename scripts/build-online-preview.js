@@ -2,7 +2,7 @@
 // For demos only: node --no-warnings scripts/build-online-preview.js [out.html]
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { openDb, importMenu, updateSettings, setItemSoldOut, getMenu } from '../server/db.js';
+import { openDb, optionNames, importMenu, updateSettings, setItemSoldOut, getMenu } from '../server/db.js';
 import { initOnline, onlineMenu, onlineSlots, shopStatus } from '../server/online.js';
 import { initPhone } from '../server/phone.js';
 import { pretendOnline } from '../server/online-pay.js';
@@ -36,9 +36,10 @@ const shim = `(() => {
     return { ...v, stage, number: paid_at ? o.number : null, chefs: s >= 6 ? ['Brendan'] : [], items_total: lines, items_done: stage === 'cooking' ? Math.floor((lines * (s - 12)) / 13) : 0,
       placed_at: new Date(paid_at || Date.now()).toISOString(), ready_at: stage === 'ready' ? new Date(paid_at + 25000).toISOString() : null };
   };
+  const optionNames = ${optionNames};
   const place = (b) => {
-    const bill = b.items.map((l) => { const i = items.get(l.item_id); const opts = i.groups.flatMap((g) => g.options).filter((x) => l.modifier_ids.includes(x.id));
-      return { qty: l.quantity, name: i.name, options: opts.map((x) => x.name), notes: l.notes, total_pence: l.quantity * opts.reduce((t, x) => t + x.price_pence, i.price_pence) }; });
+    const bill = b.items.map((l) => { const i = items.get(l.item_id); const opts = i.groups.flatMap((g) => g.options).flatMap((x) => l.modifier_ids.filter((id) => id === x.id).map(() => x));
+      return { qty: l.quantity, name: i.name, options: optionNames(opts), notes: l.notes, total_pence: l.quantity * opts.reduce((t, x) => t + x.price_pence, i.price_pence) }; });
     const delivery = b.order_type === 'delivery';
     if (delivery) bill.push({ qty: 1, name: 'Delivery', options: [], total_pence: SHOP.delivery.charge_pence });
     const total = bill.reduce((t, l) => t + l.total_pence, 0); const token = 'demo-' + ++n;

@@ -365,7 +365,7 @@ function ticketHtml(o) {
     <ul class="t-lines">${lines.map((l) => `<li class="t-line ${l.done || fin?.lineId === l.id ? 'done' : ''} ${isNewLine(o, l) ? 'is-new' : ''}" data-l="${l.id}">
       <span class="q">${l.quantity}×</span>
       <div><span class="n">${esc(l.name)}</span>
-        ${l.modifiers?.length ? `<div class="m">${l.modifiers.map((m) => `<div>${esc(m.name)}</div>`).join('')}</div>` : ''}
+        ${l.modifiers?.length ? `<div class="m">${optionNames(l.modifiers).map((m) => `<div>${esc(m)}</div>`).join('')}</div>` : ''}
         ${l.notes ? `<div class="note">⚠ ${esc(l.notes)}</div>` : ''}</div>
     </li>`).join('')}${removedLines(o).filter((l) => pendingAmendment(o)).map((l) => `<li class="t-line removed">
       <span class="q">${l.quantity}×</span><div><span class="n">${esc(l.name)}</span> <span class="rm-tag">REMOVED</span></div></li>`).join('')}</ul>
@@ -568,7 +568,7 @@ function doneRow(o) {
     <div class="dr-head"><b class="dr-num">${o.number}</b> <b>${esc(o.customer_name || '')}</b>
       <span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span> ${status}
       <span class="dr-time">${t(o.finished_at)} · ${mins} min${w ? ` · <b style="color:${esc(w.colour)}">${esc(w.name)}</b>` : ''}</span></div>
-    <div class="dr-items">${visibleLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers?.length ? ` <span class="muted">(${l.modifiers.map((m) => esc(m.name)).join(', ')})</span>` : ''}`).join(' · ')}</div>
+    <div class="dr-items">${visibleLines(o).map((l) => `${l.quantity}× ${esc(l.name)}${l.modifiers?.length ? ` <span class="muted">(${optionNames(l.modifiers).map(esc).join(', ')})</span>` : ''}`).join(' · ')}</div>
     ${canRecall ? `<button class="ghost dr-recall" data-recall="${o.id}">↶ Bring back</button>` : ''}
   </li>`;
 }
@@ -655,10 +655,15 @@ function chime() {
 // Read new orders aloud, e.g. "New eat in order for Alex. 1 Bacon and Sausage Sandwich, White, Butter. 1 Americano."
 // Each screen only reads out its own items. Uses the device's built-in voice (British English if it has one).
 const SPOKEN_TYPE = { eat_in: 'eat in', takeaway: 'takeaway', collection: 'collection', delivery: 'delivery' };
+// The choices on a line as people read them: "1 White sugar" picked three times is "3 White sugar".
+const optionNames = (mods = []) => {
+  const n = new Map(); for (const m of mods) n.set(m.name, (n.get(m.name) || 0) + 1);
+  return [...n].map(([name, k]) => (k === 1 ? name : /^1 /.test(name) ? `${k} ${name.slice(2)}` : `${k} × ${name}`));
+};
 const sayable = (t) => String(t).replace(/&/g, ' and ').replace(/\s+/g, ' ').trim();
 function orderSpeech(order, lines) {
   // Each item is its own sentence so the voice pauses between them: "1 Bacon Sandwich, White, Butter."
-  const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...(l.modifiers || []).map((m) => sayable(m.name)),
+  const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...optionNames(l.modifiers).map(sayable),
     ...(l.notes ? [sayable(l.notes)] : [])].join(', ') + '.');
   const who = order.customer_name ? ` for ${sayable(order.customer_name)}` : '';
   const via = order.source === 'just_eat' ? 'Just Eat ' : order.source === 'online' ? 'online ' : '';

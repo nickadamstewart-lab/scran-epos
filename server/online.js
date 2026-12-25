@@ -5,7 +5,7 @@
 // The till stays the source of truth. The page sends ids, quantities and notes; prices, stock, opening hours and
 // deliveries are checked here. An order paid online waits as pending_payment (holding its stock, hidden from the
 // till and kitchen) and only goes to the kitchen once the payment provider itself says it's paid.
-import { getMenu, getSettings, createOrder, getOrder, setOrderStatus, markCardPaid, checkScheduledFor, priceLine, checkStock, popularItems,
+import { optionNames, getMenu, getSettings, createOrder, getOrder, setOrderStatus, markCardPaid, checkScheduledFor, priceLine, checkStock, popularItems,
   stockSignature, normalisePhone, createCustomer, londonDay, londonHHMM, londonTime, OrderError, LOYALTY } from './db.js';
 import { checkDelivery, openNow, storeStatus } from './phone.js';
 import { hoursOn } from './phone-agent.js';
@@ -111,6 +111,10 @@ export function shopStatus(db, payments, now = new Date()) {
   };
 }
 
+/** Questions answered with a number: every choice is "1 something" and there's room for more than one (sugars). "None" is just nought. */
+const isNone = (m) => /^none$/i.test(m.name.trim());
+const isCounted = (g) => g.max_select > 1 && !g.min_select && g.modifiers.some((m) => !isNone(m)) && g.modifiers.every((m) => isNone(m) || /^1 \S/.test(m.name));
+
 /** The live menu, with only what a customer should see. Free things (tap water) are for the counter. */
 export function onlineMenu(db) {
   const categories = getMenu(db).categories.map((c) => ({
@@ -118,8 +122,8 @@ export function onlineMenu(db) {
     items: c.items.filter((i) => i.price_pence > 0).map((i) => ({
       id: i.id, name: i.name, description: i.description || null, subgroup: i.subgroup, price_pence: i.price_pence,
       sold_out: i.sold_out || i.stock_count === 0, left: i.stock_count != null && i.stock_count <= 5 ? i.stock_count : null,
-      groups: i.modifier_groups.filter((g) => g.modifiers.length).map((g) => ({ id: g.id, name: g.name, min: g.min_select, max: g.max_select,
-        options: g.modifiers.map((m) => ({ id: m.id, name: m.name, price_pence: m.price_pence, is_default: m.is_default })) })),
+      groups: i.modifier_groups.filter((g) => g.modifiers.length).map((g) => ({ id: g.id, name: g.name, min: g.min_select, max: g.max_select, counted: isCounted(g),
+        options: g.modifiers.filter((m) => !(isCounted(g) && isNone(m))).map((m) => ({ id: m.id, name: m.name, price_pence: m.price_pence, is_default: m.is_default })) })),
     })),
   })).filter((c) => c.items.length);
   const shown = new Set(categories.flatMap((c) => c.items).map((i) => i.id));
@@ -135,7 +139,7 @@ function readLines(items) {
     const quantity = Number(i?.quantity ?? 1);
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY) throw new OrderError(`We can do up to ${MAX_QTY} of one thing online. Give us a ring for more.`);
     // Only menu items: never the till's open-price custom lines
-    return { item_id: Number(i?.item_id), quantity, modifier_ids: [...new Set((Array.isArray(i?.modifier_ids) ? i.modifier_ids : []).map(Number))], notes: clip(i?.notes, 140) || undefined };
+    return { item_id: Number(i?.item_id), quantity, modifier_ids: (Array.isArray(i?.modifier_ids) ? i.modifier_ids : []).slice(0, 100).map(Number), notes: clip(i?.notes, 140) || undefined };
   });
 }
 
@@ -234,7 +238,7 @@ function orderView(db, order) {
     total_pence: order.total_pence, to_pay_pence: order.remaining_pence,
     delivery_address: order.delivery_address, notes: order.notes,
     earns: member ? member.earned : 0,
-    bill: order.lines.filter((l) => !l.removed_at).map((l) => ({ qty: l.quantity, name: l.name, options: l.modifiers.map((m) => m.name), notes: l.notes, total_pence: l.line_total_pence })),
+    bill: order.lines.filter((l) => !l.removed_at).map((l) => ({ qty: l.quantity, name: l.name, options: optionNames(l.modifiers), notes: l.notes, total_pence: l.line_total_pence })),
   };
 }
 

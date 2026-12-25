@@ -114,12 +114,14 @@ legend small.done{background:var(--black);color:var(--cream)}
 fieldset.miss legend{color:var(--red)}fieldset.miss legend small{background:var(--red);border-color:var(--red);color:var(--white)}
 .opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;clear:both}
 .opt{display:flex;align-items:center;gap:10px;min-height:50px;padding:8px 12px;background:var(--white);border:2px solid var(--black);cursor:pointer;line-height:1.25}
+.opts.count{grid-template-columns:minmax(0,1fr)}.count .opt{cursor:default;padding:0 0 0 12px}
+.count .opt.on{box-shadow:inset 6px 0 0 var(--mustard)}.count .opt .step{flex:none;border-width:0 0 0 2px}.count .step button{height:48px}.count .step button:disabled{opacity:.3}.count output{font-weight:700}
 .opt input{appearance:none;flex:none;width:20px;height:20px;margin:0;border:2px solid var(--black);background:var(--white)}
 .opt input[type=radio]{border-radius:50%}
 .opt span{flex:1}.opt em{font-style:normal;font-weight:700;white-space:nowrap}
 .opt:has(:checked){background:var(--black);color:var(--cream)}
 .opt:has(:checked) input{background:var(--mustard);border-color:var(--cream)}
-.opt:has(:disabled){opacity:.45;cursor:default}
+.opt:has(input:disabled){opacity:.45;cursor:default}
 .opt:has(:focus-visible){outline:3px solid var(--mustard);outline-offset:2px}
 .f{display:block;margin-top:16px;font-weight:700}
 .f small{font-weight:400;color:var(--muted)}
