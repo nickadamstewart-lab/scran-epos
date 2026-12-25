@@ -46,21 +46,24 @@ test('an existing till gets them from migration 6', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the milks and how bacon is cooked are as Nick asked, on a new till and one already running', () => {
+test('the milks, breads and how bacon is cooked are as Nick asked, on a new till and one already running', () => {
   const bacon = (db) => find(db, 'BEST Sandwich').modifier_groups.find((g) => /bacon cooked/.test(g.name)).modifiers.map((m) => m.name + (m.is_default ? '*' : ''));
+  const breads = (db) => find(db, 'BEST Sandwich').modifier_groups[0].modifiers.map((m) => m.name);
+  const bread = ['Regular Breadcake', 'Large Breadcake (Extra meat)', 'White Sliced Bread', 'Brown Sliced Bread', 'Eggy Sliced Bread'];
   const cooked = ['Lightly done', 'Regular*', 'Well done'];
   const milks = (db) => find(db, 'Tea').modifier_groups.find((g) => g.name === 'Milk Choice').modifiers.map((m) => m.name);
   const want = ['Whole Milk', 'Skimmed', 'Oat'];
-  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want); assert.deepEqual(bacon(fresh), cooked);
+  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want); assert.deepEqual(bacon(fresh), cooked); assert.deepEqual(breads(fresh), bread);
   const dir = mkdtempSync(join(tmpdir(), 'scran-'));
   try {
     const file = join(dir, 't.db');
     const old = structuredClone(seed);
     old.modifier_groups.milk_choice.options = ['Whole', 'Skimmed', 'Oat', 'Soya', 'Almond', 'None'].map((name) => ({ name }));
     old.modifier_groups.how_would_you_like_your_bacon_cooked.options = [{ name: 'Lightly done' }, { name: 'Well done' }];
-    let db = openDb(file); importMenu(db, old); assert.equal(milks(db).length, 6);
+    old.modifier_groups.what_type_of_bread_would_you_like.options.push({ name: 'Fried White Sliced Bread', price: 1 }, { name: 'Eggy Breadcake', price: 1.25 });
+    let db = openDb(file); importMenu(db, old); assert.equal(milks(db).length, 6); assert.equal(breads(db).length, 7);
     db.exec('PRAGMA user_version = 11'); db.close();
-    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked);
+    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked); assert.deepEqual(breads(db), bread);
     assert.ok(find(db, 'Tea').modifier_groups.some((g) => g.modifiers.some((m) => m.name === 'None'))); // sugar keeps its None
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }

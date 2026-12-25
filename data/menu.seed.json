@@ -20,15 +20,7 @@
      "name": "Brown Sliced Bread"
     },
     {
-     "name": "Fried White Sliced Bread",
-     "price": 1
-    },
-    {
      "name": "Eggy Sliced Bread",
-     "price": 1.25
-    },
-    {
-     "name": "Eggy Breadcake",
      "price": 1.25
     }
    ]
