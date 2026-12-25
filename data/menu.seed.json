@@ -303,40 +303,13 @@
   "do_you_want_to_swap_anything": {
    "name": "Do you want to swap anything?",
    "min": 0,
-   "max": 11,
+   "max": 1,
    "options": [
-    {
-     "name": "Bacon for Sausage"
-    },
-    {
-     "name": "Bacon for Spam"
-    },
-    {
-     "name": "Sausage for Bacon"
-    },
-    {
-     "name": "Sausage for Spam"
-    },
     {
      "name": "Beans for Chopped Tomatoes"
     },
     {
      "name": "Chopped Tomatoes for Beans"
-    },
-    {
-     "name": "Mushrooms for Beans"
-    },
-    {
-     "name": "Mushrooms for Chopped Tomatoes"
-    },
-    {
-     "name": "Black Pudding for Hash Brown"
-    },
-    {
-     "name": "Beans for Mushrooms"
-    },
-    {
-     "name": "Egg for Hash brown"
     }
    ]
   },

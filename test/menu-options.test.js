@@ -60,10 +60,12 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
     }
     for (const name of ['The Scranwich', 'Wiltshire Ham Sandwich']) assert.deepEqual(extras(db, name), all, name);
   };
+  const swaps = (db) => { const g = find(db, 'Large Breakfast').modifier_groups.find((x) => /swap/.test(x.name)); return [g.max_select, ...g.modifiers.map((m) => m.name)]; };
+  const swap = [1, 'Beans for Chopped Tomatoes', 'Chopped Tomatoes for Beans'];
   const cooked = ['Lightly done', 'Regular*', 'Well done'];
   const milks = (db) => find(db, 'Tea').modifier_groups.find((g) => g.name === 'Milk Choice').modifiers.map((m) => m.name);
   const want = ['Whole Milk', 'Skimmed', 'Oat'];
-  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want); assert.deepEqual(bacon(fresh), cooked); assert.deepEqual(breads(fresh), bread); checkJuice(fresh);
+  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want); assert.deepEqual(bacon(fresh), cooked); assert.deepEqual(breads(fresh), bread); checkJuice(fresh); assert.deepEqual(swaps(fresh), swap);
   const dir = mkdtempSync(join(tmpdir(), 'scran-'));
   try {
     const file = join(dir, 't.db');
@@ -72,9 +74,10 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
     old.modifier_groups.how_would_you_like_your_bacon_cooked.options = [{ name: 'Lightly done' }, { name: 'Well done' }];
     old.modifier_groups.what_type_of_bread_would_you_like.options.push({ name: 'Fried White Sliced Bread', price: 1 }, { name: 'Eggy Breadcake', price: 1.25 });
     for (const i of old.categories.flatMap((c) => c.items)) i.modifiers = i.modifiers?.map((k) => k.replace('_no_juice', ''));
+    Object.assign(old.modifier_groups.do_you_want_to_swap_anything, { max: 11, options: ['Bacon for Sausage', 'Beans for Chopped Tomatoes', 'Chopped Tomatoes for Beans', 'Egg for Hash brown'].map((name) => ({ name })) });
     let db = openDb(file); importMenu(db, old); assert.ok(extras(db, 'Large Breakfast').includes('Chopped Tomato Juice 25')); assert.equal(milks(db).length, 6); assert.equal(breads(db).length, 7);
     db.exec('PRAGMA user_version = 11'); db.close();
-    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked); assert.deepEqual(breads(db), bread); checkJuice(db);
+    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked); assert.deepEqual(breads(db), bread); checkJuice(db); assert.deepEqual(swaps(db), swap);
     assert.deepEqual(groups(find(db, 'Large Breakfast')), groups(find(fresh, 'Large Breakfast'))); // questions still in the same order
     assert.ok(find(db, 'Tea').modifier_groups.some((g) => g.modifiers.some((m) => m.name === 'None'))); // sugar keeps its None
     db.close();

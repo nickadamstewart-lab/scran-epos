@@ -416,6 +416,7 @@ const MIGRATIONS = [
   // off, not deleted, so old orders still read right. Bacon is Lightly done, Regular (ticked to start with) or Well done.
   // Fried White Sliced Bread and Eggy Breadcake are off the bread choices.
   // Chopped Tomato Juice is for sandwiches, so breakfasts and things on toast get their own copy of the extras without it.
+  // The only swaps are beans for tomatoes or tomatoes for beans, one or the other.
   // A new database gets the same from data/menu.seed.json.
   { up(db) {
     const live = `active = 1 AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Milk Choice')`;
@@ -423,6 +424,9 @@ const MIGRATIONS = [
       UPDATE modifiers SET active = 0 WHERE ${live} AND name NOT IN ('Whole Milk', 'Skimmed', 'Oat');`);
     db.exec(`UPDATE modifiers SET active = 0 WHERE active = 1 AND name IN ('Fried White Sliced Bread', 'Eggy Breadcake')
       AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'What type of bread would you like?')`);
+    const swaps = "SELECT id FROM modifier_groups WHERE name = 'Do you want to swap anything?'";
+    db.exec(`UPDATE modifiers SET active = 0 WHERE group_id IN (${swaps}) AND name NOT IN ('Beans for Chopped Tomatoes', 'Chopped Tomatoes for Beans');
+      UPDATE modifier_groups SET max_select = 1 WHERE id IN (${swaps});`);
     const put = db.prepare('INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) VALUES (?, ?, 0, 1, 1)');
     for (const { id } of db.prepare("SELECT id FROM modifier_groups WHERE name = 'How would you like your bacon cooked?'").all()) {
       const now = db.prepare('SELECT name FROM modifiers WHERE group_id = ? AND active = 1').all(id).map((m) => m.name);
