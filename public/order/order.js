@@ -196,6 +196,24 @@
     ? `<div class="opt count" data-count="${o.id}" data-upto="${o.up_to}" data-n="${ids.filter((id) => id === o.id).length}"><span class="nm"><span>${esc(o.label)}</span>${o.price_pence ? `<em>+${gbp(o.price_pence)}</em>` : ''}</span>
       <span class="step"><button type="button" data-c="-1" aria-label="One less: ${esc(o.label)}">−</button><output></output><button type="button" data-c="1" aria-label="One more: ${esc(o.label)}">+</button></span></div>`
     : `<label class="opt"><input type="${g.max === 1 ? 'radio' : 'checkbox'}" name="g${g.id}" value="${o.id}" data-opt ${ids.includes(o.id) ? 'checked' : ''}><span>${esc(o.label)}</span>${o.price_pence ? `<em>+${gbp(o.price_pence)}</em>` : ''}</label>`);
+  // One bread in several sizes: a row for the bread, and its sizes open up underneath once it's picked
+  const sizesHtml = (g, ids) => {
+    const sizes = g.options.filter((o) => o.size); const on = sizes.some((o) => ids.includes(o.id));
+    return `<div class="nest"><label class="opt"><input type="radio" name="g${g.id}" data-sized ${on ? 'checked' : ''}><span>${esc(sizes[0].size.of)}</span></label>
+      <div class="sizes" role="radiogroup" aria-label="${esc(sizes[0].size.of)} size" ${on ? '' : 'hidden'}>${sizes.map((o) => `<label><input type="radio" name="s${g.id}" value="${o.id}" data-opt ${ids.includes(o.id) ? 'checked' : ''}><b>${esc(o.size.name)}</b><small>${esc(o.size.note || 'Standard')}</small>${o.price_pence ? `<em>+${gbp(o.price_pence)}</em>` : ''}</label>`).join('')}</div></div>`;
+  };
+  const optionsHtml = (g, ids) => {
+    const first = g.options.find((o) => o.size);
+    return g.options.map((o) => (o === first ? sizesHtml(g, ids) : o.size ? '' : optionHtml(g, o, ids))).join('');
+  };
+  /** Picking the bread starts on its first size; picking another bread (or none) forgets the size. */
+  function syncSizes() {
+    for (const nest of $$('#itemDlg .nest')) {
+      const on = $('[data-sized]', nest).checked; const sizes = $$('.sizes input', nest);
+      $('.sizes', nest).hidden = !on;
+      if (!on) sizes.forEach((i) => { i.checked = false; }); else if (!sizes.some((i) => i.checked)) sizes[0].checked = true;
+    }
+  }
   // One is picked to start with (bacon cooked Regular): they can change it, but not leave it empty
   const startsPicked = (g) => g.max === 1 && g.options.some((o) => o.is_default);
   function openItem(id, at = null) {
@@ -206,7 +224,7 @@
     const need = (g) => (startsPicked(g) ? '' : g.min ? 'Pick one' : g.max === 1 ? 'Optional' : `Up to ${!g.options[0].up_to ? Math.min(g.max, g.options.length) : g.options[0].up_to < g.max ? `${g.options[0].up_to} of each` : g.max}`);
     $('#itemDlg').innerHTML = `<div class="sh-head"><h2 id="itemName">${esc(item.name)}</h2>${item.description ? `<p>${esc(item.description)}</p>` : ''}<button class="x" type="button" data-close aria-label="Close">×</button></div>
       <div class="sh-body">${item.groups.map((g) => `<fieldset data-group="${g.id}"><legend>${esc(g.name)}<small data-need="${esc(need(g))}">${esc(need(g))}</small></legend>
-        <div class="opts${g.options.some((o) => o.label.length > 18) ? ' long' : ''}">${g.options.map((o) => optionHtml(g, o, start)).join('')}</div></fieldset>`).join('')}
+        <div class="opts${g.options.some((o) => o.label.length > 18) ? ' long' : ''}">${optionsHtml(g, start)}</div></fieldset>`).join('')}
         <label class="f">Owt else we should know? <small>Optional</small><textarea id="itemNotes" maxlength="140" placeholder="No salt, extra crispy">${esc(line?.notes || '')}</textarea></label></div>
       <div class="sh-foot"><span class="step"><button type="button" data-q="-1" aria-label="One less">−</button><span id="itemQty"></span><button type="button" data-q="1" aria-label="One more">+</button></span><button class="btn big" type="button" id="itemAdd"></button></div>`;
     showItemTotal();
@@ -214,6 +232,7 @@
     $('#itemDlg .sh-body').scrollTop = 0;
   }
   function showItemTotal() {
+    syncSizes();
     const { item, qty, at } = dlg;
     const ids = picked();
     for (const g of item.groups) {
@@ -234,7 +253,7 @@
   $('#itemDlg').addEventListener('pointerdown', (e) => { const r = e.target.closest('.opt')?.querySelector('input[type=radio]'); if (r) r.dataset.was = r.checked ? '1' : ''; });
   $('#itemDlg').addEventListener('click', (e) => {
     const r = e.target.matches('input[type=radio]') ? e.target : null;
-    if (r?.dataset.was === '1') { r.dataset.was = ''; const g = dlg.item.groups.find((x) => r.name === `g${x.id}`); if (!g.min && !startsPicked(g)) { r.checked = false; showItemTotal(); } }
+    if (r?.dataset.was === '1') { r.dataset.was = ''; const g = dlg.item.groups.find((x) => r.name === `g${x.id}`); if (g && !g.min && !startsPicked(g)) { r.checked = false; showItemTotal(); } }
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.c) {
       const row = b.closest('[data-count]'); row.dataset.n = Math.max(0, Number(row.dataset.n) + Number(b.dataset.c)); return showItemTotal();

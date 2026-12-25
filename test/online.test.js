@@ -63,6 +63,15 @@ test('extras can be had up to 4 times each, are charged each time, and read natu
   assert.ok(['3 Bacon', '2 × Cheese'].every((x) => paid.bill[0].options.includes(x)));
 });
 
+test('breadcake sizes are grouped, and only a plain breadcake comes in large', async (t) => {
+  const s = await shop(); t.after(s.close);
+  const items = (await s.call('menu')).categories.flatMap((c) => c.items);
+  const sizes = (name) => items.find((i) => i.name === name).groups.find((g) => /type of bread/.test(g.name)).options.filter((o) => o.size).map((o) => [o.name, o.size.name, o.size.note]);
+  assert.deepEqual(sizes('Bacon Sandwich'), [['Regular Breadcake', 'Regular', null], ['Large Breadcake (Extra meat)', 'Large', 'Extra meat']]);
+  assert.deepEqual(sizes('Cheese Sandwich').map((x) => x[1]), ['Regular', 'Large', 'Massive']);
+  assert.ok(items.flatMap((i) => i.groups).filter((g) => !/type of bread/.test(g.name)).every((g) => g.options.every((o) => !o.size)));
+});
+
 test('a web order reaches the till and kitchen only once it is paid', async (t) => {
   const s = await shop(); t.after(s.close);
   const r = await s.call('orders', order(s.db));

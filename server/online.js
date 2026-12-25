@@ -119,11 +119,17 @@ const EXTRA_EACH = 4;
 const isExtras = (g) => g.max_select > 1 && /\badd anything\b/i.test(g.name);
 const EXTRA_LABELS = { '1 sausage': 'a sausage', '1 bacon': 'a rasher of bacon', '1 spam slice': 'a slice of spam', '1 black pudding': 'a slice of black pudding',
   '1 egg': 'an egg', '1 fried bread': 'a slice of fried bread', '1 slice of toast': 'a slice of toast', 'hash brown': 'a hash brown' };
+// "Regular Breadcake" and "Large Breadcake (Extra meat)" are one bread in two sizes: the page shows Breadcake, then its sizes
+const SIZE = /^(regular|normal|large|massive) breadcake(?: \((.+)\))?$/i;
+function sizeOf(g, m) {
+  const s = g.max_select === 1 && g.modifiers.filter((x) => SIZE.test(x.name.trim())).length > 1 && m.name.trim().match(SIZE);
+  return s ? { of: 'Breadcake', name: /^normal$/i.test(s[1]) ? 'Regular' : s[1], note: s[2] ? s[2][0] + s[2].slice(1).toLowerCase() : null } : null;
+}
 /** One choice as the page shows it. label = the customer's wording; up_to = how many they can have (null = just a tick). */
 function onlineOption(g, m) {
   const name = m.name.trim(), sugars = isSugars(g), extras = isExtras(g);
   const bare = name.replace(/^1 /, '');
-  return { id: m.id, name: m.name, price_pence: m.price_pence, is_default: m.is_default,
+  return { id: m.id, name: m.name, price_pence: m.price_pence, is_default: m.is_default, size: sizeOf(g, m),
     label: sugars ? bare[0].toUpperCase() + bare.slice(1) : extras ? `Add ${EXTRA_LABELS[name.toLowerCase()] || bare.toLowerCase()}` : m.name,
     up_to: sugars ? g.max_select : extras && m.price_pence ? Math.min(EXTRA_EACH, g.max_select) : null };
 }
