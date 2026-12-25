@@ -418,7 +418,7 @@ const MIGRATIONS = [
   // Chopped Tomato Juice is for sandwiches, so breakfasts and things on toast get their own copy of the extras without it.
   // The only swaps are beans for tomatoes or tomatoes for beans, one or the other.
   // Nothing is sold in twos on Extras & Sides, as you just add another: one sausage, rasher or slice of fried bread each.
-  // A rasher of bacon is £1, as a side or as an extra.
+  // A rasher of bacon is £1, as a side or as an extra. Things on toast come on white or brown, so they get their own bread question.
   // A new database gets the same from data/menu.seed.json.
   { up(db) {
     const live = `active = 1 AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Milk Choice')`;
@@ -446,17 +446,20 @@ const MIGRATIONS = [
       db.prepare("UPDATE modifiers SET is_default = 0, sort = CASE name WHEN 'Lightly done' THEN 0 ELSE sort + 2 END WHERE group_id = ?").run(id);
       put.run(id, 'Regular');
     }
-    const extras = db.prepare(`SELECT * FROM modifier_groups WHERE name = 'Do you want to add anything?' AND id IN
-      (SELECT group_id FROM modifiers WHERE name = 'Chopped Tomato Juice' AND active = 1)`).all();
-    for (const g of extras) {
-      const items = db.prepare(`SELECT i.id FROM items i JOIN item_modifier_groups l ON l.item_id = i.id
-        WHERE l.group_id = ? AND i.active = 1 AND (i.name LIKE '%Breakfast' OR i.name LIKE '% on Toast')`).all(g.id);
-      if (!items.length) continue;
-      const copy = Number(db.prepare('INSERT INTO modifier_groups (name, min_select, max_select) VALUES (?, ?, ?)').run(g.name, g.min_select, g.max_select).lastInsertRowid);
-      db.prepare(`INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) SELECT ?, name, price_pence, sort, is_default FROM modifiers
-        WHERE group_id = ? AND active = 1 AND name <> 'Chopped Tomato Juice' ORDER BY sort, id`).run(copy, g.id);
-      for (const i of items) db.prepare('UPDATE item_modifier_groups SET group_id = ? WHERE item_id = ? AND group_id = ?').run(copy, i.id, g.id);
-    }
+    // Give some of a question's items their own copy of it, with only the choices that fit them
+    const splitOff = (question, has, whichItems, whichChoices) => {
+      const groups = db.prepare(`SELECT * FROM modifier_groups WHERE name = ? AND id IN (SELECT group_id FROM modifiers WHERE name = ? AND active = 1)`).all(question, has);
+      for (const g of groups) {
+        const items = db.prepare(`SELECT i.id FROM items i JOIN item_modifier_groups l ON l.item_id = i.id WHERE l.group_id = ? AND i.active = 1 AND (${whichItems})`).all(g.id);
+        if (!items.length) continue;
+        const copy = Number(db.prepare('INSERT INTO modifier_groups (name, min_select, max_select) VALUES (?, ?, ?)').run(g.name, g.min_select, g.max_select).lastInsertRowid);
+        db.prepare(`INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) SELECT ?, name, price_pence, sort, is_default FROM modifiers
+          WHERE group_id = ? AND active = 1 AND (${whichChoices}) ORDER BY sort, id`).run(copy, g.id);
+        for (const i of items) db.prepare('UPDATE item_modifier_groups SET group_id = ? WHERE item_id = ? AND group_id = ?').run(copy, i.id, g.id);
+      }
+    };
+    splitOff('Do you want to add anything?', 'Chopped Tomato Juice', "i.name LIKE '%Breakfast' OR i.name LIKE '% on Toast'", "name <> 'Chopped Tomato Juice'");
+    splitOff('What type of bread would you like?', 'White Sliced Bread', "i.name LIKE '% on Toast' OR i.name = 'Toast - 2 Slices'", "name IN ('White Sliced Bread', 'Brown Sliced Bread')");
     db.exec(`UPDATE items SET price_pence = 100 WHERE ${inCat('Extras & Sides')} AND name = 'Rasher of Bacon';
       UPDATE modifiers SET price_pence = 100 WHERE active = 1 AND name = '1 Bacon' AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Do you want to add anything?');`);
   } },
