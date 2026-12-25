@@ -400,7 +400,7 @@ const MIGRATIONS = [
   { up(db) {
     if (!db.prepare('PRAGMA table_info(items)').all().some((c) => c.name === 'stock_count')) db.exec('ALTER TABLE items ADD COLUMN stock_count INTEGER');
   } },
-  // 10: where an order came from: NULL = the till, 'ai_telephone' = the AI phone agent (for reports)
+  // 10: where an order came from: NULL = the till, 'ai_telephone' = the AI phone agent, 'online' = scran.cafe/order (for reports)
   { up(db) {
     if (!db.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'source')) db.exec('ALTER TABLE orders ADD COLUMN source TEXT');
   } },
@@ -896,7 +896,8 @@ export function getOrder(db, id) {
 }
 
 export function listOrders(db, { status, day, upcoming = false } = {}) {
-  const where = [];
+  // A web order isn't an order until it's paid: unpaid and abandoned ones never show on any screen (server/online.js)
+  const where = ["NOT (source IS 'online' AND paid_at IS NULL AND voided_at IS NULL AND (status = 'pending_payment' OR (status = 'cancelled' AND payment_method = 'card')))"];
   const args = [];
   // upcoming: also orders scheduled for later days, so the till sees them as soon as they're taken
   if (day) { where.push(upcoming ? 'business_day >= ?' : 'business_day = ?'); args.push(day); }
@@ -1609,6 +1610,9 @@ const SETTING_DEFAULTS = { deliveries_enabled: true, business_name: 'Scran', bus
   booking_last_minutes: 60, booking_days_ahead: 60,
   // What the phone agent says first, and its two prompts ('' = the built-in ones in server/phone-bridge.js)
   phone_greeting: '{good_morning}, Scran?', phone_voice_prompt: '', phone_backend_prompt: '',
+  // Online ordering (server/online.js). online_contact_phone is shown on the page for allergies and big orders;
+  // online_pay_on_collection lets collection orders be paid at the counter instead of by card on the page.
+  online_orders_enabled: false, online_pay_on_collection: false, online_contact_phone: '',
   // Scheduled orders: they go to the kitchen screens this many minutes before they're due, and can be taken this many days ahead
   scheduled_lead_minutes: 30, scheduled_days_ahead: 7 };
 const PHONE_OBJECTS = { ai_capabilities: 'boolean', cafe_info: 'string', slam_info: 'string' };

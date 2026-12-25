@@ -125,6 +125,24 @@ till  ⇄ wss …/live/sessions/<id>/attach    (function calls in, results out)
   `Authorization: Bearer <PHONE_API_KEY>` (optional `X-Call-Id`, `X-Caller-Phone`). The older single-purpose routes
   (`/api/phone/store-status`, `menu`, `calculate-order`, …) still work.
 
+## Online ordering
+
+Customers order for collection or delivery at **scran.cafe/order** (`public/order/`), in the website's look. The page and
+the few calls it may make (`/order/api/*`, `server/online.js`) all live under `/order`, so nothing else on the till is opened up.
+
+- **On the till**: the **Online** button on the top bar switches it on and off (off by default). Phone → Settings has the
+  phone number shown on the page and whether collections may pay at the counter. Menu, sold out, stock, **Delay**,
+  opening hours, special days and delivery settings are the ones the till already has. With no hours set it uses 09:00-14:00.
+- **Delivery** is only offered with deliveries on **and** delivery postcodes filled in, because nobody checks the address before they pay.
+- **Paying**: SumUp's hosted card page (`server/online-pay.js`), with the same `SUMUP_API_KEY` and `SUMUP_MERCHANT_CODE` as the
+  Solo. With `TEST_MODE=1` and no SumUp keys the payment is pretend. An order holds its stock while they pay, and reaches the till and
+  kitchen only when SumUp says it's paid; after 35 minutes unpaid it's let go. The till checks SumUp itself every 15 seconds, so it
+  doesn't matter if the customer closes the payment page. Refunds work from the till like any card order.
+- **After paying** the page follows the order live from the kitchen display. Orders carry source `online` and an ONLINE badge.
+- **Preview**: `node --no-warnings scripts/build-online-preview.js` writes `dist/online-preview.html`, the page with a pretend café behind it.
+- **Going live** needs a route in the scran-infra Caddyfile, before the till's password, sending `/order` and `/order/*` to
+  `scranepos-app:3000` **without** stripping the path. Until then it's at `/till/order/`, behind the café password.
+
 ## Customer display
 
 Open **scran.cafe/till/display.html** on any tablet facing the customer. It shows the basket live as staff

@@ -211,7 +211,7 @@ function stationScreen(station) {
 const screenName = (id) => state.config.screens.find((s) => s.id === id)?.name || id;
 const onScreen = (line, sc = state.screen) => sc === 'all' || !state.config.default || screenOf(line) === sc;
 // Items taken off by an amendment (removed_at) are shown struck through but never count as work
-const visibleLines = (o, sc) => o.lines.filter((l) => !l.removed_at && onScreen(l, sc));
+const visibleLines = (o, sc) => o.lines.filter((l) => !l.removed_at && l.station !== 'none' && onScreen(l, sc));
 const removedLines = (o, sc) => o.lines.filter((l) => l.removed_at && onScreen(l, sc));
 
 // ---------- Amended orders ----------
@@ -333,7 +333,7 @@ function claimHtml(o) {
 
 function ticketHtml(o) {
   const lines = visibleLines(o);
-  const others = o.lines.filter((l) => !onScreen(l));
+  const others = o.lines.filter((l) => l.station !== 'none' && !onScreen(l));
   const e = elapsed(o);
   const info = [
     o.table_ref && `Table ${esc(o.table_ref)}`,
@@ -352,6 +352,7 @@ function ticketHtml(o) {
       <span class="t-time">⏱ ${e.text}</span>
       <div class="t-meta"><span class="type ${esc(o.order_type)}">${esc(TYPE_LABEL[o.order_type] || o.order_type)}</span>
         ${o.source === 'just_eat' ? `<span class="je">JUST EAT${o.external_ref ? ' #' + esc(o.external_ref) : ''}</span>` : ''}
+        ${o.source === 'online' ? '<span class="online">ONLINE</span>' : ''}
         ${o.scheduled_for ? `<span class="sched">FOR ${esc(clock(o.scheduled_for))}</span>` : ''}
         ${o.payment_method === 'unpaid' ? '<span class="unpaid">NOT PAID</span>' : ''}
         ${person(o.taken_by) ? `<span class="taker" style="--c:${esc(person(o.taken_by).colour)}">Taken by ${esc(person(o.taken_by).name)}</span>` : ''}
@@ -660,7 +661,7 @@ function orderSpeech(order, lines) {
   const items = lines.map((l) => [`${l.quantity} ${sayable(l.name)}`, ...(l.modifiers || []).map((m) => sayable(m.name)),
     ...(l.notes ? [sayable(l.notes)] : [])].join(', ') + '.');
   const who = order.customer_name ? ` for ${sayable(order.customer_name)}` : '';
-  const via = order.source === 'just_eat' ? 'Just Eat ' : '';
+  const via = order.source === 'just_eat' ? 'Just Eat ' : order.source === 'online' ? 'online ' : '';
   const when = order.scheduled_for ? ` It's wanted for ${clock(order.scheduled_for)}.` : '';
   return `New ${order.scheduled_for ? 'scheduled ' : ''}${via}${SPOKEN_TYPE[order.order_type] || sayable(order.order_type)} order${who}.${when} ${items.join(' ')}`;
 }

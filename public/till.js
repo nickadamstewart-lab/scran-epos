@@ -327,6 +327,9 @@ $('#deliveryToggle').onclick = async () => {
   } catch (err) { console.error(err); }
 };
 
+// Orders from the website (scran.cafe/order)
+$('#onlineToggle').onclick = () => patchSettings({ online_orders_enabled: !state.phone?.online_orders_enabled });
+
 // Phone line: on/off, and extra minutes the kitchen wants added to the waits the phone agent quotes
 const DELAY_STEPS = [0, 5, 10, 15, 20, 30];
 function readPhoneSettings(s) {
@@ -337,6 +340,8 @@ function readPhoneSettings(s) {
   const label = !p.phone_agent_enabled ? 'Off' : p.phone_sandbox ? 'Test' : 'On';
   $('#phoneToggle').classList.toggle('off', !p.phone_agent_enabled);
   $('#phoneToggle').querySelector('b').textContent = label;
+  $('#onlineToggle').classList.toggle('off', !p.online_orders_enabled);
+  $('#onlineToggle b').textContent = p.online_orders_enabled ? 'On' : 'Off';
   $('#delayBtn').classList.toggle('on', state.kitchenDelay > 0);
   $('#delayBtn').innerHTML = `Delay: <b>${state.kitchenDelay ? `+${state.kitchenDelay} min` : 'none'}</b>`;
   if ($('#phoneDialog').open && phoneDesk.tab !== 'answers' && phoneDesk.tab !== 'prompts') renderPhoneDesk();
@@ -543,6 +548,9 @@ function renderPhoneDesk() {
         <label>Delivery postcodes<input name="delivery_postcodes" value="${esc(p.delivery_postcodes || '')}" placeholder="S65, S60 3"></label>
         <label>Delivery charge (£)<input name="delivery_charge" inputmode="decimal" value="${((p.delivery_charge_pence || 0) / 100).toFixed(2)}"></label>
         <label>Delivery minimum (£)<input name="delivery_min" inputmode="decimal" value="${((p.delivery_min_spend_pence || 0) / 100).toFixed(2)}"></label>
+        <h3 class="phone-h span">Online ordering (scran.cafe/order)</h3>
+        <label>Phone number shown on the page<input name="online_contact_phone" type="tel" value="${esc(p.online_contact_phone || '')}"></label>
+        <label>Paying at the counter<select name="online_pay_on_collection"><option value="">Off: pay by card online</option><option value="1" ${p.online_pay_on_collection ? 'selected' : ''}>On: collections can pay here</option></select></label>
         <footer class="span"><button type="submit" class="primary">Save settings</button></footer>
       </form>`;
   } else if (phoneDesk.tab === 'answers') {
@@ -662,6 +670,7 @@ $('#phoneBody').addEventListener('submit', async (e) => {
         ...Object.fromEntries(nums.map((k) => [k, Number(f.get(k))])),
         phone_cap_spend_pence: pence(f.get('phone_cap_spend')), phone_order_check_pence: pence(f.get('phone_order_check')),
         delivery_charge_pence: pence(f.get('delivery_charge')), delivery_min_spend_pence: pence(f.get('delivery_min')),
+        online_contact_phone: String(f.get('online_contact_phone') || ''), online_pay_on_collection: !!f.get('online_pay_on_collection'),
         phone_cap_exempt_numbers: String(f.get('phone_cap_exempt_numbers') || ''),
         phone_words_use: String(f.get('phone_words_use') || ''), phone_words_avoid: String(f.get('phone_words_avoid') || ''),
       });
@@ -1611,6 +1620,7 @@ function renderOrders() {
       <div class="num">${o.number}</div>
       <div>
         <span class="status ${o.status}">${STATUS_LABEL[o.status] || o.status}</span>
+        ${o.source === 'online' ? '<span class="grp web">Online</span>' : ''}
         ${o.scheduled_for ? `<span class="due">For ${esc(dueText(o.scheduled_for))}</span>` : ''}
         ${staffById(o.taken_by) ? `<span class="staff-chip" style="--c:${esc(staffById(o.taken_by).colour || '')}">${esc(staffById(o.taken_by).name)}</span>` : ''}
         ${o.table_ref ? `<span class="grp">Table ${esc(o.table_ref)}</span>` : ''}
