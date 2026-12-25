@@ -62,6 +62,7 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
   };
   const swaps = (db) => { const g = find(db, 'Large Breakfast').modifier_groups.find((x) => /swap/.test(x.name)); return [g.max_select, ...g.modifiers.map((m) => m.name)]; };
   const swap = [1, 'Beans for Chopped Tomatoes', 'Chopped Tomatoes for Beans'];
+  const sides = (db) => getMenu(db).categories.filter((c) => /Extras|Toast/.test(c.name)).map((c) => c.items.map((i) => [i.name, i.price_pence, ...groups(i)]));
   const cooked = ['Lightly done', 'Regular*', 'Well done'];
   const milks = (db) => find(db, 'Tea').modifier_groups.find((g) => g.name === 'Milk Choice').modifiers.map((m) => m.name);
   const want = ['Whole Milk', 'Skimmed', 'Oat'];
@@ -75,9 +76,15 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
     old.modifier_groups.what_type_of_bread_would_you_like.options.push({ name: 'Fried White Sliced Bread', price: 1 }, { name: 'Eggy Breadcake', price: 1.25 });
     for (const i of old.categories.flatMap((c) => c.items)) i.modifiers = i.modifiers?.map((k) => k.replace('_no_juice', ''));
     Object.assign(old.modifier_groups.do_you_want_to_swap_anything, { max: 11, options: ['Bacon for Sausage', 'Beans for Chopped Tomatoes', 'Chopped Tomatoes for Beans', 'Egg for Hash brown'].map((name) => ({ name })) });
+    const oldSides = old.categories.find((c) => c.name === 'Extras & Sides').items, oldToast = old.categories.find((c) => c.name === 'Toast & Light Bites').items;
+    const was = (name, now) => Object.assign(oldSides.find((i) => i.name === now), { name });
+    was('1 Scran Sausage', 'Scran Sausage'); was('1 Slice of Spam', 'Slice of Spam'); was('Fried Bread - 2 Slices', 'Slice of Fried Bread').price = 1.5;
+    delete was('1 Rasher of Bacon', 'Rasher of Bacon').modifiers;
+    oldSides.push({ name: '2 Scran Sausages', price: 2.5 }, { name: '2 Rashers of Bacon', price: 2.5, modifiers: ['how_would_you_like_your_bacon_cooked'] });
+    oldToast.push({ name: 'Fried Bread - 2 Slices', price: 1.5 });
     let db = openDb(file); importMenu(db, old); assert.ok(extras(db, 'Large Breakfast').includes('Chopped Tomato Juice 25')); assert.equal(milks(db).length, 6); assert.equal(breads(db).length, 7);
     db.exec('PRAGMA user_version = 11'); db.close();
-    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked); assert.deepEqual(breads(db), bread); checkJuice(db); assert.deepEqual(swaps(db), swap);
+    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked); assert.deepEqual(breads(db), bread); checkJuice(db); assert.deepEqual(swaps(db), swap); assert.deepEqual(sides(db), sides(fresh));
     assert.deepEqual(groups(find(db, 'Large Breakfast')), groups(find(fresh, 'Large Breakfast'))); // questions still in the same order
     assert.ok(find(db, 'Tea').modifier_groups.some((g) => g.modifiers.some((m) => m.name === 'None'))); // sugar keeps its None
     db.close();

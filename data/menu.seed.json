@@ -1266,10 +1266,6 @@
      "sold_out": true
     },
     {
-     "name": "Fried Bread - 2 Slices",
-     "price": 1.5
-    },
-    {
      "name": "Cheese Toastie",
      "price": 3.45,
      "modifiers": [
@@ -1303,7 +1299,7 @@
      "price": 1
     },
     {
-     "name": "1 Slice of Spam",
+     "name": "Slice of Spam",
      "price": 1.25
     },
     {
@@ -1334,27 +1330,19 @@
      "price": 0.75
     },
     {
-     "name": "1 Rasher of Bacon",
-     "price": 1.25
-    },
-    {
-     "name": "1 Scran Sausage",
-     "price": 1.25
-    },
-    {
-     "name": "Fried Bread - 2 Slices",
-     "price": 1.5
-    },
-    {
-     "name": "2 Scran Sausages",
-     "price": 2.5
-    },
-    {
-     "name": "2 Rashers of Bacon",
-     "price": 2.5,
+     "name": "Rasher of Bacon",
+     "price": 1.25,
      "modifiers": [
       "how_would_you_like_your_bacon_cooked"
      ]
+    },
+    {
+     "name": "Scran Sausage",
+     "price": 1.25
+    },
+    {
+     "name": "Slice of Fried Bread",
+     "price": 0.75
     },
     {
      "name": "Slice Of Toast",

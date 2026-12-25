@@ -417,6 +417,7 @@ const MIGRATIONS = [
   // Fried White Sliced Bread and Eggy Breadcake are off the bread choices.
   // Chopped Tomato Juice is for sandwiches, so breakfasts and things on toast get their own copy of the extras without it.
   // The only swaps are beans for tomatoes or tomatoes for beans, one or the other.
+  // Nothing is sold in twos on Extras & Sides, as you just add another: one sausage, rasher or slice of fried bread each.
   // A new database gets the same from data/menu.seed.json.
   { up(db) {
     const live = `active = 1 AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Milk Choice')`;
@@ -424,6 +425,16 @@ const MIGRATIONS = [
       UPDATE modifiers SET active = 0 WHERE ${live} AND name NOT IN ('Whole Milk', 'Skimmed', 'Oat');`);
     db.exec(`UPDATE modifiers SET active = 0 WHERE active = 1 AND name IN ('Fried White Sliced Bread', 'Eggy Breadcake')
       AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'What type of bread would you like?')`);
+    const inCat = (cat) => `active = 1 AND category_id IN (SELECT id FROM categories WHERE active = 1 AND name = '${cat}')`;
+    const bacon2 = db.prepare(`SELECT id FROM items WHERE ${inCat('Extras & Sides')} AND name = '2 Rashers of Bacon'`).get()?.id;
+    const bacon1 = db.prepare(`SELECT id FROM items WHERE ${inCat('Extras & Sides')} AND name = '1 Rasher of Bacon'`).get()?.id;
+    if (bacon1 && bacon2) db.prepare('INSERT OR IGNORE INTO item_modifier_groups (item_id, group_id, sort) SELECT ?, group_id, sort FROM item_modifier_groups WHERE item_id = ?').run(bacon1, bacon2);
+    db.exec(`UPDATE items SET active = 0 WHERE ${inCat('Extras & Sides')} AND name IN ('2 Scran Sausages', '2 Rashers of Bacon');
+      UPDATE items SET active = 0 WHERE ${inCat('Toast & Light Bites')} AND name = 'Fried Bread - 2 Slices';
+      UPDATE items SET name = 'Slice of Fried Bread', price_pence = price_pence / 2 WHERE ${inCat('Extras & Sides')} AND name = 'Fried Bread - 2 Slices';
+      UPDATE items SET name = 'Scran Sausage' WHERE ${inCat('Extras & Sides')} AND name = '1 Scran Sausage';
+      UPDATE items SET name = 'Rasher of Bacon' WHERE ${inCat('Extras & Sides')} AND name = '1 Rasher of Bacon';
+      UPDATE items SET name = 'Slice of Spam' WHERE ${inCat('Extras & Sides')} AND name = '1 Slice of Spam';`);
     const swaps = "SELECT id FROM modifier_groups WHERE name = 'Do you want to swap anything?'";
     db.exec(`UPDATE modifiers SET active = 0 WHERE group_id IN (${swaps}) AND name NOT IN ('Beans for Chopped Tomatoes', 'Chopped Tomatoes for Beans');
       UPDATE modifier_groups SET max_select = 1 WHERE id IN (${swaps});`);
