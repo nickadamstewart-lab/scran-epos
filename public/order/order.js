@@ -196,12 +196,14 @@
     ? `<div class="opt count" data-count="${o.id}" data-upto="${o.up_to}" data-n="${ids.filter((id) => id === o.id).length}"><span class="nm"><span>${esc(o.label)}</span>${o.price_pence ? `<em>+${gbp(o.price_pence)}</em>` : ''}</span>
       <span class="step"><button type="button" data-c="-1" aria-label="One less: ${esc(o.label)}">−</button><output></output><button type="button" data-c="1" aria-label="One more: ${esc(o.label)}">+</button></span></div>`
     : `<label class="opt"><input type="${g.max === 1 ? 'radio' : 'checkbox'}" name="g${g.id}" value="${o.id}" data-opt ${ids.includes(o.id) ? 'checked' : ''}><span>${esc(o.label)}</span>${o.price_pence ? `<em>+${gbp(o.price_pence)}</em>` : ''}</label>`);
+  // One is picked to start with (bacon cooked Regular): they can change it, but not leave it empty
+  const startsPicked = (g) => g.max === 1 && g.options.some((o) => o.is_default);
   function openItem(id, at = null) {
     const item = state.items.get(id); if (!item) return;
     const line = at != null ? state.basket[at] : null;
     Object.assign(dlg, { item, at, qty: line?.quantity ?? 1 });
     const start = line ? line.modifier_ids : item.groups.flatMap((g) => g.options).filter((o) => o.is_default).map((o) => o.id);
-    const need = (g) => (g.min ? 'Pick one' : g.max === 1 ? 'Optional' : `Up to ${!g.options[0].up_to ? Math.min(g.max, g.options.length) : g.options[0].up_to < g.max ? `${g.options[0].up_to} of each` : g.max}`);
+    const need = (g) => (startsPicked(g) ? '' : g.min ? 'Pick one' : g.max === 1 ? 'Optional' : `Up to ${!g.options[0].up_to ? Math.min(g.max, g.options.length) : g.options[0].up_to < g.max ? `${g.options[0].up_to} of each` : g.max}`);
     $('#itemDlg').innerHTML = `<div class="sh-head"><h2 id="itemName">${esc(item.name)}</h2>${item.description ? `<p>${esc(item.description)}</p>` : ''}<button class="x" type="button" data-close aria-label="Close">×</button></div>
       <div class="sh-body">${item.groups.map((g) => `<fieldset data-group="${g.id}"><legend>${esc(g.name)}<small data-need="${esc(need(g))}">${esc(need(g))}</small></legend>
         <div class="opts${g.options.some((o) => o.label.length > 18) ? ' long' : ''}">${g.options.map((o) => optionHtml(g, o, start)).join('')}</div></fieldset>`).join('')}
@@ -217,7 +219,7 @@
     for (const g of item.groups) {
       const f = $(`#itemDlg [data-group="${g.id}"]`); const n = pickedIn(g, ids);
       if (g.min && n >= g.min) f.classList.remove('miss');
-      const s = $('small', f); const ok = g.min > 0 && n >= g.min; s.classList.toggle('done', ok); s.textContent = ok ? 'Done' : s.dataset.need;
+      const s = $('small', f); const ok = g.min > 0 && n >= g.min; s.classList.toggle('done', ok); s.textContent = ok && s.dataset.need ? 'Done' : s.dataset.need;
       $$('[data-count]', f).forEach((c) => {
         c.classList.toggle('on', c.dataset.n > 0); $('output', c).textContent = c.dataset.n;
         $('[data-c="-1"]', c).disabled = c.dataset.n === '0'; $('[data-c="1"]', c).disabled = n >= g.max || Number(c.dataset.n) >= Number(c.dataset.upto);
@@ -232,7 +234,7 @@
   $('#itemDlg').addEventListener('pointerdown', (e) => { const r = e.target.closest('.opt')?.querySelector('input[type=radio]'); if (r) r.dataset.was = r.checked ? '1' : ''; });
   $('#itemDlg').addEventListener('click', (e) => {
     const r = e.target.matches('input[type=radio]') ? e.target : null;
-    if (r?.dataset.was === '1') { r.dataset.was = ''; const g = dlg.item.groups.find((x) => r.name === `g${x.id}`); if (!g.min) { r.checked = false; showItemTotal(); } }
+    if (r?.dataset.was === '1') { r.dataset.was = ''; const g = dlg.item.groups.find((x) => r.name === `g${x.id}`); if (!g.min && !startsPicked(g)) { r.checked = false; showItemTotal(); } }
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.c) {
       const row = b.closest('[data-count]'); row.dataset.n = Math.max(0, Number(row.dataset.n) + Number(b.dataset.c)); return showItemTotal();

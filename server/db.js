@@ -412,12 +412,20 @@ const MIGRATIONS = [
     if (!cols.includes('released_at')) db.exec('ALTER TABLE orders ADD COLUMN released_at TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status)');
   } },
-  // 12: the only milks are Whole Milk, Skimmed and Oat (Nick, Dec 2026). The others are switched off, not deleted, so
-  // old orders still read right. A new database gets the same from data/menu.seed.json.
+  // 12: menu fixes asked for by Nick (Dec 2026). The only milks are Whole Milk, Skimmed and Oat: the others are switched
+  // off, not deleted, so old orders still read right. Bacon is Lightly done, Regular (ticked to start with) or Well done.
+  // A new database gets the same from data/menu.seed.json.
   { up(db) {
     const live = `active = 1 AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Milk Choice')`;
     db.exec(`UPDATE modifiers SET name = 'Whole Milk' WHERE ${live} AND name = 'Whole';
       UPDATE modifiers SET active = 0 WHERE ${live} AND name NOT IN ('Whole Milk', 'Skimmed', 'Oat');`);
+    const put = db.prepare('INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) VALUES (?, ?, 0, 1, 1)');
+    for (const { id } of db.prepare("SELECT id FROM modifier_groups WHERE name = 'How would you like your bacon cooked?'").all()) {
+      const now = db.prepare('SELECT name FROM modifiers WHERE group_id = ? AND active = 1').all(id).map((m) => m.name);
+      if (!now.includes('Lightly done') || now.includes('Regular')) continue; // an old copy, or already done by hand on the till
+      db.prepare("UPDATE modifiers SET is_default = 0, sort = CASE name WHEN 'Lightly done' THEN 0 ELSE sort + 2 END WHERE group_id = ?").run(id);
+      put.run(id, 'Regular');
+    }
   } },
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;

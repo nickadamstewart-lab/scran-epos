@@ -55,6 +55,10 @@
      "name": "Lightly done"
     },
     {
+     "name": "Regular",
+     "default": true
+    },
+    {
      "name": "Well done"
     }
    ]

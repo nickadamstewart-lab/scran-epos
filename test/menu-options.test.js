@@ -46,18 +46,21 @@ test('an existing till gets them from migration 6', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the milks are Whole Milk, Skimmed and Oat, on a new till and one already running', () => {
+test('the milks and how bacon is cooked are as Nick asked, on a new till and one already running', () => {
+  const bacon = (db) => find(db, 'BEST Sandwich').modifier_groups.find((g) => /bacon cooked/.test(g.name)).modifiers.map((m) => m.name + (m.is_default ? '*' : ''));
+  const cooked = ['Lightly done', 'Regular*', 'Well done'];
   const milks = (db) => find(db, 'Tea').modifier_groups.find((g) => g.name === 'Milk Choice').modifiers.map((m) => m.name);
   const want = ['Whole Milk', 'Skimmed', 'Oat'];
-  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want);
+  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want); assert.deepEqual(bacon(fresh), cooked);
   const dir = mkdtempSync(join(tmpdir(), 'scran-'));
   try {
     const file = join(dir, 't.db');
     const old = structuredClone(seed);
     old.modifier_groups.milk_choice.options = ['Whole', 'Skimmed', 'Oat', 'Soya', 'Almond', 'None'].map((name) => ({ name }));
+    old.modifier_groups.how_would_you_like_your_bacon_cooked.options = [{ name: 'Lightly done' }, { name: 'Well done' }];
     let db = openDb(file); importMenu(db, old); assert.equal(milks(db).length, 6);
     db.exec('PRAGMA user_version = 11'); db.close();
-    db = openDb(file); assert.deepEqual(milks(db), want);
+    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked);
     assert.ok(find(db, 'Tea').modifier_groups.some((g) => g.modifiers.some((m) => m.name === 'None'))); // sugar keeps its None
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }

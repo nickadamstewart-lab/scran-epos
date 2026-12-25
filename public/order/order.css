@@ -110,7 +110,7 @@ fieldset{border:0;margin:0;padding:28px 0 0;display:flow-root}
 /* Floated, or browsers put the heading above the padding and it sticks to the options before it */
 legend{float:left;margin:0 0 10px;padding:0;font-weight:700;font-size:18px;line-height:24px;width:100%;display:flex;justify-content:space-between;gap:12px;align-items:center}
 legend small{flex:none;font-size:13px;font-weight:700;padding:2px 8px;border:2px solid var(--black)}
-legend small.done{background:var(--black);color:var(--cream)}
+legend small:empty{display:none}legend small.done{background:var(--black);color:var(--cream)}
 fieldset.miss legend{color:var(--red)}fieldset.miss legend small{background:var(--red);border-color:var(--red);color:var(--white)}
 .opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;clear:both}
 .opt{display:flex;align-items:center;gap:10px;min-height:50px;padding:8px 12px;background:var(--white);border:2px solid var(--black);cursor:pointer;line-height:1.25}
