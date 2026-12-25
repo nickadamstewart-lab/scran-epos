@@ -113,7 +113,20 @@ export function shopStatus(db, payments, now = new Date()) {
 
 /** Questions answered with a number: every choice is "1 something" and there's room for more than one (sugars). "None" is just nought. */
 const isNone = (m) => /^none$/i.test(m.name.trim());
-const isCounted = (g) => g.max_select > 1 && !g.min_select && g.modifiers.some((m) => !isNone(m)) && g.modifiers.every((m) => isNone(m) || /^1 \S/.test(m.name));
+const isSugars = (g) => g.max_select > 1 && !g.min_select && g.modifiers.some((m) => !isNone(m)) && g.modifiers.every((m) => isNone(m) || /^1 \S/.test(m.name));
+// Extras (sausage, bacon, an egg) can be had more than once too. Free ones (salt, pepper) are a plain tick.
+const EXTRA_EACH = 4;
+const isExtras = (g) => g.max_select > 1 && /\badd anything\b/i.test(g.name);
+const EXTRA_LABELS = { '1 sausage': 'a sausage', '1 bacon': 'a rasher of bacon', '1 spam slice': 'a slice of spam', '1 black pudding': 'a slice of black pudding',
+  '1 egg': 'an egg', '1 fried bread': 'a slice of fried bread', '1 slice of toast': 'a slice of toast', 'hash brown': 'a hash brown' };
+/** One choice as the page shows it. label = the customer's wording; up_to = how many they can have (null = just a tick). */
+function onlineOption(g, m) {
+  const name = m.name.trim(), sugars = isSugars(g), extras = isExtras(g);
+  const bare = name.replace(/^1 /, '');
+  return { id: m.id, name: m.name, price_pence: m.price_pence, is_default: m.is_default,
+    label: sugars ? bare[0].toUpperCase() + bare.slice(1) : extras ? `Add ${EXTRA_LABELS[name.toLowerCase()] || bare.toLowerCase()}` : m.name,
+    up_to: sugars ? g.max_select : extras && m.price_pence ? Math.min(EXTRA_EACH, g.max_select) : null };
+}
 
 /** The live menu, with only what a customer should see. Free things (tap water) are for the counter. */
 export function onlineMenu(db) {
@@ -122,8 +135,8 @@ export function onlineMenu(db) {
     items: c.items.filter((i) => i.price_pence > 0).map((i) => ({
       id: i.id, name: i.name, description: i.description || null, subgroup: i.subgroup, price_pence: i.price_pence,
       sold_out: i.sold_out || i.stock_count === 0, left: i.stock_count != null && i.stock_count <= 5 ? i.stock_count : null,
-      groups: i.modifier_groups.filter((g) => g.modifiers.length).map((g) => ({ id: g.id, name: g.name, min: g.min_select, max: g.max_select, counted: isCounted(g),
-        options: g.modifiers.filter((m) => !(isCounted(g) && isNone(m))).map((m) => ({ id: m.id, name: m.name, price_pence: m.price_pence, is_default: m.is_default })) })),
+      groups: i.modifier_groups.filter((g) => g.modifiers.length).map((g) => ({ id: g.id, name: g.name, min: g.min_select, max: g.max_select,
+        options: g.modifiers.filter((m) => !(isSugars(g) && isNone(m))).map((m) => onlineOption(g, m)) })),
     })),
   })).filter((c) => c.items.length);
   const shown = new Set(categories.flatMap((c) => c.items).map((i) => i.id));
@@ -138,8 +151,10 @@ function readLines(items) {
   return items.map((i) => {
     const quantity = Number(i?.quantity ?? 1);
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY) throw new OrderError(`We can do up to ${MAX_QTY} of one thing online. Give us a ring for more.`);
+    const ids = (Array.isArray(i?.modifier_ids) ? i.modifier_ids : []).slice(0, 100).map(Number);
+    if (ids.some((id) => ids.filter((x) => x === id).length > EXTRA_EACH)) throw new OrderError(`We can do up to ${EXTRA_EACH} of each extra online. Give us a ring for more.`);
     // Only menu items: never the till's open-price custom lines
-    return { item_id: Number(i?.item_id), quantity, modifier_ids: (Array.isArray(i?.modifier_ids) ? i.modifier_ids : []).slice(0, 100).map(Number), notes: clip(i?.notes, 140) || undefined };
+    return { item_id: Number(i?.item_id), quantity, modifier_ids: ids, notes: clip(i?.notes, 140) || undefined };
   });
 }
 

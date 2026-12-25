@@ -31,19 +31,36 @@ test('sugars are counted, and the kitchen and bill read the number', async (t) =
   const s = await shop(); t.after(s.close);
   const tea = (await s.call('menu')).categories.flatMap((c) => c.items).find((i) => i.name === 'Tea');
   const g = tea.groups.find((x) => /sugar/i.test(x.name));
-  assert.equal(g.counted, true); assert.equal(g.max, 4);
+  assert.deepEqual(g.options.map((o) => [o.label, o.up_to]).slice(0, 2), [['White sugar', 4], ['Brown sugar', 4]]);
   assert.ok(!g.options.some((o) => o.name === 'None'));
-  assert.ok(tea.groups.filter((x) => x !== g).every((x) => !x.counted));
+  assert.ok(tea.groups.filter((x) => x !== g).every((x) => x.options.every((o) => o.up_to === null)));
   const white = g.options.find((o) => o.name === '1 White sugar').id;
   const need = tea.groups.filter((x) => x.min).flatMap((x) => x.options.slice(0, x.min)).map((o) => o.id);
   const send = (k) => s.call('orders', order(s.db, { items: [{ item_id: tea.id, quantity: 1, modifier_ids: [...need, ...Array(k).fill(white)] }], expected_total_pence: tea.price_pence }));
-  assert.match((await send(5)).error, /at most 4/);
+  assert.match((await send(5)).error, /up to 4 of each/);
   const r = await send(3); assert.equal(r.status, 201);
   const paid = await s.call(`orders/${r.token}/pretend`, { ok: true });
   assert.ok(paid.bill[0].options.includes('3 White sugar'));
   const line = kdsOrders(s.db)[0].lines[0];
   assert.equal(line.modifiers.filter((m) => m.modifier_id === white).length, 3);
   assert.ok(optionNames(line.modifiers).includes('3 White sugar'));
+});
+
+test('extras can be had up to 4 times each, are charged each time, and read naturally', async (t) => {
+  const s = await shop(); t.after(s.close);
+  const bf = (await s.call('menu')).categories.flatMap((c) => c.items).find((i) => i.name === 'Small Breakfast');
+  const g = bf.groups.find((x) => /add anything/.test(x.name));
+  const opt = (name) => g.options.find((o) => o.name === name);
+  assert.equal(opt('1 Sausage').label, 'Add a sausage'); assert.equal(opt('1 Bacon').label, 'Add a rasher of bacon'); assert.equal(opt('Cheese').label, 'Add cheese');
+  assert.equal(opt('1 Bacon').up_to, 4); assert.equal(opt('Salt').up_to, null);
+  const need = bf.groups.filter((x) => x.min).flatMap((x) => x.options.slice(0, x.min)).map((o) => o.id);
+  const send = (k) => s.call('orders', order(s.db, { items: [{ item_id: bf.id, quantity: 1, modifier_ids: [...need, ...Array(k).fill(opt('1 Bacon').id), opt('Cheese').id, opt('Cheese').id] }],
+    expected_total_pence: bf.price_pence + k * 125 + 250 }));
+  assert.match((await send(5)).error, /up to 4 of each/);
+  const r = await send(3); assert.equal(r.status, 201);
+  const paid = await s.call(`orders/${r.token}/pretend`, { ok: true });
+  assert.equal(paid.total_pence, bf.price_pence + 625);
+  assert.ok(['3 Bacon', '2 × Cheese'].every((x) => paid.bill[0].options.includes(x)));
 });
 
 test('a web order reaches the till and kitchen only once it is paid', async (t) => {

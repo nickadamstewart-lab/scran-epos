@@ -114,8 +114,8 @@ legend small.done{background:var(--black);color:var(--cream)}
 fieldset.miss legend{color:var(--red)}fieldset.miss legend small{background:var(--red);border-color:var(--red);color:var(--white)}
 .opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;clear:both}
 .opt{display:flex;align-items:center;gap:10px;min-height:50px;padding:8px 12px;background:var(--white);border:2px solid var(--black);cursor:pointer;line-height:1.25}
-.opts.count{grid-template-columns:minmax(0,1fr)}.count .opt{cursor:default;padding:0 0 0 12px}
-.count .opt.on{box-shadow:inset 6px 0 0 var(--mustard)}.count .opt .step{flex:none;border-width:0 0 0 2px}.count .step button{height:48px}.count .step button:disabled{opacity:.3}.count output{font-weight:700}
+.opt.count{grid-column:1/-1;cursor:default;padding:0 0 0 12px}.count.on{box-shadow:inset 6px 0 0 var(--mustard)}
+.count .nm{display:flex;align-items:center;gap:0 10px;padding:4px 0}.count .step{flex:none;align-self:stretch;border-width:0 0 0 2px}.count .step button{height:48px}.count .step button:disabled{opacity:.3}.count output{font-weight:700}
 .opt input{appearance:none;flex:none;width:20px;height:20px;margin:0;border:2px solid var(--black);background:var(--white)}
 .opt input[type=radio]{border-radius:50%}
 .opt span{flex:1}.opt em{font-style:normal;font-weight:700;white-space:nowrap}
@@ -178,5 +178,6 @@ fieldset.miss legend{color:var(--red)}fieldset.miss legend small{background:var(
   .foot .in{grid-template-columns:minmax(0,1fr)}
   dialog.sheet,dialog.sheet.small{width:100%;max-width:100%;margin:auto 0 0;max-height:calc(100dvh - 28px);box-shadow:none;border-width:2px 0 0}
 }
-@media(max-width:420px){.opts.long{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:350px){.sh-foot{gap:8px;padding-left:12px;padding-right:12px}.sh-foot .step{grid-template-columns:36px 28px 36px}.sh-foot .btn{padding-left:12px;padding-right:12px}}
+@media(max-width:420px){.count .nm{flex-direction:column;align-items:flex-start}.opts.long{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
