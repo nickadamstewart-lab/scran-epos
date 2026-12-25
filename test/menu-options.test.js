@@ -45,3 +45,20 @@ test('an existing till gets them from migration 6', () => {
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the milks are Whole Milk, Skimmed and Oat, on a new till and one already running', () => {
+  const milks = (db) => find(db, 'Tea').modifier_groups.find((g) => g.name === 'Milk Choice').modifiers.map((m) => m.name);
+  const want = ['Whole Milk', 'Skimmed', 'Oat'];
+  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want);
+  const dir = mkdtempSync(join(tmpdir(), 'scran-'));
+  try {
+    const file = join(dir, 't.db');
+    const old = structuredClone(seed);
+    old.modifier_groups.milk_choice.options = ['Whole', 'Skimmed', 'Oat', 'Soya', 'Almond', 'None'].map((name) => ({ name }));
+    let db = openDb(file); importMenu(db, old); assert.equal(milks(db).length, 6);
+    db.exec('PRAGMA user_version = 11'); db.close();
+    db = openDb(file); assert.deepEqual(milks(db), want);
+    assert.ok(find(db, 'Tea').modifier_groups.some((g) => g.modifiers.some((m) => m.name === 'None'))); // sugar keeps its None
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

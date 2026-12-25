@@ -289,22 +289,13 @@
    "max": 1,
    "options": [
     {
-     "name": "Whole"
+     "name": "Whole Milk"
     },
     {
      "name": "Skimmed"
     },
     {
      "name": "Oat"
-    },
-    {
-     "name": "Soya"
-    },
-    {
-     "name": "Almond"
-    },
-    {
-     "name": "None"
     }
    ]
   },
