@@ -120,6 +120,67 @@
     }
    ]
   },
+  "do_you_want_to_add_anything_no_juice": {
+   "name": "Do you want to add anything?",
+   "min": 0,
+   "max": 15,
+   "options": [
+    {
+     "name": "1 Sausage",
+     "price": 1.25
+    },
+    {
+     "name": "1 Bacon",
+     "price": 1.25
+    },
+    {
+     "name": "1 Spam Slice",
+     "price": 1.25
+    },
+    {
+     "name": "1 Black Pudding",
+     "price": 1
+    },
+    {
+     "name": "1 Egg",
+     "price": 1
+    },
+    {
+     "name": "1 Fried Bread",
+     "price": 1
+    },
+    {
+     "name": "1 Slice of Toast",
+     "price": 0.75
+    },
+    {
+     "name": "Cheese",
+     "price": 1.25
+    },
+    {
+     "name": "Hash Brown",
+     "price": 1
+    },
+    {
+     "name": "Mushrooms",
+     "price": 0.75
+    },
+    {
+     "name": "Beans",
+     "price": 0.75
+    },
+    {
+     "name": "Chopped Tomatoes",
+     "price": 0.75
+    },
+    {
+     "name": "Salt"
+    },
+    {
+     "name": "Pepper"
+    }
+   ]
+  },
   "would_you_like_any_sauce": {
    "name": "Would you like any sauce?",
    "min": 0,
@@ -749,7 +810,7 @@
       "would_you_like_scrambled_egg_instead_of_",
       "how_would_you_like_your_bacon_cooked",
       "which_toast_would_you_like",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "do_you_want_to_remove_anything",
       "do_you_want_to_swap_anything",
       "egg_cooked"
@@ -763,7 +824,7 @@
       "would_you_like_scrambled_egg_instead_of_",
       "how_would_you_like_your_bacon_cooked",
       "which_toast_would_you_like",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "do_you_want_to_remove_anything",
       "do_you_want_to_swap_anything",
       "egg_cooked"
@@ -775,7 +836,7 @@
      "price": 5.95,
      "modifiers": [
       "do_you_want_to_swap_anything",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "do_you_want_to_remove_anything",
       "how_would_you_like_your_bacon_cooked",
       "which_toast_would_you_like",
@@ -1177,7 +1238,7 @@
      "modifiers": [
       "what_type_of_bread_would_you_like",
       "would_you_like_lurpack_butter",
-      "do_you_want_to_add_anything"
+      "do_you_want_to_add_anything_no_juice"
      ]
     },
     {
@@ -1187,7 +1248,7 @@
       "what_type_of_bread_would_you_like",
       "would_you_like_lurpack_butter",
       "would_you_like_scrambled_egg_instead_of_",
-      "do_you_want_to_add_anything",
+      "do_you_want_to_add_anything_no_juice",
       "egg_cooked"
      ]
     },
@@ -1197,7 +1258,7 @@
      "modifiers": [
       "what_type_of_bread_would_you_like",
       "would_you_like_lurpack_butter",
-      "do_you_want_to_add_anything"
+      "do_you_want_to_add_anything_no_juice"
      ]
     },
     {
@@ -1206,7 +1267,7 @@
      "modifiers": [
       "what_type_of_bread_would_you_like",
       "would_you_like_lurpack_butter",
-      "do_you_want_to_add_anything"
+      "do_you_want_to_add_anything_no_juice"
      ]
     },
     {

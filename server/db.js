@@ -415,6 +415,7 @@ const MIGRATIONS = [
   // 12: menu fixes asked for by Nick (Dec 2026). The only milks are Whole Milk, Skimmed and Oat: the others are switched
   // off, not deleted, so old orders still read right. Bacon is Lightly done, Regular (ticked to start with) or Well done.
   // Fried White Sliced Bread and Eggy Breadcake are off the bread choices.
+  // Chopped Tomato Juice is for sandwiches, so breakfasts and things on toast get their own copy of the extras without it.
   // A new database gets the same from data/menu.seed.json.
   { up(db) {
     const live = `active = 1 AND group_id IN (SELECT id FROM modifier_groups WHERE name = 'Milk Choice')`;
@@ -428,6 +429,17 @@ const MIGRATIONS = [
       if (!now.includes('Lightly done') || now.includes('Regular')) continue; // an old copy, or already done by hand on the till
       db.prepare("UPDATE modifiers SET is_default = 0, sort = CASE name WHEN 'Lightly done' THEN 0 ELSE sort + 2 END WHERE group_id = ?").run(id);
       put.run(id, 'Regular');
+    }
+    const extras = db.prepare(`SELECT * FROM modifier_groups WHERE name = 'Do you want to add anything?' AND id IN
+      (SELECT group_id FROM modifiers WHERE name = 'Chopped Tomato Juice' AND active = 1)`).all();
+    for (const g of extras) {
+      const items = db.prepare(`SELECT i.id FROM items i JOIN item_modifier_groups l ON l.item_id = i.id
+        WHERE l.group_id = ? AND i.active = 1 AND (i.name LIKE '%Breakfast' OR i.name LIKE '% on Toast')`).all(g.id);
+      if (!items.length) continue;
+      const copy = Number(db.prepare('INSERT INTO modifier_groups (name, min_select, max_select) VALUES (?, ?, ?)').run(g.name, g.min_select, g.max_select).lastInsertRowid);
+      db.prepare(`INSERT INTO modifiers (group_id, name, price_pence, sort, is_default) SELECT ?, name, price_pence, sort, is_default FROM modifiers
+        WHERE group_id = ? AND active = 1 AND name <> 'Chopped Tomato Juice' ORDER BY sort, id`).run(copy, g.id);
+      for (const i of items) db.prepare('UPDATE item_modifier_groups SET group_id = ? WHERE item_id = ? AND group_id = ?').run(copy, i.id, g.id);
     }
   } },
 ];

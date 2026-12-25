@@ -34,6 +34,7 @@ test('an existing till gets them from migration 6', () => {
     const old = structuredClone(seed);
     delete old.modifier_groups.would_you_like_any_sauce_scran_sauce;
     for (const c of old.categories) for (const i of c.items) {
+      i.modifiers = i.modifiers?.map((k) => k.replace('_no_juice', '')); // one list of extras back then
       if (i.name === 'BEST Sandwich') i.modifiers = i.modifiers.filter((k) => k !== 'how_would_you_like_your_bacon_cooked');
       if (i.name === 'The Scranwich') delete i.modifiers;
     }
@@ -50,10 +51,19 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
   const bacon = (db) => find(db, 'BEST Sandwich').modifier_groups.find((g) => /bacon cooked/.test(g.name)).modifiers.map((m) => m.name + (m.is_default ? '*' : ''));
   const breads = (db) => find(db, 'BEST Sandwich').modifier_groups[0].modifiers.map((m) => m.name);
   const bread = ['Regular Breadcake', 'Large Breadcake (Extra meat)', 'White Sliced Bread', 'Brown Sliced Bread', 'Eggy Sliced Bread'];
+  // Chopped Tomato Juice is for sandwiches only; the rest of the extras are the same everywhere
+  const extras = (db, name) => find(db, name).modifier_groups.find((g) => /add anything/.test(g.name)).modifiers.map((m) => `${m.name} ${m.price_pence}`);
+  const checkJuice = (db) => {
+    const all = extras(db, 'Bacon Sandwich'); assert.equal(all.length, 15); assert.ok(all.includes('Chopped Tomato Juice 25'));
+    for (const name of ['Large Breakfast', 'Medium Breakfast', 'Small Breakfast', 'Beans on Toast', 'Egg on Toast', 'Cheese on Toast', 'Spam on Toast']) {
+      assert.deepEqual(extras(db, name), all.filter((x) => !/Juice/.test(x)), name);
+    }
+    for (const name of ['The Scranwich', 'Wiltshire Ham Sandwich']) assert.deepEqual(extras(db, name), all, name);
+  };
   const cooked = ['Lightly done', 'Regular*', 'Well done'];
   const milks = (db) => find(db, 'Tea').modifier_groups.find((g) => g.name === 'Milk Choice').modifiers.map((m) => m.name);
   const want = ['Whole Milk', 'Skimmed', 'Oat'];
-  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want); assert.deepEqual(bacon(fresh), cooked); assert.deepEqual(breads(fresh), bread);
+  const fresh = openDb(':memory:'); importMenu(fresh, seed); assert.deepEqual(milks(fresh), want); assert.deepEqual(bacon(fresh), cooked); assert.deepEqual(breads(fresh), bread); checkJuice(fresh);
   const dir = mkdtempSync(join(tmpdir(), 'scran-'));
   try {
     const file = join(dir, 't.db');
@@ -61,9 +71,11 @@ test('the milks, breads and how bacon is cooked are as Nick asked, on a new till
     old.modifier_groups.milk_choice.options = ['Whole', 'Skimmed', 'Oat', 'Soya', 'Almond', 'None'].map((name) => ({ name }));
     old.modifier_groups.how_would_you_like_your_bacon_cooked.options = [{ name: 'Lightly done' }, { name: 'Well done' }];
     old.modifier_groups.what_type_of_bread_would_you_like.options.push({ name: 'Fried White Sliced Bread', price: 1 }, { name: 'Eggy Breadcake', price: 1.25 });
-    let db = openDb(file); importMenu(db, old); assert.equal(milks(db).length, 6); assert.equal(breads(db).length, 7);
+    for (const i of old.categories.flatMap((c) => c.items)) i.modifiers = i.modifiers?.map((k) => k.replace('_no_juice', ''));
+    let db = openDb(file); importMenu(db, old); assert.ok(extras(db, 'Large Breakfast').includes('Chopped Tomato Juice 25')); assert.equal(milks(db).length, 6); assert.equal(breads(db).length, 7);
     db.exec('PRAGMA user_version = 11'); db.close();
-    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked); assert.deepEqual(breads(db), bread);
+    db = openDb(file); assert.deepEqual(milks(db), want); assert.deepEqual(bacon(db), cooked); assert.deepEqual(breads(db), bread); checkJuice(db);
+    assert.deepEqual(groups(find(db, 'Large Breakfast')), groups(find(fresh, 'Large Breakfast'))); // questions still in the same order
     assert.ok(find(db, 'Tea').modifier_groups.some((g) => g.modifiers.some((m) => m.name === 'None'))); // sugar keeps its None
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
